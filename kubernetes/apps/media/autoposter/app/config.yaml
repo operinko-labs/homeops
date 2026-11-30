@@ -108,6 +108,10 @@ sonarr:
   season_folder: true
   series_type: standard
 
+tracearr:
+  enabled: true # watch-history source for the tracearr_* collection builders; the key is AUTOPOSTER_TRACEARR_APIKEY
+  base_url: http://tracearr.media.svc.cluster.local:3000 # v3.3.0+ for tracearr_watched_media
+
 arr_sync:
   enabled: true # the safety net (enqueue unrecorded Plex items) runs even when both services above are disabled
   hours: 24 # Radarr/Sonarr registration cadence
