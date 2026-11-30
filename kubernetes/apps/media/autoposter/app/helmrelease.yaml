@@ -155,12 +155,13 @@ spec:
             subPath: overlays
           - path: /app/assets/fonts
             subPath: fonts
-            # Row 121 (first-start setup) adds exactly this one entry to this same
-            # volume when it lands. AUTOPOSTER_STATE_DIR already defaults to /state
-            # (config/state.py), and this deployment's environment is complete,
-            # so the mount is inert until a deployment actually needs setup mode.
-            # - path: /state
-            #   subPath: setup
+          # AUTOPOSTER_STATE_DIR defaults to /state (config/state.py). It holds
+          # secret.key, which encrypts every secret stored from the UI (the
+          # TMDb account sign-in first among them); without this mount the app
+          # cannot create /state and every such write answers 503. The subPath
+          # is created with the volume root's mode, as fonts/ and overlays/ are.
+          - path: /state
+            subPath: setup
       # Same NFS share Posterizarr writes and Kometa reads (asset tree);
       # static PV/PVC in nfs.yaml carries the sync-related mountOptions
       assets:
