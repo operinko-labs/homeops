@@ -27,9 +27,9 @@ spec:
     # (tracearr needs timescaledb/timescaledb_toolkit extensions, which the
     # shared CNPG clusters do not ship), Redis is the bundled one (BullMQ needs
     # maxmemory-policy noeviction, which rules out sharing Dragonfly).
+    # No image tag here: it follows the chart's appVersion, i.e. the
+    # GitRepository tag (see gitrepository.yaml).
     tracearr:
-      image:
-        tag: "2.1.0"
       env:
         NODE_ENV: production
         HOST: "0.0.0.0"
