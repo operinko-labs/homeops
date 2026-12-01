@@ -1,9 +1,11 @@
 machine:
   type: worker
   # Client Drupal sites and their restores are placed on this label
-  # (drupal chart `affinity`); it marks the two meanie-backed workers.
+  # (drupal chart `affinity`); it marks the two meanie-backed workers. Not a
+  # node-role.kubernetes.io/ key: NodeRestriction forbids a node to set those,
+  # so Talos could never re-apply one after a rebuild.
   nodeLabels:
-    node-role.kubernetes.io/small: "true"
+    vaderrp.com/client-sites: "true"
   sysfs:
     block.sda.queue.scheduler: mq-deadline
   network:
