@@ -1,5 +1,9 @@
 machine:
   type: worker
+  # Client Drupal sites and their restores are placed on this label
+  # (drupal chart `affinity`); it marks the two meanie-backed workers.
+  nodeLabels:
+    node-role.kubernetes.io/small: "true"
   sysfs:
     block.sda.queue.scheduler: mq-deadline
   network:
