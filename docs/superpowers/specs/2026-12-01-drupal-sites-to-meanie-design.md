@@ -181,3 +181,35 @@ on the other meanie node with its files.
 - kopia repo naming/bucket for the three new secrets.
 - Checking talos4/5 have CPU/memory request headroom for the pods that move
   (talos4 requests ~32% CPU / 46% memory, talos5 ~25% / 45% today).
+
+## As built (2026-12-01)
+
+The populator design above did not survive contact with the cluster:
+
+- local-path-provisioner v0.0.32 binds an empty volume to a claim with a
+  VolSync `dataSourceRef` before the restore runs, and the populator then
+  reports success. A ReplicationDestination without `destinationPVC` or
+  `sourceIdentity` also asks for the wrong kopia identity
+  (`<rd>-<ns>@<ns>`). Two ruoka-admin cutovers came up empty and were
+  rolled back.
+- Instead, drupal chart >= 0.11 has `volsync.restore` (default `false` since
+  0.12.0: no restore into a live claim), and
+  `drupal/scripts/seed-volumes.sh` in operinko-labs/charts. It creates each
+  chart-named claim, restores the latest backup into it (explicit
+  `sourceIdentity`, on a `vaderrp.com/client-sites` node, all volumes on one
+  node), fails on an empty restore, and pauses the release's backups while
+  it runs. Cutover = seed while the site still serves from NFS, then switch
+  the values; the release adopts the seeded claims. A move to the other node
+  uses the same script (charts README "Seeding and moving a site's
+  volumes"); the drill takes about 3.5 minutes of downtime.
+- Placement label is `vaderrp.com/client-sites=true`, set by Talos
+  `machine.nodeLabels`: NodeRestriction stops a node setting
+  `node-role.kubernetes.io/*`, so that one could never be re-applied after a
+  rebuild.
+- The kopia mover cache moved from an emptyDir on node `/var` to a
+  local-path claim (`volsync.cache`, 0.11.1): several movers at `:00` on
+  talos5 caused DiskPressure and evictions.
+- Known risk, not handled: if a node's local-storage disk is wiped while the
+  Node and PV objects survive, the pods start on empty directories and the
+  hourly backups snapshot them. The good snapshots age out within the 7-day
+  retention.
