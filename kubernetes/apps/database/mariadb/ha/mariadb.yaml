@@ -24,7 +24,7 @@ spec:
     name: mariadb-root
     key: password
 
-  image: mariadb:13.0
+  image: mariadb:13.1@sha256:b7738e01f283ab4d79d96777a587bb8dc2ad057554a11231e7c8d363a5892e6d
   port: 3306
   replicas: 3
 
