@@ -86,20 +86,21 @@ spec:
       restore: false
       private:
         enabled: true
-    # The files on TrueNAS over NFS (pvc-rwx.yaml), shared by the pods, so a
-    # rollout starts the new pod before the old one stops (chart >= 0.8.0).
-    # That needs the cache prefix keyed on DRUPAL_RELEASE (settings.local.php)
-    # and Varnish emptied once the rollout is done. Backups are TrueNAS
-    # snapshots of Nakkiallas/Nodepool/nfs.
+    # The files on local-path on one meanie node (seeded from a backup with
+    # the chart's scripts/seed-volumes.sh). The new pod lands on the volumes'
+    # node, where both pods can mount them, so a rollout still starts the new
+    # pod before the old one stops. That needs the cache prefix keyed on
+    # DRUPAL_RELEASE (settings.local.php) and Varnish emptied once the rollout
+    # is done.
+    rollout:
+      overlapping: true
     storage:
       files:
-        storageClassName: tns-nfs
-        accessMode: ReadWriteMany
-        existingClaim: medikabalans-files-rwx
+        storageClassName: local-path
+        accessMode: ReadWriteOnce
       private:
-        storageClassName: tns-nfs
-        accessMode: ReadWriteMany
-        existingClaim: medikabalans-private-rwx
+        storageClassName: local-path
+        accessMode: ReadWriteOnce
     varnish:
       banAfterRollout: true
     # The site's own Dragonfly (chart >= 0.7.19), at
