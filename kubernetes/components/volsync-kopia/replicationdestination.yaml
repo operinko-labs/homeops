@@ -22,4 +22,6 @@ spec:
       runAsGroup: ${VOLSYNC_PGID:=1000}
       fsGroup: ${VOLSYNC_PGID:=1000}
     repository: ${APP}-volsync-secret
+    sourceIdentity:
+      sourceName: ${APP} # RS ${APP} writes ${APP}@<ns>; without this the RD asks for ${APP}-dst@<ns> and restores nothing
     storageClassName: ${VOLSYNC_STORAGECLASS:=local-path}

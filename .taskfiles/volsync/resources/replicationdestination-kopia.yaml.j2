@@ -9,6 +9,8 @@ spec:
     manual: restore-once
   kopia:
     repository: {{ APP | safe }}-volsync-secret
+    sourceIdentity:
+      sourceName: {{ APP | safe }}
     destinationPVC: {{ CLAIM | safe }}
     copyMethod: Direct
     storageClassName: {{ STORAGE_CLASS_NAME | safe }}
