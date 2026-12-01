@@ -69,8 +69,26 @@ spec:
       passwordSecret:
         name: kyronautopalvelu-dragonfly
         key: password
+    # The client sites run on meanie's workers (talos4/talos5), off the
+    # TrueNAS-backed nodes (drupal chart >= 0.10.0).
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/small
+                  operator: In
+                  values: ["true"]
+    # Hourly kopia backups (externalsecret-volsync.yaml). restore: false
+    # (chart >= 0.11.0): no restore of the chart's own; claims are filled from
+    # a backup with the chart's scripts/seed-volumes.sh, which also moves the
+    # site to the other node ("Seeding and moving a site's volumes" in the
+    # operinko-labs/charts README).
     volsync:
-      enabled: false
+      enabled: true
+      restore: false
+      private:
+        enabled: true
     # The files on TrueNAS over NFS (pvc-rwx.yaml), shared by the pods, so a
     # rollout starts the new pod before the old one stops (chart >= 0.8.0).
     # That needs the cache prefix keyed on DRUPAL_RELEASE (settings.local.php)

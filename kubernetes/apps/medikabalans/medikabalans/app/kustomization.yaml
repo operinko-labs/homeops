@@ -7,5 +7,6 @@ resources:
   - helmrelease.yaml
   - pvc-rwx.yaml
   - externalsecret-settings.yaml
+  - externalsecret-volsync.yaml
   - externalsecret-dragonfly.yaml
   - externalsecret-harbor-pull-secret.yaml
