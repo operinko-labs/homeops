@@ -73,7 +73,7 @@ spec:
         requiredDuringSchedulingIgnoredDuringExecution:
           nodeSelectorTerms:
             - matchExpressions:
-                - key: node-role.kubernetes.io/small
+                - key: vaderrp.com/client-sites
                   operator: In
                   values: ["true"]
     # Hourly kopia backups (externalsecret-volsync.yaml). restore: false
