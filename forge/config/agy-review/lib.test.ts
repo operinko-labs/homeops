@@ -27,7 +27,30 @@ test('eventOf throws when a field is missing', () => {
 
 test('briefOf carries the PR and the suggestion format', () => {
   const brief = briefOf(ev)
-  for (const part of ['Fix the daily job', 'Loops over the members.', 'AGENTS.md', 'CLAUDE.md', '"suggestion"', 'unified diff']) assert.ok(brief.includes(part), part)
+  for (const part of ['Fix the daily job', 'Loops over the members.', 'AGENTS.md', 'CLAUDE.md', '"suggestion"', 'unified diff', '"verdict"', '"needs_human"', '"reason"', '"summary"', '"changes"', '"files"']) assert.ok(brief.includes(part), part)
+})
+
+test('findingsOf reads the verdict and the change summary', () => {
+  const got = findingsOf(
+    answer(
+      JSON.stringify({
+        findings: [],
+        verdict: 'needs_human',
+        reason: 'Touches a secret.',
+        summary: 'Adds a token.',
+        changes: ['Adds `TOKEN`.', 7],
+        files: [{ path: 'a.ts', description: 'Reads it.' }, { path: 3 }],
+      }),
+    ),
+  )
+  assert.ok('findings' in got)
+  assert.deepEqual(got.meta, { verdict: 'needs_human', reason: 'Touches a secret.', summary: 'Adds a token.', changes: ['Adds `TOKEN`.'], files: [{ path: 'a.ts', description: 'Reads it.' }] })
+})
+
+test('findingsOf drops an unknown verdict', () => {
+  const got = findingsOf(answer(JSON.stringify({ findings: [], verdict: 'lgtm' })))
+  assert.ok('findings' in got)
+  assert.equal(got.meta.verdict, undefined)
 })
 
 test('findingsOf keeps suggestion', () => {
@@ -127,24 +150,44 @@ test('fenceOf grows past inner backticks', () => {
 const inDiff: Finding = { priority: 'P1', title: 'Wrong bound', path: 'src/loop.ts', line: 13, detail: 'b should stay 2.', suggestion: '-const b = 3\n+const b = 2' }
 const outOfDiff: Finding = { priority: 'P2', title: 'Unchecked input', path: 'src/io.ts', line: 40, detail: 'Null is not handled.', suggestion: 'has ``` inside' }
 
+const META = {
+  range: RANGE,
+  model: 'Gemini 3.8 Pro',
+  summary: 'Moves the loop bound into a constant.',
+  changes: ['Adds the `LIMIT` constant.', 'Uses it in `run`.'],
+  files: [{ path: 'src/loop.ts', description: 'Loop | bound\nchange.' }],
+}
+
 test('reviewOf makes code comments for in-diff findings', () => {
-  const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), META)
   assert.equal(review.comments.length, 1)
   const [c] = review.comments
   assert.equal(c.path, 'src/loop.ts')
   assert.equal(c.new_position, 13)
-  assert.ok(c.body.startsWith('**[P1] Wrong bound**'))
+  assert.equal(c.body.split('\n')[0], '🟠 **High** · **Wrong bound**')
   assert.ok(c.body.includes('b should stay 2.'))
   assert.ok(c.body.includes('```diff\n-const b = 3\n+const b = 2\n```'))
 })
 
-test('reviewOf puts out-of-diff findings in the body', () => {
-  const review = reviewOf([inDiff, outOfDiff], diffLinesOf(DIFF), { range: RANGE, model: 'Gemini 3.8 Pro' })
+test('reviewOf lists open issues, with details only for out-of-diff ones', () => {
+  const review = reviewOf([inDiff, outOfDiff], diffLinesOf(DIFF), META)
   assert.equal(review.comments.length, 1)
-  assert.equal(review.body.split('\n')[0], `agy-reviewer: 1 × P1, 1 × P2 in ${RANGE}`)
-  assert.ok(review.body.includes('- **[P2] Unchecked input** — `src/io.ts:40`'))
+  assert.ok(review.body.includes('<summary><b>2 open issues</b></summary>'))
+  assert.ok(review.body.includes('- 🟠 **High** Wrong bound · `src/loop.ts:13`'))
+  assert.ok(review.body.includes('- 🟡 **Medium** Unchecked input · `src/io.ts:40`'))
+  assert.ok(review.body.includes('Null is not handled.'))
   assert.ok(review.body.includes('````diff\nhas ``` inside\n````'))
-  assert.ok(review.body.includes('Gemini 3.8 Pro'))
+  assert.ok(!review.body.includes('b should stay 2.'), 'an in-diff finding is detailed in its code comment only')
+})
+
+test('reviewOf says what changed in the PR', () => {
+  const body = reviewOf([], diffLinesOf(DIFF), META).body
+  assert.ok(body.includes('<summary><b>What changed in this PR</b></summary>'))
+  assert.ok(body.includes('Moves the loop bound into a constant.'))
+  assert.ok(body.includes('**Changes:**\n\n- Adds the `LIMIT` constant.\n- Uses it in `run`.'))
+  assert.ok(body.includes('| File | Description |\n|---|---|\n| `src/loop.ts` | Loop \\| bound change. |'))
+  assert.ok(body.includes('Gemini 3.8 Pro'))
+  assert.ok(body.includes(RANGE))
 })
 
 const RETRY = 'Re-request agy-reviewer to try again.'
@@ -191,23 +234,49 @@ const stubFetch = (statuses: number[]) => {
 }
 const bodyOf = (c: Call) => JSON.parse(String(c.init.body))
 
-test('reviewOf requests changes for a P0–P2 finding', () => {
-  for (const priority of ['P0', 'P1', 'P2'] as const) {
-    assert.equal(reviewOf([{ ...inDiff, priority }], diffLinesOf(DIFF), { range: RANGE }).event, 'REQUEST_CHANGES')
+const heading = (body: string) => body.split('\n')[0]
+
+test('reviewOf requires changes for a P0 or P1 finding', () => {
+  for (const priority of ['P0', 'P1'] as const) {
+    const review = reviewOf([{ ...inDiff, priority }], diffLinesOf(DIFF), { ...META, verdict: 'approve' })
+    assert.equal(review.event, 'REQUEST_CHANGES')
+    assert.equal(heading(review.body), '### 🔴 Changes required')
   }
 })
 
+test('reviewOf recommends changes for a P2 finding, whatever agy proposed', () => {
+  const review = reviewOf([{ ...inDiff, priority: 'P2' }], diffLinesOf(DIFF), { ...META, verdict: 'needs_human', reason: 'Bound looks off.' })
+  assert.equal(review.event, 'REQUEST_CHANGES')
+  assert.equal(heading(review.body), '### 🟡 Changes recommended')
+  assert.ok(review.body.includes('Bound looks off.'))
+})
+
+test('reviewOf asks for a closer look when agy says a person must check', () => {
+  const review = reviewOf([{ ...inDiff, priority: 'P3' }], diffLinesOf(DIFF), { ...META, verdict: 'needs_human', reason: 'A new secret is referenced that cannot be verified.' })
+  assert.equal(review.event, 'COMMENT')
+  assert.equal(heading(review.body), '### 🔵 Needs a closer look')
+  assert.ok(review.body.includes('A new secret is referenced that cannot be verified.'))
+  assert.ok(review.body.includes('<summary><b>1 open issue</b></summary>'))
+})
+
 test('reviewOf approves when only P3 findings remain', () => {
-  const review = reviewOf([{ ...inDiff, priority: 'P3' }], diffLinesOf(DIFF), { range: RANGE })
+  const review = reviewOf([{ ...inDiff, priority: 'P3' }], diffLinesOf(DIFF), { ...META, verdict: 'approve' })
   assert.equal(review.event, 'APPROVED')
+  assert.equal(heading(review.body), '### 🟢 Looks good')
   assert.equal(review.comments.length, 1)
+  assert.equal(review.comments[0].body.split('\n')[0], '⚪ **Low** · **Wrong bound**')
 })
 
 test('reviewOf approves with no findings', () => {
-  const review = reviewOf([], diffLinesOf(DIFF), { range: RANGE, model: 'Gemini 3.8 Pro' })
+  const review = reviewOf([], diffLinesOf(DIFF), META)
   assert.equal(review.event, 'APPROVED')
   assert.deepEqual(review.comments, [])
-  assert.equal(review.body.split('\n')[0], `agy-reviewer found no problems in ${RANGE}.`)
+  assert.equal(heading(review.body), '### 🟢 Looks good')
+  assert.ok(review.body.includes('**No open issues 🎉**'))
+})
+
+test('reviewOf with no verdict from agy approves rather than asking a person', () => {
+  assert.equal(reviewOf([], diffLinesOf(DIFF), { range: RANGE }).event, 'APPROVED')
 })
 
 test('postReview posts the review verdict', async () => {
@@ -226,14 +295,16 @@ test('postReview posts the review verdict', async () => {
 
 test('postReview falls back to body-only on 422', async () => {
   const { fn, calls } = stubFetch([422, 200])
-  const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), META)
   await forgejo('https://forgejo.example', 't0k', fn).postReview(ev, review)
   assert.equal(calls.length, 2)
   const second = bodyOf(calls[1])
   assert.deepEqual(second.comments, [])
   assert.equal(second.event, 'REQUEST_CHANGES')
-  assert.ok(second.body.includes('**[P1] Wrong bound**'))
-  assert.ok(second.body.includes('src/loop.ts:13'))
+  assert.equal(second.body, review.fallbackBody)
+  assert.ok(second.body.includes('Wrong bound · `src/loop.ts:13`'))
+  assert.ok(second.body.includes('b should stay 2.'))
+  assert.ok(second.body.includes('```diff\n-const b = 3\n+const b = 2\n```'))
 })
 
 test('postReview throws when Forgejo refuses twice', async () => {

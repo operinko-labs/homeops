@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // agy-review: run in a PR checkout by the agy runner on a review_requested event. Reviews origin/<base>...HEAD
 // read-only through antigravity-delegate and posts the result as agy-reviewer: a review that requests changes (any
-// P0–P2) or approves (P3 only, or nothing found). Exit 0 when a review or a "skipped" comment was posted; 1 when a
+// P0–P2), asks for a closer look (a COMMENT, when agy says a person must check something it cannot verify) or approves.
+// Exit 0 when a review or a "skipped" comment was posted; 1 when a
 // failure comment was posted or nothing could be posted.
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -33,8 +34,9 @@ async function main(): Promise<number> {
   const api = forgejo(env.GITHUB_SERVER_URL ?? '', token)
   const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
   // An approve or request-changes review replaces the bot's pending request on its own, so a plain re-request works
-  // after it. A plain comment (failure, quota skip) does not: there the bot removes its own request first ("refused
-  // to review"), which Forgejo allows only before it posts, so a plain re-request starts a new review.
+  // after it. A COMMENT review ("needs a closer look") or a plain comment (failure, quota skip) does not: there the bot
+  // removes its own request first ("refused to review"), which Forgejo allows only before it posts. That also leaves
+  // no official request holding the merge: the PR waits for a person's approval instead.
   const clear = async () => {
     if (!(await api.clearRequest(ev))) process.stderr.write('agy-review: could not clear its own review request; re-review will need remove + add\n')
   }
@@ -73,8 +75,9 @@ async function main(): Promise<number> {
   const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
-  const diff =git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
-  const review = reviewOf(checked.findings, diffLinesOf(diff), { range, model: task.executedModel ?? task.model })
+  const diff = git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
+  const review = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, range, model: task.executedModel ?? task.model })
+  if (review.event === 'COMMENT') await clear()
   await api.postReview(ev, review)
   posted()
   return 0
