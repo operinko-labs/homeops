@@ -65,7 +65,8 @@ either way, because the review run itself finishes on the PR's head commit. It r
   1. Copy `.forgejo/workflows/agy-review.yml` from `operinko-labs/torn-tracker` (the pilot). It has a `review` job
      and a `skip-renovate` job. The `skip-renovate` job drops the bot's request on Renovate's own PRs without
      reviewing them, to save quota.
-  2. To make the bot the default reviewer, add `.forgejo/CODEOWNERS` with `* @agy-reviewer`. Forgejo reads
+  2. To make the bot the default reviewer, add `.forgejo/CODEOWNERS` with `.* @agy-reviewer`. Patterns are Go
+     regular expressions anchored `^…$`, not globs, so a bare `*` is an invalid line and is ignored. Forgejo reads
      `CODEOWNERS` from the **default branch** only. It applies it when a PR is opened (not WIP) or loses its WIP
      prefix, never on a push.
   3. If the branch is protected and the bot's verdict should count, edit the branch rule: turn on "restrict
