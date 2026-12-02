@@ -1,28 +1,47 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { briefOf, diffLinesOf, eventOf, fenceOf, findingsOf, forgejo, outcomeComment, reviewOf, type Finding, type PrEvent } from './lib.ts'
+import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
-const payload = () => ({
-  action: 'review_requested',
-  repository: { name: 'torn-tracker', owner: { login: 'operinko-labs' } },
-  pull_request: { number: 7, title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } },
-  requested_reviewer: { login: 'agy-reviewer' },
-  sender: { login: 'ollie-admin' },
-})
+const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
 const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.', reviewer: 'agy-reviewer' }
 const RANGE = 'origin/main...abc1234'
 
 const answer = (block: string) => `Some prose first.\n\n\`\`\`json\n${block}\n\`\`\`\n`
 
-test('eventOf reads a review_requested payload', () => {
-  assert.deepEqual(eventOf(payload()), ev)
+test('argsOf reads a review request: repo, PR number, run id', () => {
+  assert.deepEqual(argsOf(['operinko-labs/torn-tracker', '7', '8361']), { mode: 'review', owner: 'operinko-labs', repo: 'torn-tracker', index: 7, runId: '8361' })
 })
 
-test('eventOf throws when a field is missing', () => {
-  const p: any = payload()
-  delete p.pull_request.head
-  assert.throws(() => eventOf(p))
+test('argsOf reads the job-failed and drop-request modes', () => {
+  assert.equal(argsOf(['--job-failed', 'operinko-labs/torn-tracker', '7', '8361']).mode, 'job-failed')
+  assert.deepEqual(argsOf(['--drop-request', 'operinko-labs/torn-tracker', '7']), { mode: 'drop-request', owner: 'operinko-labs', repo: 'torn-tracker', index: 7, runId: '' })
+})
+
+test('argsOf refuses anything that is not a plain repo, number and run id', () => {
+  for (const bad of [
+    [],
+    ['../etc/passwd', '7', '1'],
+    ['a/b/c', '7', '1'],
+    ['-x/y', '7', '1'],
+    ['operinko-labs/torn-tracker', '7a', '1'],
+    ['operinko-labs/torn-tracker', '0', '1'],
+    ['operinko-labs/torn-tracker', '7', '1; rm -rf /'],
+    ['operinko-labs/torn-tracker', '7'],
+    ['operinko-labs/torn-tracker', '7', '1', 'extra'],
+    ['--approve', 'operinko-labs/torn-tracker', '7', '1'],
+  ]) assert.throws(() => argsOf(bad), JSON.stringify(bad))
+})
+
+test('prOf takes the PR from the API, not from the job', () => {
+  assert.deepEqual(prOf('operinko-labs', 'torn-tracker', apiPull()), ev)
+})
+
+test('prOf refuses a closed PR or a missing field', () => {
+  assert.throws(() => prOf('operinko-labs', 'torn-tracker', { ...apiPull(), state: 'closed' }), /not open/)
+  const p: any = apiPull()
+  delete p.head
+  assert.throws(() => prOf('operinko-labs', 'torn-tracker', p))
 })
 
 test('briefOf carries the PR and the suggestion format', () => {
@@ -374,6 +393,22 @@ test('clearRequest removes the bot request so a plain re-request fires again', a
 test('clearRequest reports a refusal without throwing', async () => {
   const { fn } = stubFetch([422])
   assert.equal(await forgejo('https://forgejo.example', 't0k', fn).clearRequest(ev), false)
+})
+
+test('getPull reads the PR from the API as the bot', async () => {
+  const calls: { url: string; init: RequestInit }[] = []
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init })
+    return new Response(JSON.stringify(apiPull()), { status: 200 })
+  }) as unknown as typeof fetch
+  assert.deepEqual(await forgejo('https://forgejo.example', 't0k', fn).getPull('operinko-labs', 'torn-tracker', 7), apiPull())
+  assert.equal(calls[0].url, 'https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7')
+  assert.equal(new Headers(calls[0].init.headers).get('Authorization'), 'token t0k')
+})
+
+test('getPull throws on a refusal', async () => {
+  const fn = (async () => new Response('{"message":"not found"}', { status: 404 })) as unknown as typeof fetch
+  await assert.rejects(forgejo('https://forgejo.example', 't0k', fn).getPull('operinko-labs', 'torn-tracker', 7), /404/)
 })
 
 test('postComment posts to the issue comments endpoint', async () => {

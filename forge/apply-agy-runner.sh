@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent apply for the agy runner LXC (133): Node 22, forgejo-runner in host mode as user `runner`, the agy-review
-# script, the agy-reviewer token, and the agy CLI. Pass FORGEJO_RUNNER_TOKEN (an org-scope token) to register.
+# script, and the `agy` user that alone holds the agy-reviewer token and the agy CLI's Google sign-in (jobs reach it
+# only through `sudo -u agy /usr/local/bin/agy-review`). Pass FORGEJO_RUNNER_TOKEN (an org-scope token) to register.
 set -euo pipefail
 STAGING="$(cd "$(dirname "$0")" && pwd)"
 RUNNER_VERSION=13.2.0  # keep equal to forgejo-runner1/2 (forge/README.md "Upgrades")
@@ -14,6 +15,9 @@ install_if_changed() {  # <src> <dest> <mode> <owner>
   if ! cmp -s "$1" "$2" 2>/dev/null; then
     install -m "$3" -o "${4%%:*}" -g "${4##*:}" "$1" "$2"
     CHANGED+=("$2")
+  elif [[ "$(stat -c '%a %U:%G' "$2")" != "$3 $4" ]]; then
+    chmod "$3" "$2" && chown "$4" "$2"
+    CHANGED+=("$2 owner/mode")
   fi
 }
 
@@ -71,18 +75,52 @@ if ! diff -rq -x lib.test.ts "$STAGING/agy-review" /opt/agy-review >/dev/null 2>
 fi
 ln -sfn /opt/agy-review/agy-review.ts /usr/local/bin/agy-review
 ln -sfn /opt/agy-review/agy-watch.sh /usr/local/bin/agy-watch
-install -d -m 750 -o root -g runner /etc/agy-review
-install_if_changed "$STAGING/token" /etc/agy-review/token 400 runner:runner
 
-# --- agy CLI for runner (it updates itself; sign-in is manual, see forge/README.md) ----
-if [[ ! -x /home/runner/.local/bin/agy ]]; then
-  su - runner -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' >/dev/null
+# --- the agy user: the only holder of the bot token and the Google sign-in -------------------
+# Jobs run as `runner`, and whatever a PR branch puts in a workflow runs there too. They reach agy-review only through
+# sudo (below), so neither secret is readable by a job.
+pkg_installed sudo || { apt-get install -y -qq sudo; CHANGED+=("sudo"); }
+id agy >/dev/null 2>&1 || { useradd --create-home --shell /bin/bash agy; CHANGED+=("user agy"); }
+chmod 700 /home/agy /home/runner
+install -d -m 750 -o root -g agy /etc/agy-review
+install_if_changed "$STAGING/token" /etc/agy-review/token 400 agy:agy
+
+# One-time move from the earlier layout, where runner held the sign-in: move it to agy, then leave runner no agy files.
+for d in .gemini .config/antigravity; do
+  if [[ -e /home/runner/$d && ! -e /home/agy/$d ]]; then
+    mkdir -p "$(dirname "/home/agy/$d")" && mv "/home/runner/$d" "/home/agy/$d"
+    CHANGED+=("moved ~runner/$d to agy")
+  fi
+done
+[[ -z "$(find /home/agy \! -user agy -print -quit)" ]] || chown -R agy:agy /home/agy
+for d in .gemini .config/antigravity .local/state/spider-antigravity .local/bin/agy .agy-review-posted repos; do
+  if [[ -e /home/runner/$d ]]; then rm -rf "/home/runner/$d"; CHANGED+=("removed ~runner/$d"); fi
+done
+
+cat > /etc/sudoers.d/agy-review.new <<'EOF'
+# Jobs on the agy runner may run agy-review as agy, and nothing else as agy. agy-review checks its own arguments and
+# takes everything else about the pull request from Forgejo. env_reset keeps the job's environment (NODE_OPTIONS, ...)
+# out of it.
+Defaults!/usr/local/bin/agy-review env_reset
+runner ALL=(agy) NOPASSWD: /usr/local/bin/agy-review
+EOF
+chmod 440 /etc/sudoers.d/agy-review.new
+visudo -cqf /etc/sudoers.d/agy-review.new || { echo "sudoers check failed" >&2; rm -f /etc/sudoers.d/agy-review.new; exit 1; }
+if ! cmp -s /etc/sudoers.d/agy-review.new /etc/sudoers.d/agy-review; then
+  mv /etc/sudoers.d/agy-review.new /etc/sudoers.d/agy-review; CHANGED+=("/etc/sudoers.d/agy-review")
+else
+  rm /etc/sudoers.d/agy-review.new
+fi
+
+# --- agy CLI for agy (it updates itself; sign-in is manual, see forge/README.md) --------
+if [[ ! -x /home/agy/.local/bin/agy ]]; then
+  su - agy -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' >/dev/null
   CHANGED+=("agy CLI")
 fi
 
 # antigravity-delegate runs agy with a private home (--gemini-dir). agy 1.5.2x keeps its sign-in inside the home
 # (antigravity-cli/antigravity-oauth-token), so point the private home at the one `agy` writes when you sign in.
-linked=$(su - runner -c 'src=$HOME/.gemini/antigravity-cli/antigravity-oauth-token
+linked=$(su - agy -c 'src=$HOME/.gemini/antigravity-cli/antigravity-oauth-token
   dst=$HOME/.local/state/spider-antigravity/gemini/antigravity-cli/antigravity-oauth-token
   if [ -f "$src" ] && [ ! -e "$dst" ]; then mkdir -p -m 700 "$(dirname "$dst")"; ln -s "$src" "$dst"; echo yes; fi')
 [[ "$linked" == yes ]] && CHANGED+=("agy sign-in link for the delegate's home")
@@ -97,7 +135,7 @@ Wants=network-online.target
 [Service]
 User=runner
 WorkingDirectory=/home/runner
-Environment=PATH=/home/runner/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/forgejo-runner daemon --config /etc/forgejo-runner/config.yaml
 Restart=on-failure
 RestartSec=5

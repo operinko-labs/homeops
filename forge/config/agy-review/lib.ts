@@ -54,24 +54,57 @@ export interface Outcome {
 
 const RETRY = 'Re-request agy-reviewer to try again.'
 
+/** The bot's own login. */
+export const REVIEWER = 'agy-reviewer'
+
+export interface Args {
+  mode: 'review' | 'job-failed' | 'drop-request'
+  owner: string
+  repo: string
+  index: number
+  runId: string
+}
+
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
+
+/**
+ * agy-review's arguments. It runs through `sudo -u agy` from any job on the agy runner, so this is a trust boundary:
+ * only `[--job-failed|--drop-request] <owner>/<repo> <pr> [<run id>]`, each part plain, is accepted. Everything else
+ * about the PR comes from Forgejo's API, never from the job.
+ */
+export function argsOf(argv: string[]): Args {
+  const usage = 'usage: agy-review [--job-failed|--drop-request] <owner>/<repo> <pr> <run id>'
+  const flag = argv[0]?.startsWith('--') ? argv[0] : undefined
+  const mode = flag === undefined ? 'review' : flag === '--job-failed' ? 'job-failed' : flag === '--drop-request' ? 'drop-request' : undefined
+  if (!mode) throw new Error(usage)
+  const rest = flag ? argv.slice(1) : argv
+  if (rest.length !== (mode === 'drop-request' ? 2 : 3)) throw new Error(usage)
+  const [full, pr, runId = ''] = rest
+  const [owner, repo, ...more] = full.split('/')
+  if (more.length || !NAME.test(owner ?? '') || !NAME.test(repo ?? '')) throw new Error(`not a repository: ${full}`)
+  if (!/^[1-9][0-9]{0,9}$/.test(pr)) throw new Error(`not a pull request number: ${pr}`)
+  if (runId && !/^[0-9]{1,20}$/.test(runId)) throw new Error(`not a run id: ${runId}`)
+  return { mode, owner, repo, index: Number(pr), runId }
+}
+
 function field(value: unknown, name: string): any {
-  if (value === undefined || value === null) throw new Error(`The event has no ${name}.`)
+  if (value === undefined || value === null) throw new Error(`The pull request has no ${name}.`)
   return value
 }
 
-/** The PR a review_requested event names. */
-export function eventOf(payload: unknown): PrEvent {
-  const p = payload as any
-  const pr = field(p?.pull_request, 'pull_request')
+/** The PR to review, as Forgejo's API describes it. */
+export function prOf(owner: string, repo: string, pull: unknown): PrEvent {
+  const pr = pull as any
+  if (pr?.state !== 'open') throw new Error('The pull request is not open.')
   return {
-    owner: String(field(p?.repository?.owner?.login, 'repository.owner.login')),
-    repo: String(field(p?.repository?.name, 'repository.name')),
-    index: Number(field(pr.number, 'pull_request.number')),
-    base: String(field(pr.base?.ref, 'pull_request.base.ref')),
-    headSha: String(field(pr.head?.sha, 'pull_request.head.sha')),
+    owner,
+    repo,
+    index: Number(field(pr.number, 'number')),
+    base: String(field(pr.base?.ref, 'base.ref')),
+    headSha: String(field(pr.head?.sha, 'head.sha')),
     title: String(pr.title ?? ''),
     body: String(pr.body ?? ''),
-    reviewer: String(field(p?.requested_reviewer?.login, 'requested_reviewer.login')),
+    reviewer: REVIEWER,
   }
 }
 
@@ -276,7 +309,7 @@ export function outcomeComment(o: Outcome, range: string): string {
   return `agy-reviewer failed: ${message}\n\n${RETRY}`
 }
 
-/** The two Forgejo calls agy-review makes, as the bot. */
+/** The Forgejo calls agy-review makes, as the bot. */
 export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch = fetch) {
   const api = `${baseUrl.replace(/\/+$/, '')}/api/v1`
   const post = async (path: string, body: unknown, method = 'POST') => {
@@ -291,6 +324,11 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
     if (r.status < 200 || r.status >= 300) throw new Error(`Forgejo refused ${what}: HTTP ${r.status} ${r.text}`)
   }
   return {
+    async getPull(owner: string, repo: string, index: number): Promise<unknown> {
+      const res = await fetchImpl(`${api}/repos/${owner}/${repo}/pulls/${index}`, { headers: { Authorization: `token ${token}`, Accept: 'application/json' } })
+      if (!res.ok) throw new Error(`Forgejo refused the pull request lookup: HTTP ${res.status} ${await res.text()}`)
+      return res.json()
+    },
     async postReview(ev: PrEvent, review: Review): Promise<void> {
       const path = `/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews`
       const first = await post(path, { event: review.event, commit_id: ev.headSha, body: review.body, comments: review.comments })

@@ -1,101 +1,144 @@
 #!/usr/bin/env node
-// agy-review: run in a PR checkout by the agy runner on a review_requested event. Reviews origin/<base>...HEAD
-// read-only through antigravity-delegate and posts the result as agy-reviewer: a review that requests changes (any
-// P0–P2), asks for a closer look (a COMMENT, when agy says a person must check something it cannot verify) or approves.
-// Exit 0 when a review or a "skipped" comment was posted; 1 when a
-// failure comment was posted or nothing could be posted.
+// agy-review: a job on the agy runner runs `sudo -u agy /usr/local/bin/agy-review [--job-failed|--drop-request]
+// <owner>/<repo> <pr> <run id>`. Only the agy user can read the bot token and the Google sign-in, so jobs (whatever a PR
+// branch puts in them) never see either. The job only names the PR: its base and head come from Forgejo's API, and the
+// code from a fetch of refs/pull/<n>/head into agy's own repository cache, so nothing the job writes reaches the review.
+//
+// Review mode reviews origin/<base>...<head> read-only through antigravity-delegate and posts the result as
+// agy-reviewer: request changes (any P0–P2, or agy's "request_changes"), a closer look (COMMENT), or approve (only on
+// agy's explicit "approve"). Exit 0 when a review or a "skipped" comment was posted; 1 when a failure comment was posted
+// or nothing could be posted.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { briefOf, diffLinesOf, eventOf, findingsOf, forgejo, outcomeComment, reviewOf, type Outcome } from './lib.ts'
+import { REVIEWER, argsOf, briefOf, diffLinesOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
 
-const env = process.env
-// Node resolves the /usr/local/bin symlink for the main module, so this is /opt/agy-review on the runner.
-const delegate = env.AGY_DELEGATE ?? join(import.meta.dirname, 'vendor/antigravity/bin/antigravity-delegate')
-const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+const FORGEJO = 'https://forgejo.vaderrp.com'
+const TOKEN_FILE = '/etc/agy-review/token'
+// sudo resets the environment: take HOME from the password database, and give it to every child (git, the delegate,
+// agy), so agy and its sign-in are found under agy's own home.
+const HOME = userInfo().homedir
+process.env.HOME = HOME
+const delegate = join(import.meta.dirname, 'vendor/antigravity/bin/antigravity-delegate')
+const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never']
 
-function run(cmd: string, args: string[], timeoutMs: number) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs })
+function run(cmd: string, args: string[], timeoutMs: number, opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, cwd: opts.cwd, env: opts.env ?? process.env })
   return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: (r.stderr ?? '') || (r.error ? String(r.error) : '') }
 }
 
-function git(args: string[]) {
-  const r = run('git', [...GIT_SAFE, ...args], 300_000)
+/** git in `cwd`; with a token, it authenticates through GIT_CONFIG_* variables, never on a command line others can read. */
+function git(cwd: string, args: string[], token?: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  if (token) Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: token ${token}` })
+  const r = run('git', [...GIT_SAFE, ...args], 600_000, { cwd, env })
   if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.trim().split('\n')[0]}`)
   return r.stdout
 }
 
-const posted = () => writeFileSync(join(tmpdir(), `agy-review-posted-${env.GITHUB_RUN_ID ?? 'local'}`), '')
-
-async function main(): Promise<number> {
-  const ev = eventOf(JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? '', 'utf8')))
-  const token = readFileSync(env.AGY_REVIEW_TOKEN_FILE ?? '/etc/agy-review/token', 'utf8').trim()
-  const api = forgejo(env.GITHUB_SERVER_URL ?? '', token)
-  const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
-  // An approve or request-changes review replaces the bot's pending request on its own, so a plain re-request works
-  // after it. A COMMENT review ("needs a closer look") or a plain comment (failure, quota skip) does not: there the bot
-  // removes its own request first ("refused to review"), which Forgejo allows only before it posts. That also leaves
-  // no official request holding the merge: the PR waits for a person's approval instead.
-  const clear = async () => {
-    if (!(await api.clearRequest(ev))) process.stderr.write('agy-review: could not clear its own review request; re-review will need remove + add\n')
+/** agy's own checkout of the PR head, from Forgejo: the job's files are never read. */
+function checkoutOf(ev: PrEvent, token: string): string {
+  const dir = join(HOME, 'repos', ev.owner, ev.repo)
+  if (!existsSync(join(dir, '.git'))) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    git(dir, ['init', '-q'])
+    git(dir, ['remote', 'add', 'origin', `${FORGEJO}/${ev.owner}/${ev.repo}.git`])
   }
-  const say = async (o: Outcome, code: number) => {
+  git(dir, ['fetch', '-q', '--no-tags', '--force', 'origin', `+refs/heads/${ev.base}:refs/remotes/origin/${ev.base}`, `+refs/pull/${ev.index}/head:refs/remotes/origin/pr/${ev.index}`], token)
+  git(dir, ['checkout', '-q', '--detach', '--force', ev.headSha])
+  git(dir, ['clean', '-q', '-ffdx'])
+  const head = git(dir, ['rev-parse', 'HEAD']).trim()
+  if (head !== ev.headSha) throw new Error(`the checkout is at ${head}, not the pull request's head ${ev.headSha}`)
+  return dir
+}
+
+/** Marks that this run posted its outcome, in agy's own home (a job cannot plant it), for the workflow's fallback. */
+const markerOf = (runId: string) => join(HOME, '.agy-review-posted', runId)
+const markPosted = (runId: string) => {
+  if (!runId) return
+  mkdirSync(join(HOME, '.agy-review-posted'), { recursive: true, mode: 0o700 })
+  writeFileSync(markerOf(runId), '')
+}
+
+async function main(argv: string[]): Promise<number> {
+  const args = argsOf(argv)
+  const token = readFileSync(TOKEN_FILE, 'utf8').trim()
+  const api = forgejo(FORGEJO, token)
+  // Enough to address the PR before its details are known (the request and the comment need nothing more).
+  const target: PrEvent = { owner: args.owner, repo: args.repo, index: args.index, base: '', headSha: '', title: '', body: '', reviewer: REVIEWER }
+  // An approve or request-changes review replaces the bot's pending request on its own, so a plain re-request works
+  // after it. A COMMENT review ("needs a closer look") or a plain comment does not: there the bot removes its own
+  // request first ("refused to review"), which Forgejo allows only before it posts. That also leaves no official
+  // request holding the merge: the PR waits for a person's approval instead.
+  const clear = async () => {
+    if (!(await api.clearRequest(target))) process.stderr.write('agy-review: could not clear its own review request; re-review will need remove + add\n')
+  }
+  const say = async (o: Outcome, range: string, code: number) => {
     await clear()
-    await api.postComment(ev, outcomeComment(o, range))
-    posted()
+    await api.postComment(target, outcomeComment(o, range))
+    markPosted(args.runId)
     return code
   }
+
+  if (args.mode === 'drop-request') {
+    await clear()
+    return 0
+  }
+  if (args.mode === 'job-failed') {
+    // The workflow's failure() step: agy-review itself posted nothing for this run, so say the job broke.
+    if (existsSync(markerOf(args.runId))) return 0
+    return say({ exit: 1, message: 'the job broke before agy-review could report' }, `#${args.index}`, 0)
+  }
+
   // Every error from here on ends like any other failure: request removed, comment posted, exit 1, so a plain
-  // re-request works and no pending official request holds the merge. If even that fails, the workflow's
-  // failure() step does the same.
+  // re-request works and no pending official request holds the merge.
   try {
-    return await review(ev, api, range, clear, say)
+    const ev = prOf(args.owner, args.repo, await api.getPull(args.owner, args.repo, args.index))
+    return await review(ev, token, api, clear, (o, code) => say(o, `origin/${ev.base}...${ev.headSha.slice(0, 7)}`, code), args.runId)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     process.stderr.write(`agy-review: ${message}\n`)
-    return say({ exit: 1, message }, 1)
+    return say({ exit: 1, message }, `#${args.index}`, 1)
   }
 }
 
 async function review(
-  ev: ReturnType<typeof eventOf>,
+  ev: PrEvent,
+  token: string,
   api: ReturnType<typeof forgejo>,
-  range: string,
   clear: () => Promise<void>,
   say: (o: Outcome, code: number) => Promise<number>,
+  runId: string,
 ): Promise<number> {
-  git(['fetch', '--no-tags', 'origin', `${ev.base}:refs/remotes/origin/${ev.base}`])
+  const dir = checkoutOf(ev, token)
+  const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
   writeFileSync(briefFile, briefOf(ev), { mode: 0o600 })
 
   // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
   // watcher writes straight to this process's stdout and is stopped, with its whole process group, once agy is done.
-  const watchScript = join(import.meta.dirname, 'agy-watch.sh')
-  const watcher = existsSync(watchScript) && !env.AGY_REVIEW_NO_STREAM
-    ? spawn(watchScript, ['--next', '--compact'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
-    : undefined
+  const watcher = spawn(join(import.meta.dirname, 'agy-watch.sh'), ['--next', '--compact'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
   const stopWatcher = () => {
     try {
-      if (watcher?.pid) process.kill(-watcher.pid, 'SIGTERM')
+      if (watcher.pid) process.kill(-watcher.pid, 'SIGTERM')
     } catch {
       // already gone
     }
   }
   // A watcher left running would hold the job's output open and hang the job until its timeout.
   process.on('exit', stopWatcher)
-  if (watcher) process.stdout.write('agy-review: agy is reviewing; its steps follow.\n')
+  process.stdout.write(`agy-review: agy is reviewing ${ev.owner}/${ev.repo}#${ev.index} (${range}); its steps follow.\n`)
   const r = run(
     process.execPath,
-    [
-      delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--json',
-      ...(env.AGY_PATH ? ['--agy-path', env.AGY_PATH] : []),
-    ],
+    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--json'],
     40 * 60_000,
+    { cwd: dir },
   )
   // Let the watcher print the transcript's last lines (it polls once a second) before stopping it.
-  if (watcher) await new Promise(resolve => setTimeout(resolve, 2500))
+  await new Promise(resolve => setTimeout(resolve, 2500))
   stopWatcher()
+
   let task: any
   try {
     task = JSON.parse(r.stdout)
@@ -113,15 +156,15 @@ async function review(
   const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
-  const diff = git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
+  const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, range, model: task.executedModel ?? task.model })
   if (result.event === 'COMMENT') await clear()
   await api.postReview(ev, result)
-  posted()
+  markPosted(runId)
   return 0
 }
 
-main().then(
+main(process.argv.slice(2)).then(
   code => (process.exitCode = code),
   error => {
     process.stderr.write(`agy-review: ${error instanceof Error ? error.message : String(error)}\n`)

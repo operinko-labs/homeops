@@ -5,7 +5,7 @@
 #   agy-watch --compact  thinking, tool calls, answers and errors only (no file contents agy read); agy-review runs
 #                        `agy-watch --next --compact` next to the delegate so the Actions job log streams it
 set -euo pipefail
-if [ "$(id -un)" != runner ]; then exec su - runner -c "/usr/local/bin/agy-watch $*"; fi
+if [ "$(id -un)" != agy ]; then exec su - agy -c "/usr/local/bin/agy-watch $*"; fi
 next=no compact=no
 for arg in "$@"; do
   case "$arg" in
@@ -35,7 +35,7 @@ if [ "$compact" = yes ]; then
   # A planner step lists its tool calls; the steps after it are their results, in the same order. Track the calls so
   # an error names the call it belongs to ("read_file AGENTS.md: file does not exist").
   tail -n +1 -F "$file" 2>/dev/null | jq -rn --unbuffered '
-    def short: gsub("/home/runner/.local/state/spider-antigravity/worktrees/[^/]+/"; "");
+    def short: gsub("/home/[^/]+/.local/state/spider-antigravity/worktrees/[^/]+/"; "");
     def call: (.name // .tool_name // "?") + " "
       + ((.args // .arguments // .input // "") | if type == "object" then [.[] | tostring | gsub("^\"|\"$"; "")] | join(" ") else tostring end | short);
     def indent: tostring | sub("[ \t\n]+$"; "") | gsub("[ \t]*\n[ \t]*"; "\n   ");
