@@ -1,0 +1,12 @@
+# forgejo-runner config for the agy runner LXC (133). Host mode: jobs run directly on the LXC as user `runner`,
+# where agy is signed in. Only workflows with `runs-on: agy` land here (agy-reviewer reviews).
+log:
+  level: info
+runner:
+  file: /home/runner/.runner
+  capacity: 1
+  timeout: 1h
+  labels:
+    - "agy:host"
+cache:
+  enabled: false

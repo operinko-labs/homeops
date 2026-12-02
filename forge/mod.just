@@ -9,6 +9,8 @@ edge_ip := '192.168.0.5'
 edge_ssh_port := '2222'
 runner1_ip := '192.168.7.31'
 runner2_ip := '192.168.7.32'
+# agy runner LXC (meanie VMID 133): host-mode forgejo-runner, label agy, for agy-reviewer PR reviews
+agy_runner_ip := '192.168.7.33'
 
 [private]
 default:
@@ -31,6 +33,14 @@ apply-runner n:
     sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/runner-config.yaml.j2 --format yaml - | ssh root@$ip 'umask 077; cat > /root/.homeops-staging/config.yaml'
     scp -q {{ forge_dir }}/apply-runner.sh root@$ip:/root/.homeops-staging/
     ssh root@$ip "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
+
+[doc('Apply the agy runner LXC: just forge apply-agy-runner (set FORGEJO_RUNNER_TOKEN, org scope, to register)')]
+apply-agy-runner:
+    ssh root@{{ agy_runner_ip }} 'mkdir -p -m 700 /root/.homeops-staging'
+    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/agy-runner-config.yaml.j2 --format yaml - | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/config.yaml'
+    sops -d --extract '["agy_reviewer_token"]' {{ forge_dir }}/secrets.sops.yaml | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/token'
+    cd {{ forge_dir }} && scp -q -r config/agy-review apply-agy-runner.sh root@{{ agy_runner_ip }}:/root/.homeops-staging/
+    ssh root@{{ agy_runner_ip }} "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-agy-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
 
 [doc('Apply Traefik + lego config to the edge LXC')]
 apply-edge:

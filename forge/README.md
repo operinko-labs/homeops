@@ -8,8 +8,9 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 | forgejo-runner1 | 131 | 192.168.7.31 | forgejo-runner + Docker CE |
 | forgejo-runner2 | 132 | 192.168.7.32 | forgejo-runner + Docker CE |
 | edge | 120 | 192.168.0.5 | Traefik + lego (TLS termination, LAN proxy hosts, :22 stream to Forgejo), WG peer to VPS, dashboard at `edge.vaderrp.com/dashboard/` |
+| agy-runner | 133 | 192.168.7.33 | forgejo-runner in host mode (label `agy`, user `runner`) + agy CLI, for `agy-reviewer` PR reviews (see [agy reviewer](#agy-reviewer)) |
 
-- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-edge` — idempotent config pushes
+- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-edge` — idempotent config pushes
 - `bash forge/edge-smoke.sh 192.168.0.5 --wan` (from WSL) — checks every edge route, the dashboard, the :22 stream, the certificates and that the public path only reaches Forgejo
 - `just forge setup` — Forgejo API-level state (org creation, migration of the GitHub repos allowlisted in `setup-forgejo.sh`, push mirrors, Actions secrets)
 - `apply-runner` also installs a weekly `docker-prune.timer` (`docker system prune -af --volumes`, Sun 04:00) on each runner; without it CI leftovers fill the LXC's ZFS refquota and jobs fail with "disk quota exceeded".
@@ -21,6 +22,41 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
   - GitHub Actions disablement on each mirrored GitHub repo (per-repo UI toggle, so mirror pushes don't double-run CI).
   - Cloudflare + Technitium DNS records (Tasks 5–6).
   - The edge LXC's SSH host keys are NPMplus's old ones, and root's `authorized_keys` holds the two `cert-sync` forced-command keys for `scripts/technitium-cert-sync/`; both were copied from LXC 107 by hand at the 2026-11-18 cutover (`docs/superpowers/plans/2026-11-18-edge-traefik-replaces-npmplus.md`).
+
+## agy reviewer
+
+Design: `docs/superpowers/specs/2026-12-02-agy-pr-reviewer-design.md`. Requesting the Forgejo user `agy-reviewer` as a
+reviewer on a PR runs the repo's `.forgejo/workflows/agy-review.yml` on the `agy` runner (LXC 133). That job checks the
+PR out and runs `/usr/local/bin/agy-review` (`forge/config/agy-review/`), which reviews `origin/<base>...HEAD`
+read-only through the vendored `antigravity-delegate` (agy can read files and fetch URLs; edits and commands are
+refused). Then, as `agy-reviewer`, it posts one `COMMENT` review whose code comments carry ```diff suggestions.
+Outcomes with no code comments (no problems, quota skip, failure) are posted as plain PR comments, so a
+`forgejo-pr`-watched session always wakes. It reviews again only when re-requested.
+
+- **Apply:** `just forge apply-agy-runner` installs Node 22, forgejo-runner (pinned in `apply-agy-runner.sh`; keep it
+  equal to runners 1/2), `/opt/agy-review` and `/etc/agy-review/token` (from `agy_reviewer_token` in
+  `secrets.sops.yaml`), and the agy CLI for `runner`. To register again, use an **org-scope** token:
+  `FORGEJO_RUNNER_TOKEN=$(curl … /api/v1/orgs/operinko-labs/actions/runners/registration-token | jq -r .token)`,
+  after deleting `/home/runner/.runner`.
+- **Tests:** `node --test 'forge/config/agy-review/*.test.ts'` (Node ≥ 22.18).
+- **Vendored delegate:** `forge/config/agy-review/vendor/antigravity/` is `anderson-spider/spider-claude-mods`
+  `plugins/antigravity` at a pinned commit, unmodified (`VENDORED.md`). Bump it by re-copying a newer commit, then
+  re-run the tests and the apply.
+- **Manual state:**
+  - The `agy-reviewer` user: `forgejo admin user create` + `generate-access-token --scopes write:repository,read:user`
+    on the forge LXC (as `git`). It is in the org team `reviewers` (read on all repos, units code/issues/pulls), which
+    makes it a requestable reviewer without write access.
+  - LXC 133: a plain `pct create` from `debian-13-standard_13.6-1`: unprivileged, `nesting=1`, bridge `node`,
+    `192.168.7.33/24` gw `192.168.7.1`, DNS `192.168.5.8`, `tank-zfs` 16G, 2 cores, 4 GB, root `authorized_keys`
+    copied from 131, then `just forge apply-agy-runner`.
+  - **agy sign-in.** Run `ssh -t root@192.168.7.33 "su - runner -c agy"` from WSL and choose Google OAuth with the
+    AI Pro account. agy refreshes its sign-in itself. Re-do this when a review comment says "missing or signed out on the
+    runner". Check it with `su - runner -c "node /opt/agy-review/vendor/antigravity/bin/antigravity-delegate doctor"`.
+- **Accepted gaps (single-tenant private org):**
+  - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133 and can read the agy sign-in and the
+    bot token.
+  - agy may fetch URLs, so a prompt-injected PR could in principle send checkout content out.
+  - If the runner is down, a review request just queues, with no comment.
 
 ## Upgrades
 
