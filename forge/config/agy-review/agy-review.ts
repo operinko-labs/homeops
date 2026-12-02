@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+// agy-review: run in a PR checkout by the agy runner on a review_requested event. Reviews origin/<base>...HEAD
+// read-only through antigravity-delegate and posts the result as agy-reviewer. Exit 0 when a review, a "no problems"
+// or a "skipped" comment was posted; 1 when a failure comment was posted or nothing could be posted.
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { briefOf, diffLinesOf, eventOf, findingsOf, forgejo, outcomeComment, reviewOf, type Outcome } from './lib.ts'
+
+const env = process.env
+// Node resolves the /usr/local/bin symlink for the main module, so this is /opt/agy-review on the runner.
+const delegate = env.AGY_DELEGATE ?? join(import.meta.dirname, 'vendor/antigravity/bin/antigravity-delegate')
+const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+
+function run(cmd: string, args: string[], timeoutMs: number) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs })
+  return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: (r.stderr ?? '') || (r.error ? String(r.error) : '') }
+}
+
+function git(args: string[]) {
+  const r = run('git', [...GIT_SAFE, ...args], 300_000)
+  if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.trim().split('\n')[0]}`)
+  return r.stdout
+}
+
+const posted = () => writeFileSync(join(tmpdir(), `agy-review-posted-${env.GITHUB_RUN_ID ?? 'local'}`), '')
+
+async function main(): Promise<number> {
+  const ev = eventOf(JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? '', 'utf8')))
+  const token = readFileSync(env.AGY_REVIEW_TOKEN_FILE ?? '/etc/agy-review/token', 'utf8').trim()
+  const api = forgejo(env.GITHUB_SERVER_URL ?? '', token)
+  const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
+  const say = async (o: Outcome, code: number) => {
+    await api.postComment(ev, outcomeComment(o, range))
+    posted()
+    return code
+  }
+
+  git(['fetch', '--no-tags', 'origin', `${ev.base}:refs/remotes/origin/${ev.base}`])
+  const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
+  writeFileSync(briefFile, briefOf(ev), { mode: 0o600 })
+
+  const r = run(
+    process.execPath,
+    [
+      delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--json',
+      ...(env.AGY_PATH ? ['--agy-path', env.AGY_PATH] : []),
+    ],
+    40 * 60_000,
+  )
+  let task: any
+  try {
+    task = JSON.parse(r.stdout)
+  } catch {
+    task = undefined
+  }
+  const message = task?.error ?? (r.stderr.trim() || r.stdout.trim() || undefined)
+  if (r.code !== 0) {
+    const o: Outcome = { exit: r.code, status: task?.status, reason: task?.reason, message, refused: task?.refused }
+    const skipped = r.code === 1 && String(message ?? '').startsWith("Not started: agy's quota")
+    return say(o, skipped ? 0 : 1)
+  }
+
+  const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
+  if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
+  if (checked.findings.length === 0) return say({ exit: 0 }, 0)
+
+  const diff = git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
+  const review = reviewOf(checked.findings, diffLinesOf(diff), { range, model: task.executedModel ?? task.model })
+  await api.postReview(ev, review)
+  posted()
+  return 0
+}
+
+main().then(
+  code => (process.exitCode = code),
+  error => {
+    process.stderr.write(`agy-review: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
+  },
+)

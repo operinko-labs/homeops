@@ -1,0 +1,229 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { briefOf, diffLinesOf, eventOf, fenceOf, findingsOf, forgejo, outcomeComment, reviewOf, type Finding, type PrEvent } from './lib.ts'
+
+const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
+const payload = () => ({
+  action: 'review_requested',
+  repository: { name: 'torn-tracker', owner: { login: 'operinko-labs' } },
+  pull_request: { number: 7, title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } },
+  requested_reviewer: { login: 'agy-reviewer' },
+  sender: { login: 'ollie-admin' },
+})
+const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.' }
+const RANGE = 'origin/main...abc1234'
+
+const answer = (block: string) => `Some prose first.\n\n\`\`\`json\n${block}\n\`\`\`\n`
+
+test('eventOf reads a review_requested payload', () => {
+  assert.deepEqual(eventOf(payload()), ev)
+})
+
+test('eventOf throws when a field is missing', () => {
+  const p: any = payload()
+  delete p.pull_request.head
+  assert.throws(() => eventOf(p))
+})
+
+test('briefOf carries the PR and the suggestion format', () => {
+  const brief = briefOf(ev)
+  for (const part of ['Fix the daily job', 'Loops over the members.', 'AGENTS.md', 'CLAUDE.md', '"suggestion"', 'unified diff']) assert.ok(brief.includes(part), part)
+})
+
+test('findingsOf keeps suggestion', () => {
+  const got = findingsOf(
+    answer(
+      JSON.stringify({
+        findings: [
+          { priority: 'P3', title: 'Typo', path: 'a.ts', line: 3, detail: 'Minor.' },
+          { priority: 'P0', title: 'Off by one', path: 'src/loop.ts', line: 12, detail: 'Skips the last member.', suggestion: '--- a/src/loop.ts\n+++ b/src/loop.ts\n@@ -12 +12 @@\n-i < n - 1\n+i < n' },
+        ],
+      }),
+    ),
+  )
+  assert.ok('findings' in got)
+  assert.equal(got.findings.length, 2)
+  assert.equal(got.findings[0].priority, 'P0')
+  assert.match(got.findings[0].suggestion ?? '', /\+i < n/)
+  assert.equal(got.findings[1].suggestion, undefined)
+  assert.equal(got.invalid, 0)
+})
+
+test('findingsOf errors without a block', () => {
+  const got = findingsOf('No problems worth noting.')
+  assert.ok('error' in got)
+  assert.match(got.error, /no ```json/)
+})
+
+test('findingsOf errors on bad JSON', () => {
+  assert.ok('error' in findingsOf(answer('{"findings": [')))
+})
+
+test('findingsOf errors without a findings list', () => {
+  assert.ok('error' in findingsOf(answer('{"results": []}')))
+})
+
+test('findingsOf counts invalid findings', () => {
+  const got = findingsOf(
+    answer(
+      JSON.stringify({
+        findings: [
+          { priority: 'P1', title: 'Abs path', path: '/etc/passwd', line: 1, detail: 'x' },
+          { priority: 'P9', title: 'Bad priority', path: 'a.ts', line: 1, detail: 'x' },
+          { priority: 'p2', title: 'Ok', path: 'a.ts', line: '4', detail: 'x' },
+        ],
+      }),
+    ),
+  )
+  assert.ok('findings' in got)
+  assert.equal(got.invalid, 2)
+  assert.deepEqual(got.findings.map(f => [f.priority, f.line]), [['P2', 4]])
+})
+
+const DIFF = `diff --git a/src/loop.ts b/src/loop.ts
+index 1111111..2222222 100644
+--- a/src/loop.ts
++++ b/src/loop.ts
+@@ -10,3 +12,4 @@ export function run() {
+ const a = 1
+-const b = 2
++const b = 3
++const c = 4
+ return a
+diff --git a/old.ts b/old.ts
+deleted file mode 100644
+index 3333333..0000000
+--- a/old.ts
++++ /dev/null
+@@ -1,2 +0,0 @@
+-gone
+-too
+diff --git a/before.ts b/after.ts
+similarity index 90%
+rename from before.ts
+rename to after.ts
+index 4444444..5555555 100644
+--- a/before.ts
++++ b/after.ts
+@@ -1 +1 @@
+-x
++y
+`
+
+test('diffLinesOf maps new-side hunk lines', () => {
+  const lines = diffLinesOf(DIFF)
+  assert.deepEqual([...(lines.get('src/loop.ts') ?? [])].sort((a, b) => a - b), [12, 13, 14, 15])
+  assert.equal(lines.has('old.ts'), false)
+  assert.equal(lines.has('before.ts'), false)
+  assert.deepEqual([...(lines.get('after.ts') ?? [])], [1])
+})
+
+test('fenceOf grows past inner backticks', () => {
+  assert.equal(fenceOf('a ``` b'), '````')
+  assert.equal(fenceOf('plain'), '```')
+  assert.equal(fenceOf('x ````` y'), '``````')
+})
+
+const inDiff: Finding = { priority: 'P1', title: 'Wrong bound', path: 'src/loop.ts', line: 13, detail: 'b should stay 2.', suggestion: '-const b = 3\n+const b = 2' }
+const outOfDiff: Finding = { priority: 'P2', title: 'Unchecked input', path: 'src/io.ts', line: 40, detail: 'Null is not handled.', suggestion: 'has ``` inside' }
+
+test('reviewOf makes code comments for in-diff findings', () => {
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
+  assert.equal(review.comments.length, 1)
+  const [c] = review.comments
+  assert.equal(c.path, 'src/loop.ts')
+  assert.equal(c.new_position, 13)
+  assert.ok(c.body.startsWith('**[P1] Wrong bound**'))
+  assert.ok(c.body.includes('b should stay 2.'))
+  assert.ok(c.body.includes('```diff\n-const b = 3\n+const b = 2\n```'))
+})
+
+test('reviewOf puts out-of-diff findings in the body', () => {
+  const review = reviewOf([inDiff, outOfDiff], diffLinesOf(DIFF), { range: RANGE, model: 'Gemini 3.8 Pro' })
+  assert.equal(review.comments.length, 1)
+  assert.equal(review.body.split('\n')[0], `agy-reviewer: 1 × P1, 1 × P2 in ${RANGE}`)
+  assert.ok(review.body.includes('- **[P2] Unchecked input** — `src/io.ts:40`'))
+  assert.ok(review.body.includes('````diff\nhas ``` inside\n````'))
+  assert.ok(review.body.includes('Gemini 3.8 Pro'))
+})
+
+const RETRY = 'Re-request agy-reviewer to try again.'
+
+test('outcomeComment for no findings', () => {
+  assert.equal(outcomeComment({ exit: 0 }, RANGE), `agy-reviewer found no problems in ${RANGE}.`)
+})
+
+test('outcomeComment for the quota refusal', () => {
+  const message = "Not started: agy's quota is nearly spent (5h window: 6% left, resets 18:00). Pass --force to start anyway."
+  const text = outcomeComment({ exit: 1, message }, RANGE)
+  assert.ok(text.startsWith('agy-reviewer skipped this review: '))
+  assert.ok(text.includes('resets 18:00'))
+  assert.ok(text.endsWith(RETRY))
+})
+
+test('outcomeComment for exit 3', () => {
+  const text = outcomeComment({ exit: 3, message: 'agy is not signed in' }, RANGE)
+  assert.ok(text.includes('missing or signed out on the runner'))
+  assert.ok(text.endsWith(RETRY))
+})
+
+test('outcomeComment for exit 4', () => {
+  const text = outcomeComment({ exit: 4, status: 'needs_approval', refused: [{ kind: 'execute', title: 'npm test' }] }, RANGE)
+  assert.ok(text.includes('execute: npm test'))
+  assert.ok(text.endsWith(RETRY))
+})
+
+test('outcomeComment for an unparseable answer', () => {
+  const text = outcomeComment({ exit: 1, message: 'The answer has no ```json findings block.' }, RANGE)
+  assert.ok(text.startsWith('agy-reviewer failed: '))
+  assert.ok(text.endsWith(RETRY))
+})
+
+type Call = { url: string; init: RequestInit }
+const stubFetch = (statuses: number[]) => {
+  const calls: Call[] = []
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init })
+    const status = statuses.shift() ?? 200
+    return new Response(status === 200 ? '{}' : '{"message":"bad position"}', { status })
+  }) as unknown as typeof fetch
+  return { fn, calls }
+}
+const bodyOf = (c: Call) => JSON.parse(String(c.init.body))
+
+test('postReview posts a COMMENT review', async () => {
+  const { fn, calls } = stubFetch([200])
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
+  await forgejo('https://forgejo.example', 't0k', fn).postReview(ev, review)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/reviews')
+  assert.equal(calls[0].init.method, 'POST')
+  assert.equal(new Headers(calls[0].init.headers).get('Authorization'), 'token t0k')
+  const sent = bodyOf(calls[0])
+  assert.equal(sent.event, 'COMMENT')
+  assert.equal(sent.commit_id, HEAD)
+  assert.deepEqual(sent.comments, review.comments)
+})
+
+test('postReview falls back to body-only on 422', async () => {
+  const { fn, calls } = stubFetch([422, 200])
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
+  await forgejo('https://forgejo.example', 't0k', fn).postReview(ev, review)
+  assert.equal(calls.length, 2)
+  const second = bodyOf(calls[1])
+  assert.deepEqual(second.comments, [])
+  assert.ok(second.body.includes('**[P1] Wrong bound**'))
+  assert.ok(second.body.includes('src/loop.ts:13'))
+})
+
+test('postReview throws when Forgejo refuses twice', async () => {
+  const { fn } = stubFetch([422, 500])
+  await assert.rejects(forgejo('https://forgejo.example', 't0k', fn).postReview(ev, reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })))
+})
+
+test('postComment posts to the issue comments endpoint', async () => {
+  const { fn, calls } = stubFetch([200])
+  await forgejo('https://forgejo.example/', 't0k', fn).postComment(ev, 'hello')
+  assert.equal(calls[0].url, 'https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/issues/7/comments')
+  assert.deepEqual(bodyOf(calls[0]), { body: 'hello' })
+})
