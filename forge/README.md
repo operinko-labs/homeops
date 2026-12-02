@@ -115,6 +115,7 @@ they got.
     out …". The backup `if: failure()` step stayed quiet.
   - The `CODEOWNERS` sender is the PR author per the Forgejo source (`ReviewRequestNotify` passes `issue.Poster`).
     Live `CODEOWNERS` behaviour is only checkable once the workflow is on `main`.
+  - Re-review (PR 77, run 1793): a finding answered "Intended" and resolved by ollie-admin was not raised again; the unresolved Critical was.
   - The sudo model (PR 77): a `review` through `sudo -u agy` from the base branch's workflow posted a request-changes
     review. A branch workflow on the agy runner couldn't read the token or `~agy`, `sudo cat` as agy was refused,
     and `agy-review --approve` was rejected.
