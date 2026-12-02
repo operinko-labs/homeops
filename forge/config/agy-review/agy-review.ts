@@ -137,7 +137,8 @@ async function review(
   process.stdout.write(`agy-review: agy is reviewing ${ev.owner}/${ev.repo}#${ev.index} (${range}); its steps follow.\n`)
   const r = run(
     process.execPath,
-    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--json'],
+    // --repo-tools: agy's CLI has no search tools of its own (only read_file, and commands, which read-only refuses).
+    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--repo-tools', join(import.meta.dirname, 'repo-tools.ts'), '--json'],
     40 * 60_000,
     { cwd: dir },
   )

@@ -37,6 +37,8 @@ export interface RunArgs {
   json: boolean
   /** The task a follow-up goes on from. */
   follow?: string
+  /** agy-review addition: the repo tools MCP server script, run as `node <script> <task folder>` for the session. */
+  repoTools?: string
 }
 
 /** Exit codes past main's: the task wants a broader mode, or it was stopped. */
@@ -57,9 +59,11 @@ const IMPLEMENT_LEAD =
   'Another AI agent (Claude), working for a person, delegates this change to you. The current folder is a throwaway copy of the repository: make the change there, in full. Your edits come back as a patch that Claude reviews and applies, so leave no file half done. End with a short summary of what you changed and what is left to check.'
 
 /** The rules every prompt ends with: what the client allows, so agy does not spend turns on refused actions. */
-export function rulesOf(mode: Mode, cwd: string): string {
+export function rulesOf(mode: Mode, cwd: string, repoTools = false): string {
+  // agy-review addition: name the repo tools, so agy searches with them rather than giving up on searching.
+  const search = repoTools ? ' To search the repository, use the mcp_repo_grep, mcp_repo_find_files and mcp_repo_list_dir tools.' : ''
   if (mode === 'read-only') {
-    return `Client rules, enforced on every action: you may read files only inside ${cwd}. Creating, editing, deleting or moving files and running commands are refused. Do not try them; answer in text.`
+    return `Client rules, enforced on every action: you may read files only inside ${cwd}.${search} Creating, editing, deleting or moving files and running commands are refused. Do not try them; answer in text.`
   }
   return `Client rules, enforced on every action: you may read and edit files only inside ${cwd}. Running commands is refused. Do not try it; say in your answer what should be run.`
 }
@@ -184,7 +188,7 @@ export async function runTask(io: RunIo, args: RunArgs): Promise<number> {
       const lead = parent ? (task.files.patch ? `Your earlier changes were applied in a fresh copy of the repository at ${worktree}; work there from now on.` : `You now work in a copy of the repository at ${worktree}.`) : IMPLEMENT_LEAD
       prompt = `${lead}\n\n${brief}`
     } else prompt = parent ? brief : `${ROLE_LEAD[role]}\n\n${brief}`
-    prompt = `${prompt}\n\n${rulesOf(args.mode, task.cwd)}`
+    prompt = `${prompt}\n\n${rulesOf(args.mode, task.cwd, Boolean(args.repoTools))}`
     await save(task)
 
     if (task.sessionId) {
@@ -194,7 +198,7 @@ export async function runTask(io: RunIo, args: RunArgs): Promise<number> {
     }
     // Stopped during the setup: end here, before agy starts a session.
     if (io.signal?.aborted) return await finish(io, task, args, 'cancelled', 'The task was cancelled.', RUN_EXIT.cancelled)
-    const scope: Scope = { cwd: task.cwd, readRoots: [task.cwd, paths.geminiDir], writeRoots: args.mode === 'implement' && worktree ? [worktree] : [] }
+    const scope: Scope = { cwd: task.cwd, readRoots: [task.cwd, paths.geminiDir], writeRoots: args.mode === 'implement' && worktree ? [worktree] : [], repoTools: Boolean(args.repoTools) }
     const started = io.now()
     const turn = await runTurn({
       argv: [agy, 'acp', `--gemini-dir=${paths.geminiDir}`, `--cli_dir_name=${PROFILE}`, '--disable-telemetry'],
@@ -205,6 +209,8 @@ export async function runTask(io: RunIo, args: RunArgs): Promise<number> {
       ...(model ? { model } : {}),
       ...(args.effort ? { effort: args.effort } : {}),
       decide: toolCall => decide(args.mode, scope, toolCall),
+      // agy-review addition: the repo tools server, confined to the task folder.
+      ...(args.repoTools ? { mcpServers: [{ name: 'repo', command: process.execPath, args: [args.repoTools, task.cwd], env: [] }] } : {}),
       deadlineMs: args.minutes * 60_000,
       idleMs: args.idleMinutes * 60_000,
       ...(io.signal ? { signal: io.signal } : {}),

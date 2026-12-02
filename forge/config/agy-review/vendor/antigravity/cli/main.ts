@@ -1,5 +1,6 @@
 // antigravity-delegate: the command Claude runs through the Bash tool. Plugin options do not reach a bin/ executable,
 // so the skill passes them as flags (`--agy-path`, `--model`), filled in from `${user_config.*}`.
+import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
 import { agyVersion, listModels, locateAgy, pathsOf, prepareHome, type Model } from './agy.ts'
 import { isMode } from './policy.ts'
@@ -59,9 +60,11 @@ const OPTIONS = {
   'idle-minutes': { type: 'string' },
   force: { type: 'boolean' },
   task: { type: 'string' },
+  // agy-review addition: the repo tools MCP server script (see run.ts RunArgs.repoTools).
+  'repo-tools': { type: 'string' },
 } as const
 
-const TASK_OPTIONS = new Set(['mode', 'role', 'brief-file', 'model', 'effort', 'base', 'commit', 'minutes', 'idle-minutes', 'force', 'task'])
+const TASK_OPTIONS = new Set(['mode', 'role', 'brief-file', 'model', 'effort', 'base', 'commit', 'minutes', 'idle-minutes', 'force', 'task', 'repo-tools'])
 
 const nodeOk = (version: string) => {
   const [major = 0, minor = 0] = version.replace(/^v/, '').split('.').map(Number)
@@ -134,6 +137,8 @@ async function task(io: Io, command: 'run' | 'follow', values: Record<string, st
   const effort = text('effort')
   const base = text('base')
   const commit = text('commit')
+  const repoTools = text('repo-tools')
+  if (repoTools && !isAbsolute(repoTools)) return bad('--repo-tools takes the absolute path of the repo tools server.')
   // Claude Code stops a background command with SIGTERM: the task then ends as cancelled, its worktree removed.
   // The first signal ends the task through its cleanup (worktree, lock, record); a second one exits at once.
   const controller = new AbortController()
@@ -160,6 +165,7 @@ async function task(io: Io, command: 'run' | 'follow', values: Record<string, st
         ...(agyPath ? { agyPath } : {}),
         json,
         ...(followed ? { follow: followed } : {}),
+        ...(repoTools ? { repoTools } : {}),
       },
     )
   } finally {

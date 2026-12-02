@@ -85,7 +85,14 @@ can react to the bot's findings, push a fix, and ask the bot to review again.
   already does the hard part. It drives `agy acp` and answers every permission
   request agy makes by a policy: in `--mode read-only` reads inside the task
   folder and web fetch/search are allowed, while edits and **all** commands are
-  refused. `--role review --base <ref>` reviews `<ref>...HEAD` in a throwaway
+  refused. agy 1.5's CLI has no grep, find or list tool (only `read_file`, plus
+  `run_command`, which read-only refuses), so agy-review adds `--repo-tools`
+  to the vendored copy: the delegate runs `repo-tools.ts` as the session's MCP
+  server `repo` (ACP `session/new` `mcpServers`), whose `grep`, `find_files`
+  and `list_dir` stay inside the review worktree, and the policy allows
+  exactly those three by name (`mcp_repo_*`, kind `other`). The probe on
+  2026-12-02 showed agy honours per-session MCP servers and still asks
+  permission for each of their tool calls. `--role review --base <ref>` reviews `<ref>...HEAD` in a throwaway
   worktree, writes the diff into it, and asks for findings as a JSON block
   (`priority P0–P3, title, path, line, detail`), checked into `findings.json`.
   It checks quota first (warns under 30% of a window, refuses under 10%

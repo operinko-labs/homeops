@@ -65,9 +65,9 @@ fi
 
 # --- agy-review script + token ------------------------------------------------------
 mkdir -p /opt/agy-review
-if ! diff -rq -x lib.test.ts "$STAGING/agy-review" /opt/agy-review >/dev/null 2>&1; then
+if ! diff -rq -x '*.test.ts' "$STAGING/agy-review" /opt/agy-review >/dev/null 2>&1; then
   rm -rf /opt/agy-review.new && cp -r "$STAGING/agy-review" /opt/agy-review.new
-  rm -f /opt/agy-review.new/lib.test.ts
+  rm -f /opt/agy-review.new/*.test.ts
   chown -R root:root /opt/agy-review.new && chmod -R a+rX,go-w /opt/agy-review.new
   chmod 755 /opt/agy-review.new/agy-review.ts /opt/agy-review.new/agy-watch.sh /opt/agy-review.new/vendor/antigravity/bin/antigravity-delegate
   rm -rf /opt/agy-review && mv /opt/agy-review.new /opt/agy-review

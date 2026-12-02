@@ -33,6 +33,8 @@ export interface TurnInput {
   model?: string
   effort?: string
   decide: (toolCall: any) => Decision
+  /** agy-review addition: MCP servers for the session (ACP `mcpServers`), none by default. */
+  mcpServers?: unknown[]
   /** How long the turn may run in all, and with no message from agy. */
   deadlineMs: number
   idleMs: number
@@ -154,11 +156,11 @@ export async function runTurn(input: TurnInput): Promise<TurnResult> {
     let session: any
     if (input.resumeSessionId) {
       try {
-        session = { sessionId: input.resumeSessionId, ...(await rpc.request('session/resume', { sessionId: input.resumeSessionId, cwd: input.cwd, mcpServers: [] })) }
+        session = { sessionId: input.resumeSessionId, ...(await rpc.request('session/resume', { sessionId: input.resumeSessionId, cwd: input.cwd, mcpServers: input.mcpServers ?? [] })) }
       } catch (error) {
         return stopped_() ?? end({ error: `agy could not resume its session: ${messageOf(error)}`, errorKind: 'resume_failed' })
       }
-    } else session = await rpc.request('session/new', { cwd: input.cwd, mcpServers: [] })
+    } else session = await rpc.request('session/new', { cwd: input.cwd, mcpServers: input.mcpServers ?? [] })
     sessionId = typeof session?.sessionId === 'string' ? session.sessionId : undefined
     if (!sessionId) return end({ error: 'agy started no session.', errorKind: 'agent_error' })
     executedModel = typeof session?.models?.currentModelId === 'string' ? session.models.currentModelId : null

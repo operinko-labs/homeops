@@ -33,8 +33,10 @@ a PR can't rewrite it) on the `agy` runner (LXC 133). The job only names the PR:
 - `agy-review` (`forge/config/agy-review/`) runs as the `agy` user, the only holder of the bot token and the Google
   sign-in. Jobs run as `runner`, and sudoers lets them run nothing else as `agy`.
 - It reads the PR from Forgejo's API and fetches `refs/pull/<n>/head` into `~agy/repos/<owner>/<repo>`.
-- It reviews `origin/<base>...HEAD` read-only through the vendored `antigravity-delegate` (agy can read files and
-  fetch URLs; edits and commands are refused).
+- It reviews `origin/<base>...HEAD` read-only through the vendored `antigravity-delegate`. agy can read files and
+  fetch URLs, and edits and commands are refused. agy's CLI has no search tools of its own, so `repo-tools.ts` (an
+  MCP server the delegate starts for the session) gives it `grep` (git grep -P), `find_files` and `list_dir`, each
+  confined to the review worktree.
 - As `agy-reviewer`, it posts one review (see the verdict table below) with code comments that carry ```diff
   suggestions. A quota skip or a failure is a plain PR comment instead.
 
@@ -54,8 +56,9 @@ they got.
   same in compact form. Each finished task keeps `brief.md`, `answer.md` and `task.json` under
   `~agy/.local/state/spider-antigravity/tasks/<id>/` (newest 50, 7 days).
 - **Vendored delegate:** `forge/config/agy-review/vendor/antigravity/` is `anderson-spider/spider-claude-mods`
-  `plugins/antigravity` at a pinned commit, unmodified (`VENDORED.md`). Bump it by re-copying a newer commit, then
-  re-run the tests and the apply.
+  `plugins/antigravity` at a pinned commit, plus the `--repo-tools` wiring (`VENDORED.md` lists it; each change is
+  marked "agy-review addition"). Bump it by re-copying a newer commit, re-applying those additions, then re-running
+  the tests and the apply.
 - **Manual state:**
   - The `agy-reviewer` user: `forgejo admin user create` + `generate-access-token --token-name agy-review-2 --scopes
     write:repository,write:issue,read:user` on the forge LXC (as `git`). `write:issue` is needed for plain PR

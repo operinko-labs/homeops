@@ -17,6 +17,8 @@ export interface Scope {
   readRoots: string[]
   /** Folders agy may edit in `implement`: the task's worktree only. */
   writeRoots: string[]
+  /** agy-review addition: the repo tools MCP server (`--repo-tools`) is on, so its three tools are allowed by name. */
+  repoTools?: boolean
 }
 
 export interface Decision {
@@ -28,6 +30,9 @@ export interface Decision {
 const READ_KINDS = new Set(['read', 'search'])
 const FREE_KINDS = new Set(['think', 'fetch'])
 const MUTATION_KINDS = new Set(['edit', 'delete', 'move'])
+// agy-review addition: agy names an MCP tool mcp_<server>_<tool>. The repo server keeps each one inside the task folder
+// by itself, so these come with no locations to check.
+const REPO_TOOLS = new Set(['mcp_repo_grep', 'mcp_repo_find_files', 'mcp_repo_list_dir'])
 
 /**
  * Where a path lands with symlinks resolved, a path not there yet through its nearest existing folder; undefined when
@@ -91,9 +96,10 @@ function allInside(cwd: string, paths: string[], roots: string[], canonical: (pa
   })
 }
 
-export function decide(mode: Mode, scope: Scope, toolCall: { kind?: unknown; locations?: unknown } | undefined, canonical = canonicalPath): Decision {
+export function decide(mode: Mode, scope: Scope, toolCall: { kind?: unknown; locations?: unknown; name?: unknown } | undefined, canonical = canonicalPath): Decision {
   const kind = typeof toolCall?.kind === 'string' ? toolCall.kind : 'other'
   if (FREE_KINDS.has(kind)) return { allow: true }
+  if (kind === 'other' && scope.repoTools && typeof toolCall?.name === 'string' && REPO_TOOLS.has(toolCall.name)) return { allow: true }
   const paths = pathsOf(toolCall?.locations)
   if (READ_KINDS.has(kind)) {
     if (paths === undefined) return { allow: false, reason: 'a read with a malformed location' }
