@@ -10,7 +10,7 @@ const payload = () => ({
   requested_reviewer: { login: 'agy-reviewer' },
   sender: { login: 'ollie-admin' },
 })
-const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.' }
+const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.', reviewer: 'agy-reviewer' }
 const RANGE = 'origin/main...abc1234'
 
 const answer = (block: string) => `Some prose first.\n\n\`\`\`json\n${block}\n\`\`\`\n`
@@ -185,13 +185,32 @@ const stubFetch = (statuses: number[]) => {
   const fn = (async (url: string, init: RequestInit) => {
     calls.push({ url, init })
     const status = statuses.shift() ?? 200
-    return new Response(status === 200 ? '{}' : '{"message":"bad position"}', { status })
+    return new Response(status === 204 ? null : status === 200 ? '{}' : '{"message":"bad position"}', { status })
   }) as unknown as typeof fetch
   return { fn, calls }
 }
 const bodyOf = (c: Call) => JSON.parse(String(c.init.body))
 
-test('postReview posts a COMMENT review', async () => {
+test('reviewOf requests changes for a P0–P2 finding', () => {
+  for (const priority of ['P0', 'P1', 'P2'] as const) {
+    assert.equal(reviewOf([{ ...inDiff, priority }], diffLinesOf(DIFF), { range: RANGE }).event, 'REQUEST_CHANGES')
+  }
+})
+
+test('reviewOf approves when only P3 findings remain', () => {
+  const review = reviewOf([{ ...inDiff, priority: 'P3' }], diffLinesOf(DIFF), { range: RANGE })
+  assert.equal(review.event, 'APPROVED')
+  assert.equal(review.comments.length, 1)
+})
+
+test('reviewOf approves with no findings', () => {
+  const review = reviewOf([], diffLinesOf(DIFF), { range: RANGE, model: 'Gemini 3.8 Pro' })
+  assert.equal(review.event, 'APPROVED')
+  assert.deepEqual(review.comments, [])
+  assert.equal(review.body.split('\n')[0], `agy-reviewer found no problems in ${RANGE}.`)
+})
+
+test('postReview posts the review verdict', async () => {
   const { fn, calls } = stubFetch([200])
   const review = reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })
   await forgejo('https://forgejo.example', 't0k', fn).postReview(ev, review)
@@ -200,7 +219,7 @@ test('postReview posts a COMMENT review', async () => {
   assert.equal(calls[0].init.method, 'POST')
   assert.equal(new Headers(calls[0].init.headers).get('Authorization'), 'token t0k')
   const sent = bodyOf(calls[0])
-  assert.equal(sent.event, 'COMMENT')
+  assert.equal(sent.event, 'REQUEST_CHANGES')
   assert.equal(sent.commit_id, HEAD)
   assert.deepEqual(sent.comments, review.comments)
 })
@@ -212,6 +231,7 @@ test('postReview falls back to body-only on 422', async () => {
   assert.equal(calls.length, 2)
   const second = bodyOf(calls[1])
   assert.deepEqual(second.comments, [])
+  assert.equal(second.event, 'REQUEST_CHANGES')
   assert.ok(second.body.includes('**[P1] Wrong bound**'))
   assert.ok(second.body.includes('src/loop.ts:13'))
 })
@@ -219,6 +239,19 @@ test('postReview falls back to body-only on 422', async () => {
 test('postReview throws when Forgejo refuses twice', async () => {
   const { fn } = stubFetch([422, 500])
   await assert.rejects(forgejo('https://forgejo.example', 't0k', fn).postReview(ev, reviewOf([inDiff], diffLinesOf(DIFF), { range: RANGE })))
+})
+
+test('clearRequest removes the bot request so a plain re-request fires again', async () => {
+  const { fn, calls } = stubFetch([204])
+  assert.equal(await forgejo('https://forgejo.example', 't0k', fn).clearRequest(ev), true)
+  assert.equal(calls[0].url, 'https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/requested_reviewers')
+  assert.equal(calls[0].init.method, 'DELETE')
+  assert.deepEqual(bodyOf(calls[0]), { reviewers: ['agy-reviewer'] })
+})
+
+test('clearRequest reports a refusal without throwing', async () => {
+  const { fn } = stubFetch([422])
+  assert.equal(await forgejo('https://forgejo.example', 't0k', fn).clearRequest(ev), false)
 })
 
 test('postComment posts to the issue comments endpoint', async () => {

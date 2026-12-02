@@ -171,8 +171,15 @@ The logic is not repeated across repos, and changing it means re-running
    `findingsOf` does.
 6. Post **one** review,
    `POST /api/v1/repos/{owner}/{repo}/pulls/{index}/reviews` as `agy-reviewer`:
-   - `event: COMMENT` (never `APPROVED` / `REQUEST_CHANGES`), `commit_id` = head
-     SHA.
+   - `event`: `REQUEST_CHANGES` when any finding is P0–P2, `APPROVED` when only
+     P3 findings remain or there are none (changed 2026-12-02 at Olli's request;
+     it was `COMMENT` only). The bot's read-only access keeps both unofficial, so
+     neither satisfies nor blocks a merge rule. `commit_id` = head SHA.
+   - Just before posting, the bot removes its own pending review request
+     (`DELETE /pulls/{index}/requested_reviewers`). Forgejo only allows that while
+     its latest review is still the request (`IsValidReviewRequest`), so this has
+     to happen first. Without it the request stays pending and a re-request is a
+     no-op (seen on the pilot).
    - `body`: the summary. It gives the finding count by priority, the model and
      the reviewed range. It lists findings whose line is not in the diff and so
      can't be a code comment, with their suggestion diffs.
@@ -180,7 +187,8 @@ The logic is not repeated across repos, and changing it means re-running
      line). The body is `**[P1] title**`, then the detail, then the suggestion
      in a ```diff block.
 7. Outcomes other than a review, each posted so a waiting session wakes:
-   - **No findings:** a review whose body says so (see "Waking the session").
+   - **No findings:** an `APPROVED` review whose body says so. The review run
+     finishing on the head commit wakes a `forgejo-pr` session either way.
    - **Quota too low** (exit 1 with the quota reason): a comment saying the
      review was skipped and when the quota resets.
    - **agy signed out / missing** (exit 3), **failed** (1), **needs approval**
@@ -214,12 +222,11 @@ A Claude session that fixed the findings re-requests `agy-reviewer` through
 review covers the new head. Each review stands alone. Older reviews are not
 edited or resolved by the bot.
 
-The builder checks on the test PR that a re-request after a `COMMENT` review
-really fires `review_requested`. If it does not, because the request stays
-pending, the loop becomes "remove the request, then add it again"
-(`delete_review_requests` then `create_review_requests`). That changes only what
-the Claude session calls, not the bot. Write down whichever works in
-`forge/README.md`.
+On the pilot, a `COMMENT` review left the bot's request pending, so a re-request
+was a no-op until the request was removed and added again. The bot now removes
+its own request before posting (step 6), so a plain re-request fires
+`review_requested`. When a run dies before posting, the request stays pending
+and the fallback is remove + add.
 
 ### Security posture (accepted for a single-tenant private org)
 
@@ -259,7 +266,7 @@ the Claude session calls, not the bot. Write down whichever works in
   rather than a home-grown ACP driver.
 - Review logic on the LXC; a ~15-line workflow per repo; bot token as a host
   file, not an Actions secret.
-- `COMMENT` reviews only.
+- ~~`COMMENT` reviews only.~~ Replaced by Olli: the verdict is request changes or approve (P0–P2 → request changes).
 - Failures and skips always post a comment.
 - Runner registered at org scope with `capacity: 1`.
 - VMID 133 / `192.168.7.33`, Debian, 2c/4G/16G.

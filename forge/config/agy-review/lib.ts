@@ -9,6 +9,8 @@ export interface PrEvent {
   headSha: string
   title: string
   body: string
+  /** The requested reviewer: the bot's own login. */
+  reviewer: string
 }
 
 export const PRIORITIES = ['P0', 'P1', 'P2', 'P3'] as const
@@ -22,6 +24,8 @@ export interface Finding {
 }
 
 export interface Review {
+  /** P0–P2 request changes; P3 only, or nothing, approves. The bot's read-only access keeps either unofficial. */
+  event: 'APPROVED' | 'REQUEST_CHANGES'
   body: string
   comments: { path: string; new_position: number; body: string }[]
 }
@@ -53,6 +57,7 @@ export function eventOf(payload: unknown): PrEvent {
     headSha: String(field(pr.head?.sha, 'pull_request.head.sha')),
     title: String(pr.title ?? ''),
     body: String(pr.body ?? ''),
+    reviewer: String(field(p?.requested_reviewer?.login, 'requested_reviewer.login')),
   }
 }
 
@@ -143,7 +148,8 @@ const headOf = (f: Finding) => `**[${f.priority}] ${f.title}**`
 /** One review: code comments for findings on diff lines, the rest listed in the body with their suggestions. */
 export function reviewOf(findings: Finding[], lines: Map<string, Set<number>>, meta: { range: string; model?: string }): Review {
   const counts = PRIORITIES.map(p => [p, findings.filter(f => f.priority === p).length] as const).filter(([, n]) => n > 0)
-  const body = [`agy-reviewer: ${counts.map(([p, n]) => `${n} × ${p}`).join(', ')} in ${meta.range}`]
+  const event = findings.some(f => f.priority !== 'P3') ? 'REQUEST_CHANGES' : 'APPROVED'
+  const body = [findings.length ? `agy-reviewer: ${counts.map(([p, n]) => `${n} × ${p}`).join(', ')} in ${meta.range}` : `agy-reviewer found no problems in ${meta.range}.`]
   if (meta.model) body.push(`Model: ${meta.model}`)
   const comments: Review['comments'] = []
   const elsewhere: Finding[] = []
@@ -155,7 +161,7 @@ export function reviewOf(findings: Finding[], lines: Map<string, Set<number>>, m
     body.push('', 'Outside the changed lines:')
     for (const f of elsewhere) body.push(`- ${headOf(f)} — \`${f.path}:${f.line}\`: ${f.detail}${suggestionOf(f)}`, '')
   }
-  return { body: body.join('\n'), comments }
+  return { event, body: body.join('\n'), comments }
 }
 
 /** The PR comment for every outcome that is not a review with findings. */
@@ -174,9 +180,9 @@ export function outcomeComment(o: Outcome, range: string): string {
 /** The two Forgejo calls agy-review makes, as the bot. */
 export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch = fetch) {
   const api = `${baseUrl.replace(/\/+$/, '')}/api/v1`
-  const post = async (path: string, body: unknown) => {
+  const post = async (path: string, body: unknown, method = 'POST') => {
     const res = await fetchImpl(`${api}${path}`, {
-      method: 'POST',
+      method,
       headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
     })
@@ -188,15 +194,24 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
   return {
     async postReview(ev: PrEvent, review: Review): Promise<void> {
       const path = `/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews`
-      const first = await post(path, { event: 'COMMENT', commit_id: ev.headSha, body: review.body, comments: review.comments })
+      const first = await post(path, { event: review.event, commit_id: ev.headSha, body: review.body, comments: review.comments })
       if (first.status === 422 && review.comments.length) {
         // Forgejo would not place a code comment: put every finding in the body instead.
         const all = review.comments.map(c => `- ${c.body.replace(/\n/, ` — \`${c.path}:${c.new_position}\`\n`).replace(/\n/g, '\n  ')}`)
         const body = `${review.body}\n\nOn the changed lines:\n${all.join('\n')}`
-        must(await post(path, { event: 'COMMENT', commit_id: ev.headSha, body, comments: [] }), 'the review')
+        must(await post(path, { event: review.event, commit_id: ev.headSha, body, comments: [] }), 'the review')
         return
       }
       must(first, 'the review')
+    },
+    /**
+     * Removes the bot's own pending review request. Forgejo lets a reviewer do that only while its latest review is
+     * that request, so this runs before posting. Afterwards a plain re-request starts a new review; without it a
+     * request left pending turns a re-request into a no-op. A refusal is not fatal.
+     */
+    async clearRequest(ev: PrEvent): Promise<boolean> {
+      const r = await post(`/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/requested_reviewers`, { reviewers: [ev.reviewer] }, 'DELETE')
+      return r.status >= 200 && r.status < 300
     },
     async postComment(ev: PrEvent, body: string): Promise<void> {
       must(await post(`/repos/${ev.owner}/${ev.repo}/issues/${ev.index}/comments`, { body }), 'the comment')

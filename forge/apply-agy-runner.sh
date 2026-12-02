@@ -6,6 +6,7 @@ STAGING="$(cd "$(dirname "$0")" && pwd)"
 RUNNER_VERSION=13.2.0  # keep equal to forgejo-runner1/2 (forge/README.md "Upgrades")
 FORGEJO_KEY=EB114F5E6C0DC2BCDD183550A4B61A2DC5923710
 CHANGED=()
+RESTART=()  # only runner binary/config/unit/registration changes restart it: a restart kills a running review
 export DEBIAN_FRONTEND=noninteractive
 
 pkg_installed() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed; }
@@ -45,17 +46,17 @@ if [[ "$(/usr/local/bin/forgejo-runner --version 2>/dev/null)" != *"v$RUNNER_VER
   unset GNUPGHOME
   install -m 755 "$tmp/forgejo-runner" /usr/local/bin/forgejo-runner
   rm -rf "$tmp"
-  CHANGED+=("forgejo-runner v$RUNNER_VERSION")
+  CHANGED+=("forgejo-runner v$RUNNER_VERSION"); RESTART+=(binary)
 fi
 
 # --- runner config + registration --------------------------------------------------
 mkdir -p /etc/forgejo-runner
-install_if_changed "$STAGING/config.yaml" /etc/forgejo-runner/config.yaml 644 root:root
+install_if_changed "$STAGING/config.yaml" /etc/forgejo-runner/config.yaml 644 root:root && [[ " ${CHANGED[*]} " == *" /etc/forgejo-runner/config.yaml "* ]] && RESTART+=(config) || true
 if [[ ! -s /home/runner/.runner ]]; then
   : "${FORGEJO_RUNNER_TOKEN:?set FORGEJO_RUNNER_TOKEN (org-scope registration token) to register}"
   su - runner -c "forgejo-runner register --no-interactive --config /etc/forgejo-runner/config.yaml \
     --instance https://forgejo.vaderrp.com --token '$FORGEJO_RUNNER_TOKEN' --name agy-runner --labels agy:host"
-  CHANGED+=("registered runner")
+  CHANGED+=("registered runner"); RESTART+=(registration)
 fi
 
 # --- agy-review script + token ------------------------------------------------------
@@ -107,12 +108,12 @@ EOF
 if ! cmp -s /etc/systemd/system/forgejo-runner.service.new /etc/systemd/system/forgejo-runner.service; then
   mv /etc/systemd/system/forgejo-runner.service.new /etc/systemd/system/forgejo-runner.service
   systemctl daemon-reload
-  CHANGED+=("forgejo-runner.service")
+  CHANGED+=("forgejo-runner.service"); RESTART+=(unit)
 else
   rm /etc/systemd/system/forgejo-runner.service.new
 fi
 systemctl enable -q forgejo-runner
-if [[ ${#CHANGED[@]} -gt 0 ]]; then
+if [[ ${#RESTART[@]} -gt 0 ]]; then
   systemctl restart forgejo-runner
 fi
 systemctl is-active -q forgejo-runner || { echo "forgejo-runner is not running" >&2; exit 1; }

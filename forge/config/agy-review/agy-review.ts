@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // agy-review: run in a PR checkout by the agy runner on a review_requested event. Reviews origin/<base>...HEAD
-// read-only through antigravity-delegate and posts the result as agy-reviewer. Exit 0 when a review, a "no problems"
-// or a "skipped" comment was posted; 1 when a failure comment was posted or nothing could be posted.
+// read-only through antigravity-delegate and posts the result as agy-reviewer: a review that requests changes (any
+// P0–P2) or approves (P3 only, or nothing found). Exit 0 when a review or a "skipped" comment was posted; 1 when a
+// failure comment was posted or nothing could be posted.
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,12 @@ async function main(): Promise<number> {
   const token = readFileSync(env.AGY_REVIEW_TOKEN_FILE ?? '/etc/agy-review/token', 'utf8').trim()
   const api = forgejo(env.GITHUB_SERVER_URL ?? '', token)
   const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
+  // Before any post: once the bot has posted, Forgejo no longer lets it remove its own pending request.
+  const clear = async () => {
+    if (!(await api.clearRequest(ev))) process.stderr.write('agy-review: could not clear its own review request; re-review will need remove + add\n')
+  }
   const say = async (o: Outcome, code: number) => {
+    await clear()
     await api.postComment(ev, outcomeComment(o, range))
     posted()
     return code
@@ -64,10 +70,10 @@ async function main(): Promise<number> {
 
   const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
-  if (checked.findings.length === 0) return say({ exit: 0 }, 0)
 
-  const diff = git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
+  const diff =git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   const review = reviewOf(checked.findings, diffLinesOf(diff), { range, model: task.executedModel ?? task.model })
+  await clear()
   await api.postReview(ev, review)
   posted()
   return 0
