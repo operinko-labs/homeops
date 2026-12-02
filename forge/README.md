@@ -78,9 +78,9 @@ either way, because the review run itself finishes on the PR's head commit. It r
     | Heading | When | Review |
     |---|---|---|
     | 🔴 Changes required | any P0/P1 finding (Critical/High) | request changes |
-    | 🟡 Changes recommended | any P2 finding (Medium) | request changes |
-    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services) | comment |
-    | 🟢 Looks good | otherwise (P3/Low findings at most) | approve |
+    | 🟡 Changes recommended | any P2 finding (Medium), or agy says `request_changes` | request changes |
+    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services), gives no verdict, or some findings could not be read | comment |
+    | 🟢 Looks good | agy says `approve`, no P0–P2 finding, every finding readable (P3/Low at most) | approve |
 
   - The body has a reason line, then "No open issues 🎉" or a list of open issues by severity, then a collapsible
     "What changed in this PR" (summary, changes, File | Description table). Code comments carry the severity, the
@@ -89,7 +89,10 @@ either way, because the review run itself finishes on the PR's head commit. It r
     pending request. Before a comment review and before failure or quota-skip comments, the bot first removes its
     own request ("refused to review"). A comment doesn't replace the request, so this is what lets a plain re-request
     work there, and it leaves no official request holding the merge.
-  - If a run dies before posting, its request stays pending; remove and add it again.
+  - Any error inside `agy-review` ends the same way: request removed, failure comment, red job. The workflow's
+    `if: failure()` step does the same for checkout failures and crashes. If a run is killed outright (runner
+    restart, timeout), its request stays pending, which also blocks merging under "block on official review
+    requests". Remove it and add it again.
 - **Pilot results (2026-12-02, torn-tracker PR 73):**
   - Review request → run → review with code comments and diff fixes; forgejo-pr woke the watching session.
   - Request changes followed by a plain re-request started a new run.
@@ -101,6 +104,9 @@ either way, because the review run itself finishes on the PR's head commit. It r
   - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133 and can read the agy sign-in and the
     bot token.
   - agy may fetch URLs, so a prompt-injected PR could in principle send checkout content out.
+  - Where the bot is on a branch rule's approvals allowlist, its approval counts. A PR crafted to steer agy could in
+    principle get itself approved. Mitigations: the PR text is fenced as untrusted in the brief, and an approval
+    needs agy's explicit "approve", no P0–P2 finding and every finding readable.
   - If the runner is down, a review request just queues, with no comment.
 
 ## Upgrades

@@ -33,8 +33,9 @@ can react to the bot's findings, push a fix, and ask the bot to review again.
 - Re-reviewing on every push. A new review needs a new review request
   (Forgejo's "re-request review", or the forgejo MCP `create_review_requests`
   from a Claude session after it pushes a fix).
-- The bot approving, requesting changes, merging, pushing, or running the
-  PR's code, tests or any command.
+- The bot merging, pushing, or running the PR's code, tests or any command.
+  (Approving and requesting changes became goals on 2026-12-02, at Olli's
+  request.)
 - Answering `@mentions` or holding conversations in the PR (that is the
   forge-bot model; not wanted now).
 - Reviewing fork PRs from outside contributors (the org is private and
@@ -43,7 +44,10 @@ can react to the bot's findings, push a fix, and ask the bot to review again.
 
 ## Anti-goals (would make this a failure even if it works)
 
-- The bot blocks merges or adds required-review friction.
+- ~~The bot blocks merges or adds required-review friction.~~ Superseded: Olli
+  makes the bot's verdict gate merges through branch rules. The anti-goal now is
+  the bot approving something it found problems in, or leaving a PR blocked by
+  its own pending request.
 - The Google login leaks into general CI (the Docker runners 131/132 or any
   Actions secret readable by every workflow).
 - Quota is burnt on work-in-progress pushes or Renovate noise nobody asked for.
@@ -184,8 +188,13 @@ The logic is not repeated across repos, and changing it means re-running
      `files` next to `findings`. The body follows Copilot's layout: a reason
      line, open issues by severity (P0–P3 shown as Critical/High/Medium/Low), a
      collapsible "What changed in this PR" with a File | Description table, and a
-     footer with the model and range. The bot's read-only access keeps both unofficial, so
-     neither satisfies nor blocks a merge rule. `commit_id` = head SHA.
+     footer with the model and range. On a branch whose rule has `agy-reviewer` on
+     its approvals allowlist the verdicts are official: an approval satisfies the
+     required approval and a rejection blocks. So an approval has to be earned:
+     agy said `"approve"`, no finding is P0–P2, and every finding fit the format.
+     A missing verdict or unreadable findings give "needs a closer look"; agy's
+     `"request_changes"` without a P0–P2 finding gives "changes recommended"
+     (fixes from the final review). `commit_id` = head SHA.
    - An approve or request-changes review replaces the bot's pending request:
      Forgejo's "latest review" (`GetReviewByIssueIDAndUserID`) only considers
      Approve, Reject and Request, never Comment. So a plain re-request starts a new
@@ -267,8 +276,16 @@ review he requests.
   free), so a prompt-injected PR could in principle send checkout contents
   out in a fetch. That's acceptable for Olli's own private repos, and is
   the main reason fork PRs stay out of scope.
-- The bot account has read access plus the right to post reviews, not
-  write or merge.
+- Since the bot's approval counts (allowlist), prompt injection can also aim at
+  an approval: text in the PR, its diff or its files could steer agy to report
+  nothing and approve. The brief puts its instructions first and fences the PR's
+  title and description as untrusted data, never to be followed, with steering
+  attempts reported as findings ("needs_human"). The approval rule above narrows
+  this further, but it can't rule it out. Accepted for a single-tenant private
+  org whose PR authors are Olli, his Claude sessions and Renovate (never
+  reviewed).
+- The bot account has read access plus the right to post reviews and
+  comments, not write or merge.
 
 ## Decided by Olli
 

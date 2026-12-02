@@ -46,7 +46,25 @@ async function main(): Promise<number> {
     posted()
     return code
   }
+  // Every error from here on ends like any other failure: request removed, comment posted, exit 1, so a plain
+  // re-request works and no pending official request holds the merge. If even that fails, the workflow's
+  // failure() step does the same.
+  try {
+    return await review(ev, api, range, clear, say)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    process.stderr.write(`agy-review: ${message}\n`)
+    return say({ exit: 1, message }, 1)
+  }
+}
 
+async function review(
+  ev: ReturnType<typeof eventOf>,
+  api: ReturnType<typeof forgejo>,
+  range: string,
+  clear: () => Promise<void>,
+  say: (o: Outcome, code: number) => Promise<number>,
+): Promise<number> {
   git(['fetch', '--no-tags', 'origin', `${ev.base}:refs/remotes/origin/${ev.base}`])
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
   writeFileSync(briefFile, briefOf(ev), { mode: 0o600 })
@@ -91,13 +109,14 @@ async function main(): Promise<number> {
     return say(o, skipped ? 0 : 1)
   }
 
+  if (!task?.files?.answer) return say({ exit: 1, message: 'agy finished without an answer.' }, 1)
   const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
   const diff = git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
-  const review = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, range, model: task.executedModel ?? task.model })
-  if (review.event === 'COMMENT') await clear()
-  await api.postReview(ev, review)
+  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, range, model: task.executedModel ?? task.model })
+  if (result.event === 'COMMENT') await clear()
+  await api.postReview(ev, result)
   posted()
   return 0
 }
