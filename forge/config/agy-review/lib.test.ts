@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Finding, type PrEvent } from './lib.ts'
+import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -47,6 +47,59 @@ test('prOf refuses a closed PR or a missing field', () => {
 test('briefOf carries the PR and the suggestion format', () => {
   const brief = briefOf(ev)
   for (const part of ['Fix the daily job', 'Loops over the members.', 'AGENTS.md', 'CLAUDE.md', '"suggestion"', 'unified diff', '"verdict"', '"needs_human"', '"reason"', '"summary"', '"changes"', '"files"']) assert.ok(brief.includes(part), part)
+})
+
+const reviews = [
+  { id: 10, user: { login: 'agy-reviewer' }, state: 'REQUEST_CHANGES' },
+  { id: 11, user: { login: 'ollie-admin' }, state: 'COMMENT' },
+  { id: 12, user: { login: 'agy-reviewer' }, state: 'REQUEST_REVIEW' },
+]
+const comments: Record<number, unknown[]> = {
+  10: [
+    { id: 1, user: { login: 'agy-reviewer' }, body: '🟡 **Medium** · **Wrong bound**\n\nThe loop skips the last member.', path: 'a.ts', position: 5, resolver: { login: 'ollie-admin' } },
+    { id: 2, user: { login: 'ollie-admin' }, body: 'Intended behaviour: the last member is the leader.', path: 'a.ts', position: 5, resolver: null },
+    { id: 3, user: { login: 'agy-reviewer' }, body: '🟠 **High** · **Token in the log**\n\nPrinted at startup.', path: 'b.ts', position: 9, resolver: null },
+  ],
+}
+
+test('threadsOf rebuilds the bot’s earlier findings with replies and resolution', () => {
+  assert.deepEqual(threadsOf(reviews, comments, 'agy-reviewer'), [
+    { path: 'a.ts', line: 5, severity: 'Medium', title: 'Wrong bound', resolvedBy: 'ollie-admin', replies: [{ user: 'ollie-admin', body: 'Intended behaviour: the last member is the leader.' }] },
+    { path: 'b.ts', line: 9, severity: 'High', title: 'Token in the log', resolvedBy: undefined, replies: [] },
+  ])
+})
+
+test('briefOf lists earlier findings, fenced, with the rule for resolved ones', () => {
+  const brief = briefOf(ev, threadsOf(reviews, comments, 'agy-reviewer'))
+  const open = brief.lastIndexOf('<<<EARLIER-REVIEW')
+  const close = brief.lastIndexOf('EARLIER-REVIEW>>>')
+  assert.ok(open > 0 && close > open)
+  const section = brief.slice(open, close)
+  assert.ok(section.includes('`a.ts:5` [Medium] Wrong bound (resolved by ollie-admin)'))
+  assert.ok(section.includes('ollie-admin: Intended behaviour: the last member is the leader.'))
+  assert.ok(section.includes('`b.ts:9` [High] Token in the log (open)'))
+  assert.match(brief.slice(0, open), /resolved or answered/i)
+  assert.match(brief.slice(0, open), /report it again/i)
+})
+
+test('briefOf leaves the earlier-review section out on a first review', () => {
+  assert.ok(!briefOf(ev, []).includes('EARLIER-REVIEW'))
+  assert.ok(!briefOf(ev).includes('EARLIER-REVIEW'))
+})
+
+test('getThreads reads the bot’s reviews and their comments', async () => {
+  const urls: string[] = []
+  const fn = (async (url: string) => {
+    urls.push(url)
+    const m = url.match(/reviews\/(\d+)\/comments$/)
+    const body = m ? comments[Number(m[1])] ?? [] : reviews
+    return new Response(JSON.stringify(body), { status: 200 })
+  }) as unknown as typeof fetch
+  const threads = await forgejo('https://forgejo.example', 't0k', fn).getThreads(ev)
+  assert.equal(threads.length, 2)
+  assert.ok(urls[0].startsWith('https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/reviews'))
+  assert.ok(urls.includes('https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/reviews/10/comments'))
+  assert.ok(!urls.some(u => u.endsWith('/reviews/11/comments')), 'only the bot’s own reviews')
 })
 
 test('briefOf gives its instructions first and fences the PR text as untrusted data', () => {

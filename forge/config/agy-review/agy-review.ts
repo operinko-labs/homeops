@@ -113,8 +113,14 @@ async function review(
 ): Promise<number> {
   const dir = checkoutOf(ev, token)
   const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
+  // On a re-review, agy sees its earlier findings with the replies and resolutions people gave them.
+  const threads = await api.getThreads(ev).catch(error => {
+    process.stderr.write(`agy-review: earlier findings not read (${error instanceof Error ? error.message : String(error)}); reviewing without them\n`)
+    return []
+  })
+  if (threads.length) process.stdout.write(`agy-review: ${threads.length} earlier finding(s), ${threads.filter(t => t.resolvedBy).length} resolved by a person.\n`)
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
-  writeFileSync(briefFile, briefOf(ev), { mode: 0o600 })
+  writeFileSync(briefFile, briefOf(ev, threads), { mode: 0o600 })
 
   // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
   // watcher writes straight to this process's stdout and is stopped, with its whole process group, once agy is done.
