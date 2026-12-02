@@ -31,7 +31,7 @@ spec:
           app:
             image:
               repository: ghcr.io/gethomepage/homepage
-              tag: v2.8.0
+              tag: v2.9.0@sha256:3602658d4223dae49366f804315de2144a363caa27b0493f92088d3fefdc0654
             env:
               TZ: Europe/Helsinki
               HOMEPAGE_ALLOWED_HOSTS: home.vaderrp.com
