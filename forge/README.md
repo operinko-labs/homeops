@@ -47,8 +47,9 @@ either way, because the review run itself finishes on the PR's head commit. It r
   `plugins/antigravity` at a pinned commit, unmodified (`VENDORED.md`). Bump it by re-copying a newer commit, then
   re-run the tests and the apply.
 - **Manual state:**
-  - The `agy-reviewer` user: `forgejo admin user create` + `generate-access-token --scopes write:repository,read:user`
-    on the forge LXC (as `git`). It is in the org team `reviewers` (read on all repos, units code/issues/pulls), which
+  - The `agy-reviewer` user: `forgejo admin user create` + `generate-access-token --token-name agy-review-2 --scopes
+    write:repository,write:issue,read:user` on the forge LXC (as `git`). `write:issue` is needed for plain PR
+    comments (failures, skips); `write:repository` for reviews. It is in the org team `reviewers` (read on all repos, units code/issues/pulls), which
     makes it a requestable reviewer without write access.
   - LXC 133: a plain `pct create` from `debian-13-standard_13.6-1`: unprivileged, `nesting=1`, bridge `node`,
     `192.168.7.33/24` gw `192.168.7.1`, DNS `192.168.5.8`, `tank-zfs` 16G, 2 cores, 4 GB, root `authorized_keys`
@@ -72,15 +73,28 @@ either way, because the review run itself finishes on the PR's head commit. It r
      the allowlist the read-only bot's reviews are unofficial: they neither satisfy "1 approval" nor block
      on "rejected reviews". Don't make `agy-review` a required status check; the approval already gates merges.
 - **Review behaviour:**
-  - Any P0–P2 finding gives **request changes**; P3 only, or nothing, gives **approve**.
-  - Code comments carry the ```diff fixes.
-  - A plain re-request starts a new review (approve and reject reviews replace the pending request).
-  - Failures and quota skips are plain comments. The bot first removes its own request ("refused to review"), so a
-    re-request works there too.
+  - Verdicts (the review body opens with the heading):
+
+    | Heading | When | Review |
+    |---|---|---|
+    | 🔴 Changes required | any P0/P1 finding (Critical/High) | request changes |
+    | 🟡 Changes recommended | any P2 finding (Medium) | request changes |
+    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services) | comment |
+    | 🟢 Looks good | otherwise (P3/Low findings at most) | approve |
+
+  - The body has a reason line, then "No open issues 🎉" or a list of open issues by severity, then a collapsible
+    "What changed in this PR" (summary, changes, File | Description table). Code comments carry the severity, the
+    title, the explanation and a ```diff fix.
+  - A plain re-request starts a new review after an approve or request-changes review, because those replace the
+    pending request. Before a comment review and before failure or quota-skip comments, the bot first removes its
+    own request ("refused to review"). A comment doesn't replace the request, so this is what lets a plain re-request
+    work there, and it leaves no official request holding the merge.
   - If a run dies before posting, its request stays pending; remove and add it again.
 - **Pilot results (2026-12-02, torn-tracker PR 73):**
   - Review request → run → review with code comments and diff fixes; forgejo-pr woke the watching session.
   - Request changes followed by a plain re-request started a new run.
+  - With agy signed out: the job went red, and the bot refused its request and posted "agy-reviewer failed: … signed
+    out …". The backup `if: failure()` step stayed quiet.
   - The `CODEOWNERS` sender is the PR author per the Forgejo source (`ReviewRequestNotify` passes `issue.Poster`).
     Live `CODEOWNERS` behaviour is only checkable once the workflow is on `main`.
 - **Accepted gaps (single-tenant private org):**

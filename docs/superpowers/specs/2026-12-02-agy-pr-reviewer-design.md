@@ -115,7 +115,7 @@ can react to the bot's findings, push a fix, and ask the bot to review again.
 
 | Piece | Where it lives | What it is |
 |---|---|---|
-| `agy-reviewer` Forgejo user | Forgejo (manual, recorded in `forge/README.md`) | Bot account; read access to the `operinko-labs` repos it reviews (a read-only org team); an access token with `write:repository` (needed to post reviews) and `read:user`. Read access is enough to be a requestable reviewer on a **private** repo (Forgejo's `GetReviewers` accepts anyone who can read a private repo; public repos need write) and keeps its reviews "unofficial", so a pending request can never block a merge. The builder confirms the picker lists it before going further; if it does not, stop and ask rather than granting write |
+| `agy-reviewer` Forgejo user | Forgejo (manual, recorded in `forge/README.md`) | Bot account; read access to the `operinko-labs` repos it reviews (a read-only org team); an access token with `write:repository` (reviews), `write:issue` (plain PR comments; found missing on the pilot) and `read:user`. Read access is enough to be a requestable reviewer on a **private** repo (Forgejo's `GetReviewers` accepts anyone who can read a private repo; public repos need write) and keeps its reviews "unofficial", so a pending request can never block a merge. The builder confirms the picker lists it before going further; if it does not, stop and ask rather than granting write |
 | agy runner LXC | meanie, proposed VMID 133, `192.168.7.33` (builder verifies both are free) | Debian, unprivileged, small (2 cores, 4 GB RAM, ~16 GB disk). forgejo-runner (same version as 131/132), registered at org scope `operinko-labs` with a single **host** label `agy:host`, `capacity: 1` |
 | `forge/apply-agy-runner.sh` + `just forge apply-agy-runner` | homeops `forge/` | Idempotent apply in the style of `apply-runner.sh`. It installs Node ≥ 22.18, git, jq and curl, the runner config, systemd unit, a pinned copy of `antigravity-delegate`, the `agy-review` script, and the bot token file |
 | `agy-review` script | homeops `forge/config/agy-review/` → `/usr/local/bin/agy-review` on the LXC | Runs one review and posts it (below) |
@@ -171,9 +171,20 @@ The logic is not repeated across repos, and changing it means re-running
    `findingsOf` does.
 6. Post **one** review,
    `POST /api/v1/repos/{owner}/{repo}/pulls/{index}/reviews` as `agy-reviewer`:
-   - `event`: `REQUEST_CHANGES` when any finding is P0–P2, `APPROVED` when only
-     P3 findings remain or there are none (changed 2026-12-02 at Olli's request;
-     it was `COMMENT` only). The bot's read-only access keeps both unofficial, so
+   - `event` and heading (changed 2026-12-02 at Olli's request; it was `COMMENT`
+     only):
+     - Any P0/P1 finding: `REQUEST_CHANGES`, "🔴 Changes required".
+     - Any P2 finding: `REQUEST_CHANGES`, "🟡 Changes recommended".
+     - Otherwise, agy's `"verdict": "needs_human"` (secrets, access rules,
+       migrations, outside services it cannot verify): `COMMENT`, "🔵 Needs a
+       closer look".
+     - Otherwise: `APPROVED`, "🟢 Looks good".
+
+     The brief asks agy for `verdict`, `reason`, `summary`, `changes` and
+     `files` next to `findings`. The body follows Copilot's layout: a reason
+     line, open issues by severity (P0–P3 shown as Critical/High/Medium/Low), a
+     collapsible "What changed in this PR" with a File | Description table, and a
+     footer with the model and range. The bot's read-only access keeps both unofficial, so
      neither satisfies nor blocks a merge rule. `commit_id` = head SHA.
    - An approve or request-changes review replaces the bot's pending request:
      Forgejo's "latest review" (`GetReviewByIssueIDAndUserID`) only considers
