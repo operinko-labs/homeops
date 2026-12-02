@@ -31,24 +31,32 @@ fi
 file=${dir}.system_generated/logs/transcript.jsonl
 while [ ! -e "$file" ]; do sleep 1; done
 [ "$compact" = yes ] || echo "following $file (Ctrl-C to stop)"
-tail -n +1 -F "$file" 2>/dev/null | jq -r --unbuffered --arg compact "$compact" '
-  def cut(n): tostring | if length > n then .[0:n] + " …" else . end;
-  def short: gsub("/home/runner/.local/state/spider-antigravity/worktrees/[^/]+/"; "");
-  if $compact == "yes" then
-    if .type == "USER_INPUT" then empty
-    else
-      (.created_at // "" | .[11:19]) as $t
-      | ([ (if .thinking then "💭 " + (.thinking | cut(500) | gsub("\\s*\n\\s*"; " ")) else empty end),
-         (.tool_calls // [] | .[] | "→ " + (.name // .tool_name // "?") + " "
-           + ((.args // .arguments // .input // "") | if type == "object" then [.[] | tostring | gsub("^\"|\"$"; "")] | join(" ") else tostring end | short | cut(160))),
-         (if .type == "PLANNER_RESPONSE" and .content then "💬 " + (.content | cut(600) | gsub("\n"; "\n   ")) else empty end),
-         (if .error then "⚠ " + (.error | cut(300)) else empty end)
-       ] | select(length > 0) | map("[\($t)] " + .) | join("\n"))
-    end
-  else
+if [ "$compact" = yes ]; then
+  # A planner step lists its tool calls; the steps after it are their results, in the same order. Track the calls so
+  # an error names the call it belongs to ("read_file AGENTS.md: file does not exist").
+  tail -n +1 -F "$file" 2>/dev/null | jq -rn --unbuffered '
+    def short: gsub("/home/runner/.local/state/spider-antigravity/worktrees/[^/]+/"; "");
+    def call: (.name // .tool_name // "?") + " "
+      + ((.args // .arguments // .input // "") | if type == "object" then [.[] | tostring | gsub("^\"|\"$"; "")] | join(" ") else tostring end | short);
+    def indent: tostring | sub("[ \t\n]+$"; "") | gsub("[ \t]*\n[ \t]*"; "\n   ");
+    foreach inputs as $s ({queue: [], call: null};
+      if ($s.tool_calls // [] | length) > 0 then {queue: $s.tool_calls, call: null}
+      elif $s.type == "USER_INPUT" or $s.type == "PLANNER_RESPONSE" then .call = null
+      else {queue: .queue[1:], call: .queue[0]}
+      end;
+      ($s.created_at // "" | .[11:19]) as $t
+      | [ ($s.thinking // empty | "💭 " + indent),
+          ($s.tool_calls // [] | .[] | "→ " + call),
+          (if $s.type == "PLANNER_RESPONSE" and $s.content then "💬 " + ($s.content | tostring | indent) else empty end),
+          (if $s.error then "⚠ " + (if .call then (.call | call) + ": " else "" end) + ($s.error | tostring) else empty end)
+        ]
+      | select(length > 0 and $s.type != "USER_INPUT") | map("[\($t)] " + .) | join("\n"))'
+else
+  tail -n +1 -F "$file" 2>/dev/null | jq -r --unbuffered '
+    def cut(n): tostring | if length > n then .[0:n] + " …" else . end;
     "[\(.created_at[11:19])] \(.source) \(.type) \(.status)"
-    + (if .thinking then "\n  thinking: " + (.thinking | cut(600) | gsub("\n"; "\n    ")) else "" end)
+    + (if .thinking then "\n  thinking: " + (.thinking | gsub("\n"; "\n    ")) else "" end)
     + (if .tool_calls then "\n  tools: " + ([.tool_calls[] | (.name // .tool_name // "?") + " " + ((.args // .arguments // .input // "") | cut(200))] | join("\n         ")) else "" end)
     + (if .content then "\n  " + (.content | cut(800) | gsub("\n"; "\n  ")) else "" end)
-    + (if .error then "\n  error: " + (.error | cut(400)) else "" end)
-  end'
+    + (if .error then "\n  error: " + (.error | cut(400)) else "" end)'
+fi
