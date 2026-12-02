@@ -21,10 +21,7 @@ const TOKEN_FILE = '/etc/agy-review/token'
 const HOME = userInfo().homedir
 process.env.HOME = HOME
 const delegate = join(import.meta.dirname, 'vendor/antigravity/bin/antigravity-delegate')
-// agy's default (Neon High) took close to 10 minutes on a torn-tracker review; Medium is the next level down. If agy
-// stops offering this id, reviews fail with "model unavailable": pick another from `antigravity-delegate models`.
-const MODEL = 'gemini-4-neon-medium'
-const GIT_SAFE =['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never']
+const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never']
 
 function run(cmd: string, args: string[], timeoutMs: number, opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, cwd: opts.cwd, env: opts.env ?? process.env })
@@ -141,7 +138,7 @@ async function review(
   const r = run(
     process.execPath,
     // --repo-tools: agy's CLI has no search tools of its own (only read_file, and commands, which read-only refuses).
-    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--model', MODEL, '--repo-tools', join(import.meta.dirname, 'repo-tools.ts'), '--json'],
+    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--repo-tools', join(import.meta.dirname, 'repo-tools.ts'), '--json'],
     40 * 60_000,
     { cwd: dir },
   )
