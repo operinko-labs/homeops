@@ -82,9 +82,30 @@ they got.
      `CODEOWNERS` from the **default branch** only. It applies it when a PR is opened (not WIP) or loses its WIP
      prefix, never on a push.
   3. If the branch is protected and the bot's verdict should count, edit the branch rule: turn on "restrict
-     approvals to allowlisted users/teams" and add `agy-reviewer` (or team `reviewers`) and `ollie-admin`. Without
-     the allowlist the read-only bot's reviews are unofficial: they neither satisfy "1 approval" nor block
-     on "rejected reviews". Don't make `agy-review` a required status check; the approval already gates merges.
+     approvals to allowlisted users/teams" and add team `reviewers` and `ollie-admin`. Use the team: on a public
+     repo Forgejo silently drops `agy-reviewer` from the *user* allowlist, while the team sticks and still makes the
+     bot official. Without the allowlist the read-only bot's reviews are unofficial: they neither satisfy "1 approval"
+     nor block on "rejected reviews". Don't make `agy-review` a required status check; the approval already gates
+     merges.
+- **Branch rules** (set 2026-12-02 through the API, `POST /repos/operinko-labs/<repo>/branch_protections`):
+  - **Common to all:**
+    - Push only by `ollie-admin`, plus deploy keys where noted. Your Claude sessions push as you.
+    - Approvals allowlist: `ollie-admin` and team `reviewers`.
+    - Block on rejected reviews and on official review requests.
+    - Ignore stale approvals: an approval on an older commit doesn't count, but isn't deleted.
+    - No force-push or deletion. As an admin you can still override.
+
+  | Repo / branch | Deploy-key pushes | Required approvals | Required checks |
+  |---|---|---|---|
+  | torn-tracker `main` | yes (`mirror-sync`, the GitHub sync) | 1 | `*Typecheck, lint, build and the worker smoke (push)`, `*Server tests (push)`, `*Web tests (push)` |
+  | homeops `main` | yes (`flux-image-automation`) | 0 (Renovate keeps automerging) | `Lint / YAML Lint`, `Lint / ShellCheck`, `Lint / Kubeconform` (all `(pull_request)`) |
+  | gpro `main` | no | 1 | `CI / Unit Tests (pull_request)`, `CI / Security Scan (pull_request)` |
+  | gpro `production` | no | 0 (release PRs from `main`; the bot skips them) | `CI / Unit Tests (push)`, `CI / Security Scan (push)` |
+
+  - **Skipped jobs:** Forgejo ranks a *skipped* job above *success*, so a required job that skips (docs-only changes)
+    still passes. A required check that never reports blocks forever, so only require jobs that always report on PRs.
+  - **Renovate:** on torn-tracker and gpro `main`, Renovate PRs need your approval, or a review you request from the
+    bot, before automerge can fire.
 - **Review behaviour:**
   - Verdicts (the review body opens with the heading):
 
