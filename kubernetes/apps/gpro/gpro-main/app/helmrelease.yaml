@@ -32,7 +32,7 @@ spec:
         tag: main-1796217991-sha-6312cde # {"$imagepolicy": "flux-system:gpro-backend-main:tag"}
       frontend:
         repository: harbor.vaderrp.com/operinko-labs/gpro-frontend
-        tag: main-1796215686-sha-2c3e347 # {"$imagepolicy": "flux-system:gpro-frontend-main:tag"}
+        tag: main-1796218038-sha-6312cde # {"$imagepolicy": "flux-system:gpro-frontend-main:tag"}
     envSecretName: gpro-dev-secret
     backend:
       replicas: 1
