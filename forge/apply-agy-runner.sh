@@ -64,11 +64,12 @@ if ! diff -rq -x lib.test.ts "$STAGING/agy-review" /opt/agy-review >/dev/null 2>
   rm -rf /opt/agy-review.new && cp -r "$STAGING/agy-review" /opt/agy-review.new
   rm -f /opt/agy-review.new/lib.test.ts
   chown -R root:root /opt/agy-review.new && chmod -R a+rX,go-w /opt/agy-review.new
-  chmod 755 /opt/agy-review.new/agy-review.ts /opt/agy-review.new/vendor/antigravity/bin/antigravity-delegate
+  chmod 755 /opt/agy-review.new/agy-review.ts /opt/agy-review.new/agy-watch.sh /opt/agy-review.new/vendor/antigravity/bin/antigravity-delegate
   rm -rf /opt/agy-review && mv /opt/agy-review.new /opt/agy-review
   CHANGED+=("/opt/agy-review")
 fi
 ln -sfn /opt/agy-review/agy-review.ts /usr/local/bin/agy-review
+ln -sfn /opt/agy-review/agy-watch.sh /usr/local/bin/agy-watch
 install -d -m 750 -o root -g runner /etc/agy-review
 install_if_changed "$STAGING/token" /etc/agy-review/token 400 runner:runner
 

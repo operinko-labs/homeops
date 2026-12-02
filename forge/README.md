@@ -39,6 +39,10 @@ Outcomes with no code comments (no problems, quota skip, failure) are posted as 
   `FORGEJO_RUNNER_TOKEN=$(curl … /api/v1/orgs/operinko-labs/actions/runners/registration-token | jq -r .token)`,
   after deleting `/home/runner/.runner`.
 - **Tests:** `node --test 'forge/config/agy-review/*.test.ts'` (Node ≥ 22.18).
+- **Watching a review live:** `ssh -t root@192.168.7.33 agy-watch` follows agy's transcript of the newest review
+  (thinking, file reads, answer); `agy-watch --next` waits for the next one to start. The Actions job log only shows
+  the outcome. Each finished task keeps `brief.md`, `answer.md` and `task.json` under
+  `~runner/.local/state/spider-antigravity/tasks/<id>/` (newest 50, 7 days).
 - **Vendored delegate:** `forge/config/agy-review/vendor/antigravity/` is `anderson-spider/spider-claude-mods`
   `plugins/antigravity` at a pinned commit, unmodified (`VENDORED.md`). Bump it by re-copying a newer commit, then
   re-run the tests and the apply.
