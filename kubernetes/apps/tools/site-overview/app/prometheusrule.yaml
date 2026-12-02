@@ -64,15 +64,10 @@ spec:
             summary: "{{ $labels.site }}: {{ $labels.id }} in {{ $labels.component }}"
             description: "NVD lists {{ $labels.id }} for the {{ $labels.component }} version running on {{ $labels.site }}. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
 
-        - alert: SiteRuntimeBehindPatch
-          expr: label_replace(site_overview_runtime_behind_patch_seconds > 3 * 86400, "namespace", "$1", "site", "(.*)")
-          labels:
-            app: site-overview
-            severity: warning
-          annotations:
-            summary: "{{ $labels.site }}: {{ $labels.product }} is behind its latest patch"
-            description: "{{ $labels.container }} on {{ $labels.site }} has trailed the latest {{ $labels.product }} patch release for {{ $value | humanizeDuration }}. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
-
+        # No alert for merely trailing the latest patch release
+        # (site_overview_runtime_behind_patch_seconds): the sites only take
+        # security updates, which SiteRuntimeCVE and SiteImageCVE already flag.
+        # The lag stays visible on the site page.
         - alert: SiteRuntimeNearEOL
           expr: label_replace(site_overview_runtime_eol_timestamp - time() < 90 * 86400, "namespace", "$1", "site", "(.*)")
           labels:
