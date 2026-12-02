@@ -78,6 +78,13 @@ if [[ ! -x /home/runner/.local/bin/agy ]]; then
   CHANGED+=("agy CLI")
 fi
 
+# antigravity-delegate runs agy with a private home (--gemini-dir). agy 1.5.2x keeps its sign-in inside the home
+# (antigravity-cli/antigravity-oauth-token), so point the private home at the one `agy` writes when you sign in.
+linked=$(su - runner -c 'src=$HOME/.gemini/antigravity-cli/antigravity-oauth-token
+  dst=$HOME/.local/state/spider-antigravity/gemini/antigravity-cli/antigravity-oauth-token
+  if [ -f "$src" ] && [ ! -e "$dst" ]; then mkdir -p -m 700 "$(dirname "$dst")"; ln -s "$src" "$dst"; echo yes; fi')
+[[ "$linked" == yes ]] && CHANGED+=("agy sign-in link for the delegate's home")
+
 # --- systemd unit --------------------------------------------------------------------
 cat > /etc/systemd/system/forgejo-runner.service.new <<'EOF'
 [Unit]

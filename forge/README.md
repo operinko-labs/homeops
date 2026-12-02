@@ -52,6 +52,10 @@ Outcomes with no code comments (no problems, quota skip, failure) are posted as 
   - **agy sign-in.** Run `ssh -t root@192.168.7.33 "su - runner -c agy"` from WSL and choose Google OAuth with the
     AI Pro account. agy refreshes its sign-in itself. Re-do this when a review comment says "missing or signed out on the
     runner". Check it with `su - runner -c "node /opt/agy-review/vendor/antigravity/bin/antigravity-delegate doctor"`.
+    agy 1.5.2x stores the sign-in at `~/.gemini/antigravity-cli/antigravity-oauth-token`, inside the agy home. The
+    delegate's private home (`~/.local/state/spider-antigravity/gemini`) therefore gets a symlink to it from the apply
+    (`doctor` passes without it, but tasks then fail "signed out"). After the first sign-in on a fresh LXC, run the
+    apply again.
 - **Accepted gaps (single-tenant private org):**
   - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133 and can read the agy sign-in and the
     bot token.
