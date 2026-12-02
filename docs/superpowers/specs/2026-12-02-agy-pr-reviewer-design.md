@@ -175,11 +175,15 @@ The logic is not repeated across repos, and changing it means re-running
      P3 findings remain or there are none (changed 2026-12-02 at Olli's request;
      it was `COMMENT` only). The bot's read-only access keeps both unofficial, so
      neither satisfies nor blocks a merge rule. `commit_id` = head SHA.
-   - Just before posting, the bot removes its own pending review request
-     (`DELETE /pulls/{index}/requested_reviewers`). Forgejo only allows that while
-     its latest review is still the request (`IsValidReviewRequest`), so this has
-     to happen first. Without it the request stays pending and a re-request is a
-     no-op (seen on the pilot).
+   - An approve or request-changes review replaces the bot's pending request:
+     Forgejo's "latest review" (`GetReviewByIssueIDAndUserID`) only considers
+     Approve, Reject and Request, never Comment. So a plain re-request starts a new
+     review. (The old `COMMENT`-only reviews left the request pending, which is
+     why re-requests did nothing on the pilot.)
+   - Before a plain comment (failure, quota skip), the bot removes its own
+     request (`DELETE /pulls/{index}/requested_reviewers`, shown as "refused to
+     review"). Forgejo allows that only while its latest review is the request,
+     so it happens before the comment. A plain re-request then works there too.
    - `body`: the summary. It gives the finding count by priority, the model and
      the reviewed range. It lists findings whose line is not in the diff and so
      can't be a code comment, with their suggestion diffs.
@@ -222,11 +226,25 @@ A Claude session that fixed the findings re-requests `agy-reviewer` through
 review covers the new head. Each review stands alone. Older reviews are not
 edited or resolved by the bot.
 
-On the pilot, a `COMMENT` review left the bot's request pending, so a re-request
-was a no-op until the request was removed and added again. The bot now removes
-its own request before posting (step 6), so a plain re-request fires
-`review_requested`. When a run dies before posting, the request stays pending
-and the fallback is remove + add.
+A plain re-request fires `review_requested` after every outcome (step 6).
+Checked on the pilot: run 1755 posted request changes, and a plain re-request
+started run 1758. When a run dies before posting, the request stays pending and
+the fallback is remove + add.
+
+`CODEOWNERS` is read from the repository's **default branch** only
+(`PullRequestCodeOwnersReview`), not from the PR's base branch. It is applied
+when a PR is opened (not WIP) or its WIP prefix is removed, never on a push, and
+the request's sender is the PR's author (`ReviewRequestNotify` passes
+`issue.Poster`). That is why Renovate's PRs arrive with `sender.login ==
+'renovate'`.
+
+With Olli's branch rules (required approval, dismiss stale approvals, block on
+rejected reviews, block on official review requests), each protected branch rule
+needs "restrict approvals to an allowlist" with `agy-reviewer` (or team
+`reviewers`) and Olli on it. Only then is the read-only bot's review official
+(`IsUserOfficialReviewer`). On Renovate's PRs the `skip-renovate` job removes the
+bot's request without reviewing (quota), so the PR waits for Olli's approval, or a
+review he requests.
 
 ### Security posture (accepted for a single-tenant private org)
 

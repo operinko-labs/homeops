@@ -32,7 +32,9 @@ async function main(): Promise<number> {
   const token = readFileSync(env.AGY_REVIEW_TOKEN_FILE ?? '/etc/agy-review/token', 'utf8').trim()
   const api = forgejo(env.GITHUB_SERVER_URL ?? '', token)
   const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
-  // Before any post: once the bot has posted, Forgejo no longer lets it remove its own pending request.
+  // An approve or request-changes review replaces the bot's pending request on its own, so a plain re-request works
+  // after it. A plain comment (failure, quota skip) does not: there the bot removes its own request first ("refused
+  // to review"), which Forgejo allows only before it posts, so a plain re-request starts a new review.
   const clear = async () => {
     if (!(await api.clearRequest(ev))) process.stderr.write('agy-review: could not clear its own review request; re-review will need remove + add\n')
   }
@@ -73,7 +75,6 @@ async function main(): Promise<number> {
 
   const diff =git(['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   const review = reviewOf(checked.findings, diffLinesOf(diff), { range, model: task.executedModel ?? task.model })
-  await clear()
   await api.postReview(ev, review)
   posted()
   return 0

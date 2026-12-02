@@ -205,9 +205,9 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
       must(first, 'the review')
     },
     /**
-     * Removes the bot's own pending review request. Forgejo lets a reviewer do that only while its latest review is
-     * that request, so this runs before posting. Afterwards a plain re-request starts a new review; without it a
-     * request left pending turns a re-request into a no-op. A refusal is not fatal.
+     * Removes the bot's own pending review request ("refused to review"), before a plain comment: a comment does not
+     * replace the request the way an approve or request-changes review does, so a re-request would be a no-op.
+     * Forgejo lets a reviewer do this only while its latest review is that request. A refusal is not fatal.
      */
     async clearRequest(ev: PrEvent): Promise<boolean> {
       const r = await post(`/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/requested_reviewers`, { reviewers: [ev.reviewer] }, 'DELETE')
