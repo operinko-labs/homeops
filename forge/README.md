@@ -71,6 +71,7 @@ they got.
     delegate's private home (`~/.local/state/spider-antigravity/gemini`) therefore gets a symlink to it from the apply
     (`doctor` passes without it, but tasks then fail "signed out"). After the first sign-in on a fresh LXC, run the
     apply again.
+- **Enabled on:** torn-tracker (pilot, 2026-12-02), homeops, gpro.
 - **Enabling a repo:**
   1. Copy `.forgejo/workflows/agy-review.yml` from `operinko-labs/torn-tracker` (the pilot) to the default branch.
      `pull_request_target` runs the default branch's copy, so it does nothing until it's there. It has a `review` job

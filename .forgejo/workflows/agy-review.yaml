@@ -1,0 +1,38 @@
+# agy-reviewer reviews a pull request when it is requested as a reviewer (by hand, or by CODEOWNERS), and again only
+# when re-requested. The jobs run on the agy runner (homeops forge/, "agy reviewer").
+#
+# pull_request_target runs this file as it is on the base branch, so a pull request cannot rewrite the job that reviews
+# it. The jobs only name the pull request: agy-review runs as the agy user (the only holder of the bot token and the
+# Google sign-in), reads the pull request from Forgejo's API and fetches its head itself. Nothing is checked out here.
+name: agy-review
+on:
+  pull_request_target:
+    types: [review_requested]
+jobs:
+  review:
+    # Not on Renovate's own CODEOWNERS request (see skip-renovate); a person requesting a review on its PR gets one.
+    if: >-
+      github.event.requested_reviewer.login == 'agy-reviewer' &&
+      github.event.sender.login != 'renovate'
+    runs-on: agy
+    # Step timeouts end inside the job's, so a hung step still leaves time for the failure() step below.
+    timeout-minutes: 50
+    steps:
+      - run: sudo -n -u agy /usr/local/bin/agy-review "$GITHUB_REPOSITORY" "${{ github.event.pull_request.number }}" "$GITHUB_RUN_ID"
+        timeout-minutes: 42
+      # agy-review posts its own outcome; this covers a job that broke around it. It drops the bot's request (a comment
+      # does not replace it) and says the job broke, unless agy-review already posted for this run.
+      - if: failure()
+        run: sudo -n -u agy /usr/local/bin/agy-review --job-failed "$GITHUB_REPOSITORY" "${{ github.event.pull_request.number }}" "$GITHUB_RUN_ID"
+        timeout-minutes: 3
+
+  # Renovate's own CODEOWNERS request is not reviewed (quota), and is removed so it does not hold the merge on "block
+  # on official review requests". The pull request then needs an approval from a person, or a review requested by one.
+  skip-renovate:
+    if: >-
+      github.event.requested_reviewer.login == 'agy-reviewer' &&
+      github.event.sender.login == 'renovate'
+    runs-on: agy
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n -u agy /usr/local/bin/agy-review --drop-request "$GITHUB_REPOSITORY" "${{ github.event.pull_request.number }}"

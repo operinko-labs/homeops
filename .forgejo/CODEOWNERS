@@ -1,0 +1,3 @@
+# agy-reviewer is requested on every pull request; on Renovate's, .forgejo/workflows/agy-review.yaml drops the request unreviewed.
+# Forgejo reads each pattern as a Go regular expression anchored with ^...$, not a glob: ".*" is every path.
+.* @agy-reviewer
