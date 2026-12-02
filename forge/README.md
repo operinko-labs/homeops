@@ -29,9 +29,9 @@ Design: `docs/superpowers/specs/2026-12-02-agy-pr-reviewer-design.md`. Requestin
 reviewer on a PR runs the repo's `.forgejo/workflows/agy-review.yml` on the `agy` runner (LXC 133). That job checks the
 PR out and runs `/usr/local/bin/agy-review` (`forge/config/agy-review/`), which reviews `origin/<base>...HEAD`
 read-only through the vendored `antigravity-delegate` (agy can read files and fetch URLs; edits and commands are
-refused). Then, as `agy-reviewer`, it posts one `COMMENT` review whose code comments carry ```diff suggestions.
-Outcomes with no code comments (no problems, quota skip, failure) are posted as plain PR comments, so a
-`forgejo-pr`-watched session always wakes. It reviews again only when re-requested.
+refused). Then, as `agy-reviewer`, it posts one review: request changes or approve, with code comments that carry
+```diff suggestions. A quota skip or a failure is a plain PR comment instead. A `forgejo-pr`-watched session wakes
+either way, because the review run itself finishes on the PR's head commit. It reviews again only when re-requested.
 
 - **Apply:** `just forge apply-agy-runner` installs Node 22, forgejo-runner (pinned in `apply-agy-runner.sh`; keep it
   equal to runners 1/2), `/opt/agy-review` and `/etc/agy-review/token` (from `agy_reviewer_token` in
@@ -60,6 +60,29 @@ Outcomes with no code comments (no problems, quota skip, failure) are posted as 
     delegate's private home (`~/.local/state/spider-antigravity/gemini`) therefore gets a symlink to it from the apply
     (`doctor` passes without it, but tasks then fail "signed out"). After the first sign-in on a fresh LXC, run the
     apply again.
+- **Enabling a repo:**
+  1. Copy `.forgejo/workflows/agy-review.yml` from `operinko-labs/torn-tracker` (the pilot). It has a `review` job
+     and a `skip-renovate` job. The `skip-renovate` job drops the bot's request on Renovate's own PRs without
+     reviewing them, to save quota.
+  2. To make the bot the default reviewer, add `.forgejo/CODEOWNERS` with `* @agy-reviewer`. Forgejo reads
+     `CODEOWNERS` from the **default branch** only. It applies it when a PR is opened (not WIP) or loses its WIP
+     prefix, never on a push.
+  3. If the branch is protected and the bot's verdict should count, edit the branch rule: turn on "restrict
+     approvals to allowlisted users/teams" and add `agy-reviewer` (or team `reviewers`) and `ollie-admin`. Without
+     the allowlist the read-only bot's reviews are unofficial: they neither satisfy "1 approval" nor block
+     on "rejected reviews". Don't make `agy-review` a required status check; the approval already gates merges.
+- **Review behaviour:**
+  - Any P0–P2 finding gives **request changes**; P3 only, or nothing, gives **approve**.
+  - Code comments carry the ```diff fixes.
+  - A plain re-request starts a new review (approve and reject reviews replace the pending request).
+  - Failures and quota skips are plain comments. The bot first removes its own request ("refused to review"), so a
+    re-request works there too.
+  - If a run dies before posting, its request stays pending; remove and add it again.
+- **Pilot results (2026-12-02, torn-tracker PR 73):**
+  - Review request → run → review with code comments and diff fixes; forgejo-pr woke the watching session.
+  - Request changes followed by a plain re-request started a new run.
+  - The `CODEOWNERS` sender is the PR author per the Forgejo source (`ReviewRequestNotify` passes `issue.Poster`).
+    Live `CODEOWNERS` behaviour is only checkable once the workflow is on `main`.
 - **Accepted gaps (single-tenant private org):**
   - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133 and can read the agy sign-in and the
     bot token.
