@@ -4,8 +4,8 @@
 // P0–P2), asks for a closer look (a COMMENT, when agy says a person must check something it cannot verify) or approves.
 // Exit 0 when a review or a "skipped" comment was posted; 1 when a
 // failure comment was posted or nothing could be posted.
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { briefOf, diffLinesOf, eventOf, findingsOf, forgejo, outcomeComment, reviewOf, type Outcome } from './lib.ts'
@@ -51,6 +51,22 @@ async function main(): Promise<number> {
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
   writeFileSync(briefFile, briefOf(ev), { mode: 0o600 })
 
+  // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
+  // watcher writes straight to this process's stdout and is stopped, with its whole process group, once agy is done.
+  const watchScript = join(import.meta.dirname, 'agy-watch.sh')
+  const watcher = existsSync(watchScript) && !env.AGY_REVIEW_NO_STREAM
+    ? spawn(watchScript, ['--next', '--compact'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
+    : undefined
+  const stopWatcher = () => {
+    try {
+      if (watcher?.pid) process.kill(-watcher.pid, 'SIGTERM')
+    } catch {
+      // already gone
+    }
+  }
+  // A watcher left running would hold the job's output open and hang the job until its timeout.
+  process.on('exit', stopWatcher)
+  if (watcher) process.stdout.write('agy-review: agy is reviewing; its steps follow.\n')
   const r = run(
     process.execPath,
     [
@@ -59,6 +75,9 @@ async function main(): Promise<number> {
     ],
     40 * 60_000,
   )
+  // Let the watcher print the transcript's last lines (it polls once a second) before stopping it.
+  if (watcher) await new Promise(resolve => setTimeout(resolve, 2500))
+  stopWatcher()
   let task: any
   try {
     task = JSON.parse(r.stdout)
