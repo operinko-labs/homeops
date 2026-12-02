@@ -26,23 +26,33 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 ## agy reviewer
 
 Design: `docs/superpowers/specs/2026-12-02-agy-pr-reviewer-design.md`. Requesting the Forgejo user `agy-reviewer` as a
-reviewer on a PR runs the repo's `.forgejo/workflows/agy-review.yml` on the `agy` runner (LXC 133). That job checks the
-PR out and runs `/usr/local/bin/agy-review` (`forge/config/agy-review/`), which reviews `origin/<base>...HEAD`
-read-only through the vendored `antigravity-delegate` (agy can read files and fetch URLs; edits and commands are
-refused). Then, as `agy-reviewer`, it posts one review: request changes or approve, with code comments that carry
-```diff suggestions. A quota skip or a failure is a plain PR comment instead. A `forgejo-pr`-watched session wakes
-either way, because the review run itself finishes on the PR's head commit. It reviews again only when re-requested.
+reviewer on a PR runs the repo's `.forgejo/workflows/agy-review.yml` (`pull_request_target`: the base branch's copy, so
+a PR can't rewrite it) on the `agy` runner (LXC 133). The job only names the PR:
+`sudo -n -u agy /usr/local/bin/agy-review <owner>/<repo> <pr> <run id>`.
+
+- `agy-review` (`forge/config/agy-review/`) runs as the `agy` user, the only holder of the bot token and the Google
+  sign-in. Jobs run as `runner`, and sudoers lets them run nothing else as `agy`.
+- It reads the PR from Forgejo's API and fetches `refs/pull/<n>/head` into `~agy/repos/<owner>/<repo>`.
+- It reviews `origin/<base>...HEAD` read-only through the vendored `antigravity-delegate` (agy can read files and
+  fetch URLs; edits and commands are refused).
+- As `agy-reviewer`, it posts one review (see the verdict table below) with code comments that carry ```diff
+  suggestions. A quota skip or a failure is a plain PR comment instead.
+
+A `forgejo-pr`-watched session wakes either way, because the review run itself finishes on the PR's head commit. It
+reviews again only when re-requested, and a re-review sees its earlier findings with the replies and resolutions
+they got.
 
 - **Apply:** `just forge apply-agy-runner` installs Node 22, forgejo-runner (pinned in `apply-agy-runner.sh`; keep it
-  equal to runners 1/2), `/opt/agy-review` and `/etc/agy-review/token` (from `agy_reviewer_token` in
-  `secrets.sops.yaml`), and the agy CLI for `runner`. To register again, use an **org-scope** token:
+  equal to runners 1/2), `/opt/agy-review`, and the `agy` user with `/etc/agy-review/token` (`agy:agy 400`, from
+  `agy_reviewer_token` in `secrets.sops.yaml`), the agy CLI and `/etc/sudoers.d/agy-review`. It moved an older
+  runner-held sign-in over to `agy` once, and leaves `runner` no agy files. To register again, use an **org-scope** token:
   `FORGEJO_RUNNER_TOKEN=$(curl … /api/v1/orgs/operinko-labs/actions/runners/registration-token | jq -r .token)`,
   after deleting `/home/runner/.runner`.
 - **Tests:** `node --test 'forge/config/agy-review/*.test.ts'` (Node ≥ 22.18).
 - **Watching a review live:** `ssh -t root@192.168.7.33 agy-watch` follows agy's transcript of the newest review
-  (thinking, file reads, answer); `agy-watch --next` waits for the next one to start. The Actions job log only shows
-  the outcome. Each finished task keeps `brief.md`, `answer.md` and `task.json` under
-  `~runner/.local/state/spider-antigravity/tasks/<id>/` (newest 50, 7 days).
+  (thinking, file reads, answer); `agy-watch --next` waits for the next one to start. The Actions job log streams the
+  same in compact form. Each finished task keeps `brief.md`, `answer.md` and `task.json` under
+  `~agy/.local/state/spider-antigravity/tasks/<id>/` (newest 50, 7 days).
 - **Vendored delegate:** `forge/config/agy-review/vendor/antigravity/` is `anderson-spider/spider-claude-mods`
   `plugins/antigravity` at a pinned commit, unmodified (`VENDORED.md`). Bump it by re-copying a newer commit, then
   re-run the tests and the apply.
@@ -54,15 +64,16 @@ either way, because the review run itself finishes on the PR's head commit. It r
   - LXC 133: a plain `pct create` from `debian-13-standard_13.6-1`: unprivileged, `nesting=1`, bridge `node`,
     `192.168.7.33/24` gw `192.168.7.1`, DNS `192.168.5.8`, `tank-zfs` 16G, 2 cores, 4 GB, root `authorized_keys`
     copied from 131, then `just forge apply-agy-runner`.
-  - **agy sign-in.** Run `ssh -t root@192.168.7.33 "su - runner -c agy"` from WSL and choose Google OAuth with the
-    AI Pro account. agy refreshes its sign-in itself. Re-do this when a review comment says "missing or signed out on the
-    runner". Check it with `su - runner -c "node /opt/agy-review/vendor/antigravity/bin/antigravity-delegate doctor"`.
+  - **agy sign-in.** Run `ssh -t root@192.168.7.33 "su - agy -c .local/bin/agy"` from WSL and choose Google OAuth
+    with the AI Pro account. agy refreshes its sign-in itself. Re-do this when a review comment says "agy failed
+    (signed out)". Check it with `su - agy -c "node /opt/agy-review/vendor/antigravity/bin/antigravity-delegate doctor"`.
     agy 1.5.2x stores the sign-in at `~/.gemini/antigravity-cli/antigravity-oauth-token`, inside the agy home. The
     delegate's private home (`~/.local/state/spider-antigravity/gemini`) therefore gets a symlink to it from the apply
     (`doctor` passes without it, but tasks then fail "signed out"). After the first sign-in on a fresh LXC, run the
     apply again.
 - **Enabling a repo:**
-  1. Copy `.forgejo/workflows/agy-review.yml` from `operinko-labs/torn-tracker` (the pilot). It has a `review` job
+  1. Copy `.forgejo/workflows/agy-review.yml` from `operinko-labs/torn-tracker` (the pilot) to the default branch.
+     `pull_request_target` runs the default branch's copy, so it does nothing until it's there. It has a `review` job
      and a `skip-renovate` job. The `skip-renovate` job drops the bot's request on Renovate's own PRs without
      reviewing them, to save quota.
   2. To make the bot the default reviewer, add `.forgejo/CODEOWNERS` with `.* @agy-reviewer`. Patterns are Go
@@ -90,8 +101,11 @@ either way, because the review run itself finishes on the PR's head commit. It r
     pending request. Before a comment review and before failure or quota-skip comments, the bot first removes its
     own request ("refused to review"). A comment doesn't replace the request, so this is what lets a plain re-request
     work there, and it leaves no official request holding the merge.
+  - On a re-request, agy gets its earlier findings on the PR in its brief, with the replies in each conversation and
+    who resolved it. It doesn't raise again what a person resolved or answered as intended, unless the code changed
+    so the concern is new. Reply in the bot's conversation ("Intended: …") and resolve it, then re-request.
   - Any error inside `agy-review` ends the same way: request removed, failure comment, red job. The workflow's
-    `if: failure()` step does the same for checkout failures and crashes. If a run is killed outright (runner
+    `if: failure()` step (`agy-review --job-failed`) does the same when the job broke around it. If a run is killed outright (runner
     restart, timeout), its request stays pending, which also blocks merging under "block on official review
     requests". Remove it and add it again.
 - **Pilot results (2026-12-02, torn-tracker PR 73):**
@@ -101,9 +115,16 @@ either way, because the review run itself finishes on the PR's head commit. It r
     out …". The backup `if: failure()` step stayed quiet.
   - The `CODEOWNERS` sender is the PR author per the Forgejo source (`ReviewRequestNotify` passes `issue.Poster`).
     Live `CODEOWNERS` behaviour is only checkable once the workflow is on `main`.
+  - The sudo model (PR 77): a `review` through `sudo -u agy` from the base branch's workflow posted a request-changes
+    review. A branch workflow on the agy runner couldn't read the token or `~agy`, `sudo cat` as agy was refused,
+    and `agy-review --approve` was rejected.
 - **Accepted gaps (single-tenant private org):**
-  - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133 and can read the agy sign-in and the
-    bot token.
+  - Any `operinko-labs` workflow with `runs-on: agy` runs as `runner` on LXC 133. It can't read the bot token or the
+    Google sign-in (checked live with a probe workflow). Through sudo it can only make `agy-review` review a real PR
+    honestly, drop the bot's request on a PR, or post a "job broke" comment.
+  - The PR author can resolve the bot's conversations, and Claude sessions post as `ollie-admin`. So a session could
+    resolve findings with "intended" and a re-review would honour that. Giving Claude sessions their own Forgejo
+    account, and honouring only `ollie-admin`'s resolutions, would close it.
   - agy may fetch URLs, so a prompt-injected PR could in principle send checkout content out.
   - Where the bot is on a branch rule's approvals allowlist, its approval counts. A PR crafted to steer agy could in
     principle get itself approved. Mitigations: the PR text is fenced as untrusted in the brief, and an approval

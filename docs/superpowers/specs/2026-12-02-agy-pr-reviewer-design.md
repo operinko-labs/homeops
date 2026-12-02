@@ -268,9 +268,25 @@ review he requests.
 
 ### Security posture (accepted for a single-tenant private org)
 
-- Any workflow in `operinko-labs` that asks for `runs-on: agy` runs commands on
-  the LXC as the runner user and can read the Google login and the bot token.
-  This is the same trust model the README already records for the Docker runners.
+- Changed 2026-12-02 after the bot flagged it on the pilot PR: any workflow
+  with `runs-on: agy` (a PR branch can add one) runs as `runner`. It
+  originally could read the Google login and the bot token, so it could approve
+  its own PR.
+- Now a separate `agy` user holds both. Jobs reach it only through
+  `sudo -n -u agy /usr/local/bin/agy-review [--job-failed|--drop-request]
+  <owner>/<repo> <pr> [<run id>]`. `agy-review` validates those arguments,
+  reads the PR from Forgejo's API and fetches `refs/pull/<n>/head` itself (the
+  token reaches git through `GIT_CONFIG_*` variables, not its command line).
+- The workflow is `pull_request_target`, so the base branch's copy runs and has
+  no checkout.
+- A rogue job can at most trigger an honest review of a real PR, drop the bot's
+  request, or post a "job broke" comment. A probe workflow confirmed live that
+  `runner` can't read the token or `~agy`.
+- Re-reviews feed agy its earlier findings with the replies and resolutions
+  people gave them. The PR author can resolve conversations, and Claude
+  sessions post as `ollie-admin`, so a session could talk the bot out of a
+  finding. Closing that needs separate Forgejo accounts for Claude sessions
+  (accepted for now).
 - agy itself can't run commands or edit files; the delegate's policy refuses
   them. It **can** fetch URLs and search the web (the delegate treats those as
   free), so a prompt-injected PR could in principle send checkout contents
