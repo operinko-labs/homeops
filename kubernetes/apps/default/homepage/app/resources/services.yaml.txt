@@ -43,7 +43,7 @@
         widget:
           type: proxmoxbackupserver
           url: https://pbs.vaderrp.com
-          username: "root@pam!homepage"
+          username: "root@pam!homepage-ro"
           password: {{HOMEPAGE_VAR_PROXMOX_BACKUP_SERVER_API_KEY}}
 - Network:
     # Technitium moved out of the cluster to LXCs, so these are no longer
