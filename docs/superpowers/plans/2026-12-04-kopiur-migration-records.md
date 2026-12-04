@@ -146,3 +146,13 @@ Every component identity is expected to match prowlarr's row, because the compon
 - **Gap 3, populator on `local-path`: does not work.** The provisioner bound the claim to an empty volume within seconds, and kopiur stopped with `Ready=False reason=PopulateHijacked`. That is a loud failure, unlike VolSync's silent empty restore. The plan already avoids the populator, so nothing changes.
 - **Gap 9, empty source: snapshotted, not skipped.** A policy on an empty claim produced a successful 0-byte snapshot. Deleting its `Snapshot` CR deleted the kopia snapshot. kopiur leaves kopia policies on `<user>@<host>` and `<user>@<host>:/data` after a policy is deleted; remove them with `kopia policy delete`.
 - **Naming:** `restore` is also mariadb-operator's kind, so kubectl commands must use `restores.kopiur.home-operations.com`.
+
+## Repository stall on an S3 connection reset (Task 9, 2026-12-04)
+
+At 09:40 UTC a kopiur re-verify connect hit TrueNAS native S3's intermittent `Connection closed by foreign host`. kopiur 0.11.3 classed it `Unknown`, so `ClusterRepository/volsync` went `Failed`/`Stalled` and every backup behind it waited `Pending`. The `reverify-requested-at` annotation and a controller restart did not recover it; a no-op spec change did, within 30 seconds:
+
+```sh
+kubectl patch clusterrepository volsync --type merge -p '{"spec":{"health":{"probe":{"interval":"30m"}}}}'
+```
+
+Upstream: https://github.com/home-operations/kopiur/issues/830. Until it is fixed, a `KopiurRepositoryNotReady` alert needs that patch.
