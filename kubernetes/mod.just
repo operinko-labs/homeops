@@ -29,8 +29,13 @@ mariadb-switchover index:
 
 [doc('Open a shell on a node')]
 node-shell node:
-    kubectl debug node/{{ node }} -n default -it --image="mirror.gcr.io/alpine:latest" --profile sysadmin
-    kubectl delete pod -n default -l app.kubernetes.io/managed-by=kubectl-debug
+    # kube-system: the sysadmin profile needs host namespaces and privileged,
+    # which the cluster-wide baseline Pod Security level refuses everywhere
+    # else; kube-system is its one exemption (talos/machineconfig.yaml.j2).
+    kubectl debug node/{{ node }} -n kube-system -it --image="mirror.gcr.io/alpine:latest" --profile sysadmin
+    # kubectl debug labels nothing to select on; its pods are named
+    # node-debugger-<node>-<suffix>.
+    kubectl get pods -n kube-system -o name | { grep "^pod/node-debugger-{{ node }}-" || true; } | xargs -r kubectl delete -n kube-system
 
 [doc('Prune pods in Failed, Pending, or Succeeded state')]
 prune-pods:
