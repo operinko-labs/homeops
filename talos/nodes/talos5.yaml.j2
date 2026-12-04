@@ -31,9 +31,11 @@ apiVersion: v1alpha1
 kind: UserVolumeConfig
 name: local-storage
 provisioning:
-  # The Proxmox scsi1 disk carries serial=talos5-local. Not '!system_disk':
-  # the tns-iscsi LUNs and any disk passed through later would match too.
+  # The Proxmox scsi1 disk (serial=talos5-local on the host; Talos doesn't
+  # read serials from SCSI disks, so match its slot's by-id link). Not
+  # '!system_disk': the tns-iscsi LUNs and any disk passed through later
+  # would match too.
   diskSelector:
-    match: disk.serial == "talos5-local"
+    match: "'/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1' in disk.symlinks"
   minSize: 32GB
   grow: true
