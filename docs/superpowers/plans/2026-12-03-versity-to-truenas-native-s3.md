@@ -52,7 +52,7 @@
 
 ## Global Constraints
 
-- The endpoint stays `https://s3.vaderrp.com:9000`, path-style, region `us-east-1`, and every secret stays the same. Only the access key IDs change, and only at the places listed in Task 5 (4 SOPS files, 6 Vaultwarden items, the n8n credential). Consumers keep the old IDs until the cutover freeze, because Versity only knows the old ones.
+- The endpoint stays `https://s3.vaderrp.com:9000`, path-style, region `us-east-1`, and every secret stays the same. Only the access key IDs change, and only at the places listed in Task 5 (5 SOPS files, 6 Vaultwarden items, the n8n credential). Consumers keep the old IDs until the cutover freeze, because Versity only knows the old ones.
 - Versity's data (`Nakkiallas/s3/buckets`, `Nakkiallas/s3/iam`) is read-only to this plan until Task 7, and Task 7 deletes nothing without the user's explicit yes.
 - **Secrets:** they are read on TrueNAS from `users.json` and the container args into root-only files under `/root/s3migrate/` (mode 700/600). They are never printed, never passed on a command line visible in `ps`, and never committed. Remove `/root/s3migrate/` in Task 7.
 - **Bucket datasets:** `Nakkiallas/s3native/<bucket>` with `compression=lz4`, `xattr=sa`, `recordsize=1M`, `sync=disabled` (inherited from the parent), created only with `sharing.s3.create`. `managed_root_dataset` stays `""`.
@@ -160,6 +160,7 @@
   - `kubernetes/components/volsync-kopia/secret.sops.yaml`: `AWS_ACCESS_KEY_ID` (volsync)
   - `kubernetes/apps/storage/volsync/maintenance/secret.sops.yaml`: `AWS_ACCESS_KEY_ID` (volsync)
   - `kubernetes/apps/storage/kopia/app/secret.sops.yaml`: `accessKeyID` (volsync)
+  - `kubernetes/apps/storage/kopia/app/config.sops.yaml`: `accessKeyID` inside the `repository.config` JSON (volsync). Found at cutover: `keycheck.sh` matches field names only, so it can't see this one. Check it with a value-level scan.
   - `kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml`: `aws-access-key-id` (ncpg-access)
 - Create, in the git-ignored plan workspace `.superpowers/sdd/2026-12-03-versity-to-truenas-native-s3/` and not in the repo:
   - `keycheck.sh`: compares every location below against the old/new IDs and prints only MATCH-OLD, MATCH-NEW or MISMATCH per location
@@ -224,7 +225,7 @@
   - `midclt call s3.update '{"listeners":[{"address":"192.168.7.198","port":9000,"tls":true}]}'`, then `midclt call service.update s3 '{"enable": true}'`.
   - `ss -ltnp` shows `s3d` on `:9000`, and `curl` against `https://s3.vaderrp.com:9000/` returns S3 XML with a valid certificate.
 - [ ] **Step 6: Switch the key IDs.**
-  - `git pull --rebase origin main && git push origin main` (Task 5's commit), then `flux -n flux-system reconcile source git flux-system` and `just kube sync-ks`.
+  - `git pull --rebase origin main && git push origin main` (Task 5's commit), then `flux -n flux-system reconcile source git flux-system` and `just kube sync-ks`. First run `flux -n storage resume kustomization volsync` and leave its HelmRelease suspended. App Kustomizations depend on it, so the `volsync-kopia` secret doesn't land while it is suspended.
   - `vw-keyswitch.py --apply`. It ends with `POST /sync`. Then run `just kube sync-es`.
   - Hand the user the new n8n key ID; they update the n8n S3 credential in its UI.
   - Update the three `creds.env` lines on TrueNAS.
@@ -286,9 +287,10 @@
 3. Put Versity's host port back to 9000 with the same `app.update` pattern as Task 6, step 3, then `midclt call -j app.start s3`.
 4. `rclone sync native:<b> versity:<b> --metadata` for all 7 buckets, with `NATIVE` on `:9010` and `VERSITY` on `:9000`.
 5. Put the old key IDs back:
-   - `git revert` the key-ID commit, push, then `just kube sync-ks`.
+   - `flux -n storage resume kustomization volsync` first: every app Kustomization depends on it, so while it is suspended the `volsync-kopia` component secret can't reach the `*-volsync-secret`s. Keep the volsync HelmRelease suspended at 0 replicas until step 6.
+   - `git revert` both key-ID commits, `3bc127f33` (kopia `config.sops.yaml`, `repository.config`) and `371642ea2` (the other 4 SOPS files). Push, then `just kube sync-ks`.
    - `vw-keyswitch.py --revert`, then `just kube sync-es`.
-   - The user restores the n8n credential, and the `creds.env` lines go back to the old IDs.
+   - The user restores the n8n credential. Restore `creds.env` from `creds.env.pre-native`.
    - Repeat the Task 6, step 6 restarts.
-   - `keycheck.sh --cluster` (looking for new IDs this time) finds none.
+   - `keycheck.sh --cluster new` finds none. Also run the value-level scan (`deepscan2.sh` in the plan workspace, with the `NEW_*` IDs) because only it sees the ID embedded in `kopia-config`'s `repository.config` JSON.
 6. Unfreeze as in Task 6, step 8, then re-run the Task 7, steps 1–2 checks against Versity.
