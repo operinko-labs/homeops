@@ -14,9 +14,9 @@ Everything comes from Debian packages, so a normal `apt full-upgrade` keeps it c
 | Metric | Source |
 | --- | --- |
 | `node_zfs_zpool_state` | node-exporter's built-in `zfs` collector |
-| `node_hwmon_temp_celsius` | node-exporter's built-in `hwmon` collector |
+| `node_hwmon_temp_*` (live temperatures, including NVMe with its warning and critical limits) | node-exporter's built-in `hwmon` collector |
 | `smartmon_*` (SATA SMART attributes) | `prometheus-node-exporter-smartmon.timer` runs `smartmon.sh` every 15 minutes |
-| `nvme_*` (NVMe wear, spare, temperature) | `prometheus-node-exporter-nvme.timer` runs `nvme_metrics.py` every 15 minutes, on the NUC only (needs `nvme-cli`) |
+| `nvme_*` (NVMe wear and spare) | `prometheus-node-exporter-nvme.timer` runs `nvme_metrics.py` every 15 minutes, on the NUC only (needs `nvme-cli`) |
 | `zfs_zpool_*`, `zfs_dataset_*` | `prometheus-node-exporter-zfs-zpool.timer` runs `zfs_zpool.sh` every 5 minutes. This timer is local and not shipped by Debian |
 
 The textfile collectors write to `/var/lib/prometheus/node-exporter/*.prom`. The `ProxmoxTextfileMetricsStale` alert fires when a timer stops refreshing its file.
@@ -96,9 +96,39 @@ smartctl's drive database doesn't know the HPE-badged Samsung PM883, so it lists
 },
 ```
 
+## Relation to smartd emails
+
+smartd (from `smartmontools`) was already running on both hosts and mailing root through `smartd-runner`. Its setup is unchanged:
+- meanie: `DEVICESCAN -d removable -n standby -m root -M exec /usr/share/smartmontools/smartd-runner`.
+- NUC: the same line, plus an explicit `/dev/sda -d nvme -H -l error` line. That `/dev/sda` is now the USB-attached old drive, so smartd skips it. smartd still finds `/dev/nvme0` itself.
+
+smartd sends one email per problem for:
+- a failed SMART health check;
+- NVMe critical warnings: spare below threshold, temperature at the drive's warning limit (82 °C on the Samsung 980), reliability degraded, read-only;
+- new error-log or self-test errors.
+
+The Prometheus rules leave those to smartd and cover what it doesn't send:
+- sustained temperature;
+- wear well before failure;
+- reallocated sectors;
+- ZFS pool fill;
+- the exporters themselves.
+
+The local `/etc/smart_drivedb.h` entry on meanie only renames attribute 173 and leaves its threshold alone. smartd picks it up at its next restart and behaves the same.
+
 ## Alert thresholds
 
-- **NVMe temperature:** warning above 75 °C for 10 minutes, critical at 80 °C for 5 minutes. The Samsung 980 warns at 82 °C and is critical at 85 °C. Check these against the replacement drive's thresholds (`smartctl -c /dev/nvme0 | grep -i temp`).
-- **SATA SSD temperature:** warning above 55 °C, critical at 60 °C, the VK000480GWSRR's recommended maximum (`smartctl -l scttemp`). This is lower than the NVMe threshold on purpose.
-- **ZFS pool fill:** measured on the pool's root dataset as used ÷ (used + available), not as `zpool list` CAP. Thin zvols fail with ENOSPC when the root dataset has no space available. Reservations such as `tank/reserve` (250G) count as used, so on tank this happens at about 87% raw CAP. If it does, `zfs set reservation=none tank/reserve` buys room.
+- **NVMe temperature:**
+  - It is read live from hwmon (`node_hwmon_temp_celsius`, composite sensor `temp1`) and compared with the drive's own limits (`temp_max` = warning, `temp_crit` = critical). A replacement drive brings its own thresholds.
+  - `NvmeRunningHot` (warning) fires when the hourly average stays within 7 °C of the warning limit for 30 minutes.
+  - `NvmeTemperatureCritical` fires within 2 °C of the critical limit.
+- **SATA SSD temperature:** `SataSsdRunningHot` fires on an hourly average above 55 °C, and critical is at 60 °C, the VK000480GWSRR's recommended maximum (`smartctl -l scttemp`). smartd isn't set up to watch these temperatures (no `-W`).
+- **Wear:**
+  - NVMe Percentage Used above 90%. smartd only logs it.
+  - SATA attribute 173 below 20. smartd mails only at the drive's threshold of 5.
+  - NVMe available spare below twice the drive's threshold. smartd mails only once spare is below the threshold itself.
+- **ZFS pool fill:**
+  - It is measured on the pool's root dataset as used ÷ (used + available), not as `zpool list` CAP.
+  - Thin zvols fail with ENOSPC when the root dataset has no space available. Reservations such as `tank/reserve` (250G) count as used, so on tank this happens at about 87% raw CAP.
+  - If it does, `zfs set reservation=none tank/reserve` buys room.
 - **Pool state:** `ZfsUnexpectedPoolState` (in the kube-prometheus-stack HelmRelease) fires for any pool that is not `online`.
