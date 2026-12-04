@@ -1,5 +1,8 @@
 machine:
   type: controlplane
+  nodeLabels:
+    # Physical host of this VM, for spreading replicas across hosts.
+    vaderrp.com/hypervisor: truenas
   sysfs:
     block.vda.queue.scheduler: none
   network:

@@ -20,7 +20,7 @@ spec:
   values:
     controllers:
       cloudflare-tunnel:
-        # Two connectors on two nodes (pdb.yaml keeps one up), so a node
+        # Two connectors on two hosts (pdb.yaml keeps one up), so a node
         # drain doesn't take the tunnel down while the pod moves.
         replicas: 2
         strategy: RollingUpdate
@@ -70,10 +70,13 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+      # One connector per physical host: talos4/5 (meanie) and talos6/7
+      # (truenas). Tainted control planes don't count as a host to fill.
       topologySpreadConstraints:
         - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
+          topologyKey: vaderrp.com/hypervisor
           whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels:
               app.kubernetes.io/instance: cloudflare-tunnel

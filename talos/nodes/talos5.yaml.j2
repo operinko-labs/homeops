@@ -6,6 +6,8 @@ machine:
   # so Talos could never re-apply one after a rebuild.
   nodeLabels:
     vaderrp.com/client-sites: "true"
+    # Physical host of this VM, for spreading replicas across hosts.
+    vaderrp.com/hypervisor: meanie
   sysfs:
     block.sda.queue.scheduler: mq-deadline
   network:
