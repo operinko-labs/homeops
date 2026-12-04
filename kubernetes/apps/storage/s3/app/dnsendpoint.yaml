@@ -5,7 +5,7 @@ kind: DNSEndpoint
 metadata:
   name: s3
 spec:
-  # Versity S3 gateway on TrueNAS (Node VLAN). No route.scope label: internal-dns only.
+  # TrueNAS native S3 service (Node VLAN). No route.scope label: internal-dns only.
   endpoints:
     - dnsName: s3.vaderrp.com
       recordType: A

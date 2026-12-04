@@ -179,10 +179,10 @@ endpoints:
         success-threshold: 5
   - name: S3 gateway
     group: Storage
-    url: "https://s3.vaderrp.com:9000/healthz"
+    url: "https://s3.vaderrp.com:9000/"
     interval: 5m
     conditions:
-      - "[STATUS] == 200"
+      - "[STATUS] == 403"
       - "[CERTIFICATE_EXPIRATION] > 240h"
     alerts:
       - type: ntfy
