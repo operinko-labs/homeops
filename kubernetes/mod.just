@@ -38,11 +38,18 @@ prune-pods:
         kubectl delete pods -A --field-selector status.phase="$phase" --ignore-not-found=true; \
     done
 
-[doc('Snapshot VolSync PVCs')]
+[doc('Snapshot VolSync and kopiur PVCs')]
 snapshot:
     #!/usr/bin/env bash
     set -euo pipefail
-    # A manual trigger pauses a source's schedule until it is removed again,
+    # kopiur: a manual run is a Snapshot naming its policy, and never touches the schedule.
+    stamp="$(date +%Y%m%d%H%M%S)"
+    kubectl get snapshotpolicies.kopiur.home-operations.com -A --no-headers \
+        -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name | while read -r ns name; do
+        printf 'apiVersion: kopiur.home-operations.com/v1alpha1\nkind: Snapshot\nmetadata:\n  name: %s-manual-%s\nspec:\n  policyRef:\n    name: %s\n' \
+            "$name" "$stamp" "$name" | kubectl -n "$ns" create -f -
+    done
+    # VolSync: a manual trigger pauses a source's schedule until it is removed again,
     # so clear the triggers once the syncs have run, or when the recipe exits early.
     trigger="$(date +%s)"
     mapfile -t sources < <(kubectl get replicationsources -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name)
@@ -71,6 +78,73 @@ keda state:
     kubectl get scaledobjects --no-headers -A | while read -r ns name _; do \
         kubectl -n "$ns" annotate --field-manager flux-client-side-apply --overwrite so "$name" autoscaling.keda.sh/paused{{ if state != "suspend" { "-" } else { "=true" } }}; \
     done
+
+[doc('Suspend or resume kopiur backups, restores and maintenance')]
+backups state:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    state="{{ state }}"
+    # Suspend Flux first so it doesn't revert the patch; resume it last.
+    if [[ "$state" == "suspend" ]]; then
+        flux -n storage suspend kustomization kopiur-repository
+        kubectl patch clusterrepository volsync --type merge -p '{"spec":{"suspend":true}}'
+    else
+        kubectl patch clusterrepository volsync --type merge -p '{"spec":{"suspend":false}}'
+        flux -n storage resume kustomization kopiur-repository
+    fi
+
+[doc('Restore an app from its kopiur backups (offset 0 = latest)')]
+restore ns app offset='0':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    claim=$(kubectl -n {{ ns }} get snapshotpolicy {{ app }} -o jsonpath='{.spec.sources[0].pvc.name}')
+    # Run as the policy's backup mover: snapshots VolSync took record no identity to inherit.
+    mover=$(kubectl -n {{ ns }} get snapshotpolicy {{ app }} -o jsonpath='{.spec.mover}')
+    name="{{ app }}-manual-$(date +%s)"
+    resume() {
+        flux -n {{ ns }} resume helmrelease {{ app }}
+        flux -n {{ ns }} reconcile helmrelease {{ app }} --force
+    }
+    echo "Suspending the HelmRelease and scaling {{ app }} down..."
+    flux -n {{ ns }} suspend helmrelease {{ app }}
+    # Never leave the app suspended, also when the restore fails.
+    trap resume EXIT
+    kubectl -n {{ ns }} scale deployment --replicas 0 --selector="app.kubernetes.io/instance={{ app }}"
+    kubectl -n {{ ns }} wait pod --for=delete --selector="app.kubernetes.io/instance={{ app }}" --timeout=5m || true
+    echo "Restoring ${claim} (offset {{ offset }})..."
+    kubectl -n {{ ns }} apply -f - <<EOF
+    apiVersion: kopiur.home-operations.com/v1alpha1
+    kind: Restore
+    metadata:
+      name: ${name}
+    spec:
+      source:
+        fromPolicy:
+          name: {{ app }}
+          offset: {{ offset }}
+      target:
+        pvcRef:
+          name: ${claim}
+      options:
+        enableFileDeletion: true
+      credentialProjection:
+        enabled: true
+      mover: ${mover}
+    EOF
+    # Full resource name: plain "restore" resolves to mariadb-operator's Restore.
+    restore="restores.kopiur.home-operations.com/${name}"
+    deadline=$((SECONDS + 7200))
+    while :; do
+        phase=$(kubectl -n {{ ns }} get "$restore" -o jsonpath='{.status.phase}')
+        stalled=$(kubectl -n {{ ns }} get "$restore" -o jsonpath='{.status.conditions[?(@.type=="Stalled")].status}')
+        [[ "$phase" == "Completed" ]] && break
+        if [[ "$phase" == "Failed" || "$stalled" == "True" ]] || (( SECONDS > deadline )); then
+            kubectl -n {{ ns }} get "$restore" -o jsonpath='{range .status.conditions[*]}{.type}={.status}: {.message}{"\n"}{end}' >&2
+            exit 1
+        fi
+        sleep 10
+    done
+    kubectl -n {{ ns }} delete "$restore"
 
 [doc('Suspend or resume VolSync')]
 volsync state:
