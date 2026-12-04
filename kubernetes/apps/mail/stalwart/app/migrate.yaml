@@ -41,7 +41,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: migrate
-          image: ghcr.io/stalwartlabs/stalwart-migrate:1.0.9@sha256:b83b6f2ee19e50abda2f7b3e46fc6116328e1c3109f339bfc36a4ff4d32299fc
+          image: ghcr.io/stalwartlabs/stalwart-migrate:1.1.0@sha256:3093cbe5942719ab0280cc687e6c1d3ee85f1c85ab15a89ea03c41380763c7d4
           command: ["sleep", "infinity"]
           env:
             - name: STALWART_MIGRATE_STATE
