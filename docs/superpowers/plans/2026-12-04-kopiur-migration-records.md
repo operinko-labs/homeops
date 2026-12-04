@@ -156,3 +156,17 @@ kubectl patch clusterrepository volsync --type merge -p '{"spec":{"health":{"pro
 ```
 
 Upstream: https://github.com/home-operations/kopiur/issues/830. Until it is fixed, a `KopiurRepositoryNotReady` alert needs that patch.
+
+## S3 connection resets resolved (2026-12-04)
+
+TrueNAS native S3 (`s3d`, 27.0.0-RC.1) dropped TLS handshakes when the hourly VolSync wave connected at once. That caused the stray identities and the repository stall above. Two changes fixed it:
+
+- `s3d` `servers` raised from 5 to 12, the API maximum (`midclt call s3.update '{"servers": 12}'`, 10:56 UTC; this restarts `s3d`).
+- The VolSync mover jitter widened from 0–30 s to 0–300 s (`cccd91a49`).
+
+| Wave (UTC) | Client resets in the first 15 min | Stray snapshots |
+| --- | --- | --- |
+| 04:00–06:00 (`servers` 2) | 187–203 | 5–8 |
+| 08:00–10:00 (`servers` 5) | 111–132 | 1–6 |
+| 11:00 (`servers` 12) | 69 | 1 |
+| 12:00 (`servers` 12, jitter 0–300 s) | 6 | 0 |
