@@ -183,6 +183,7 @@ endpoints:
     interval: 5m
     conditions:
       - "[STATUS] == 403"
+      - "[BODY] == pat(*<Code>AccessDenied</Code>*)"
       - "[CERTIFICATE_EXPIRATION] > 240h"
     alerts:
       - type: ntfy
