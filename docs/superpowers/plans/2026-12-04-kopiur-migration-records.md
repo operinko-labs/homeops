@@ -176,3 +176,11 @@ TrueNAS native S3 (`s3d`, 27.0.0-RC.1) dropped TLS handshakes when the hourly Vo
 - Before adoption kopia held 39 `prowlarr@media:/data` snapshots, and kopiur had rows for 33 of them. The 6 without a row were the month-ends 2026-07-31, 08-31, 09-30 and 10-31, and the weeklies 11-15 and 11-22. They sit outside the catalog's 1,000-row window.
 - Switching prowlarr to `adoption: Adopt` adopted all 29 discovered rows. kopiur's GFS then deleted exactly the 3 snapshots expected with UTC day buckets: the 2026-12-03 10:03, 11:03 and 12:03 hourlies, leaving 36 (`8c7b9a6c`, `e99452f4`, `234cc79d`). `MassDeletionHeld` stayed `False` and no deletions were held.
 - **Known gap.** A requested catalog rescan (`catalog-scan-requested-at`) did not materialize the 6 older snapshots: the window fills newest-first across all identities. kopiur pinned kopia's own retention to infinite, so snapshots without a row are never pruned. This costs storage, not data. About 6 per identity, around 200 in total, will need a one-off manual prune once every app is on kopiur (Phase 5).
+
+## Maintenance handover (Task 11, 2026-12-04 12:51–12:59 UTC)
+
+- The fork's `volsync-maintenance` Kustomization was removed (`e9b0b5e25`). Its `KopiaMaintenance` `daily`, the `kopia-maintenance-s3` policy and `volsync-maintenance-secret` were pruned. `kopiur-volsync-credentials` is unaffected.
+- Managed maintenance was enabled (`492963c12`). The webhook first refused the `Maintenance`, because its namespace `storage` was not in `allowedNamespaces`; adding it fixed that (`82e09cc08`).
+- kopiur ran a full cycle straight away, reclaiming 5.2 MB (`kopiur_maintenance_last_reclaimed_bytes`). A manual quick run (`kopiur maintenance run volsync -n storage`) also succeeded.
+- kopia's maintenance owner moved from `maintenance@volsync` to `kopiur@kopiur-clusterrepository-volsync` without `takeoverPolicy: Force`. `LeaseOwned=True`.
+- The pilot soak (Task 12) runs from 2026-12-04 13:00 to 2026-12-07 13:00 UTC.
