@@ -31,7 +31,9 @@ apiVersion: v1alpha1
 kind: UserVolumeConfig
 name: local-storage
 provisioning:
+  # The Proxmox scsi1 disk carries serial=talos4-local. Not '!system_disk':
+  # the tns-iscsi LUNs and any disk passed through later would match too.
   diskSelector:
-    match: '!system_disk'
+    match: disk.serial == "talos4-local"
   minSize: 32GB
   grow: true

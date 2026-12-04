@@ -232,6 +232,13 @@ apiVersion: v1alpha1
 kind: WatchdogTimerConfig
 device: /dev/watchdog0
 timeout: 5m
+---
+# Weekly fstrim of every volume, at a hash-derived time per node and volume.
+# New 1.14 clusters get this from gen config; upgraded ones don't. The VM
+# disks are thin zvols, so a trim gives the space back to the pool.
+apiVersion: v1alpha1
+kind: FilesystemTrimConfig
+interval: 168h0m0s
 {% if IS_CONTROLLER | lower == 'true' %}
 ---
 apiVersion: v1alpha1
