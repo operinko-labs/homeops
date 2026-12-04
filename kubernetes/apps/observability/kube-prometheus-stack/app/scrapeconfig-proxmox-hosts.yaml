@@ -1,0 +1,21 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/scrapeconfig_v1alpha1.json
+# node-exporter on the two Proxmox hosts, installed from Debian with its
+# textfile collectors (SMART, NVMe, ZFS pools). Host setup and the LAN-only
+# restriction are in docs/proxmox-host-exporters.md.
+# Its own job name keeps kube-prometheus-stack's node-exporter rules, which
+# match job="node-exporter", off the hypervisors.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: proxmox-hosts
+spec:
+  jobName: proxmox-hosts
+  scrapeInterval: 60s
+  staticConfigs:
+    - targets: ["192.168.3.91:9100"]
+      labels:
+        instance: meanie
+    - targets: ["192.168.3.90:9100"]
+      labels:
+        instance: nuc

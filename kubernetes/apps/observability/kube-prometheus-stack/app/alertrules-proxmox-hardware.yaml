@@ -1,0 +1,156 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+# Disk and pool health on the Proxmox hosts (scrapeconfig-proxmox-hosts.yaml).
+# Pool state (not ONLINE) is ZfsUnexpectedPoolState in helmrelease.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: proxmox-hardware-rules
+  namespace: observability
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: proxmox-exporters
+      rules:
+        - alert: ProxmoxExporterDown
+          expr: up{job="proxmox-hosts"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "node-exporter on {{ $labels.instance }} is down"
+            description: "Prometheus has not scraped {{ $labels.instance }} ({{ $labels.job }}) for 5 minutes, so its disk and ZFS alerts are blind."
+
+        - alert: ProxmoxTextfileMetricsStale
+          expr: time() - node_textfile_mtime_seconds{job="proxmox-hosts"} > 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.file }} on {{ $labels.instance }} has not been refreshed for over an hour"
+            description: "The prometheus-node-exporter-* timer that writes {{ $labels.file }} has stopped, so the SMART, NVMe or ZFS alerts that read it are blind."
+
+    - name: proxmox-disks
+      rules:
+        # NUC NVMe: Samsung 980 warning 82 °C, critical 85 °C.
+        - alert: NvmeTemperatureHigh
+          expr: nvme_temperature_celsius{job="proxmox-hosts"} > 75
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "NVMe {{ $labels.device }} on {{ $labels.instance }} is at {{ $value }} °C"
+            description: "{{ $labels.device }} on {{ $labels.instance }} has been above 75 °C for 10 minutes and is close to throttling."
+
+        - alert: NvmeTemperatureCritical
+          expr: nvme_temperature_celsius{job="proxmox-hosts"} >= 80
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "NVMe {{ $labels.device }} on {{ $labels.instance }} is at {{ $value }} °C"
+            description: "{{ $labels.device }} on {{ $labels.instance }} is near its critical temperature (82 °C warning, 85 °C critical on the Samsung 980)."
+
+        - alert: NvmeWearHigh
+          expr: nvme_percentage_used_ratio{job="proxmox-hosts"} > 0.9
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "NVMe {{ $labels.device }} on {{ $labels.instance }} has used {{ $value | humanizePercentage }} of its rated life"
+            description: "Plan its replacement."
+
+        - alert: NvmeAvailableSpareLow
+          expr: nvme_available_spare_ratio{job="proxmox-hosts"} < 2 * nvme_available_spare_threshold_ratio{job="proxmox-hosts"}
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "NVMe {{ $labels.device }} on {{ $labels.instance }} has {{ $value | humanizePercentage }} spare blocks left"
+            description: "Available spare is within twice the drive's own threshold. NvmeCriticalWarning fires once it drops below it."
+
+        - alert: NvmeCriticalWarning
+          expr: nvme_critical_warning{job="proxmox-hosts"} > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "NVMe {{ $labels.device }} on {{ $labels.instance }} reports critical warning {{ $value }}"
+            description: "Bit 0 spare below threshold, 1 temperature, 2 reliability degraded, 3 read-only, 4 volatile backup failed. Check `smartctl -a /dev/nvme0`."
+
+        # meanie's HPE VK000480GWSRR SATA SSDs: recommended maximum 60 °C.
+        - alert: SataSsdTemperatureHigh
+          expr: smartmon_temperature_celsius_raw_value{job="proxmox-hosts"} > 55
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "SSD {{ $labels.disk }} on {{ $labels.instance }} is at {{ $value }} °C"
+            description: "{{ $labels.disk }} on {{ $labels.instance }} has been above 55 °C for 10 minutes. The drive's recommended maximum is 60 °C."
+
+        - alert: SataSsdTemperatureCritical
+          expr: smartmon_temperature_celsius_raw_value{job="proxmox-hosts"} >= 60
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "SSD {{ $labels.disk }} on {{ $labels.instance }} is at {{ $value }} °C"
+            description: "{{ $labels.disk }} on {{ $labels.instance }} is at or above its recommended maximum of 60 °C."
+
+        - alert: SataSsdReallocatedSectors
+          expr: smartmon_reallocated_sector_ct_raw_value{job="proxmox-hosts"} > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "SSD {{ $labels.disk }} on {{ $labels.instance }} has {{ $value }} reallocated sectors"
+            description: "Watch whether the count grows. Find the serial with smartmon_device_info."
+
+        # Attribute 173 (Wear_Leveling_Count) counts down from 100 to the drive's threshold of 5.
+        - alert: SataSsdWearHigh
+          expr: smartmon_wear_leveling_count_value{job="proxmox-hosts"} < 20
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "SSD {{ $labels.disk }} on {{ $labels.instance }} has {{ $value }}% wear-levelling life left"
+            description: "SMART attribute 173 is approaching the drive's failure threshold of 5. Plan its replacement."
+
+        - alert: SmartDeviceUnhealthy
+          expr: smartmon_device_smart_healthy{job="proxmox-hosts"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.disk }} on {{ $labels.instance }} fails its SMART health check"
+            description: "smartctl reports the drive's overall health as failed."
+
+    - name: proxmox-zfs
+      rules:
+        # Thin zvols pause their VMs on ENOSPC, which hits when the pool's root
+        # dataset has no space available. That is earlier than `zpool list` CAP
+        # (raw space with parity) shows: reservations such as meanie's 250G
+        # tank/reserve count as used here, and ZFS slop space is excluded.
+        - alert: ZfsPoolFillingUp
+          expr: >-
+            zfs_dataset_used_bytes{job="proxmox-hosts", dataset_name!~".+/.+"}
+            / (zfs_dataset_used_bytes{job="proxmox-hosts", dataset_name!~".+/.+"} + zfs_dataset_available_bytes{job="proxmox-hosts", dataset_name!~".+/.+"})
+            > 0.8
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ZFS pool {{ $labels.dataset_name }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+            description: "Free space or trim guests before thin zvols run out of room."
+
+        - alert: ZfsPoolAlmostFull
+          expr: >-
+            zfs_dataset_used_bytes{job="proxmox-hosts", dataset_name!~".+/.+"}
+            / (zfs_dataset_used_bytes{job="proxmox-hosts", dataset_name!~".+/.+"} + zfs_dataset_available_bytes{job="proxmox-hosts", dataset_name!~".+/.+"})
+            > 0.9
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ZFS pool {{ $labels.dataset_name }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+            description: "Thin zvols pause their VMs at 100%. On meanie, `zfs set reservation=none tank/reserve` frees 250G."

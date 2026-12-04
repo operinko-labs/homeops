@@ -10,8 +10,10 @@ resources:
   - alertrules-cilium-bgp.yaml
   - alertrules-node-health.yaml
   - alertrules-pod-health.yaml
+  - alertrules-proxmox-hardware.yaml
   - alertrules-storage.yaml
   - alertrules-talos-etcd.yaml
   - alertrules-workload-health.yaml
   - externalsecret-alertmanager-ntfy.yaml
   - grafanadashboard.yaml
+  - scrapeconfig-proxmox-hosts.yaml
