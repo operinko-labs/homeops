@@ -71,12 +71,15 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
       # One connector per physical host: talos4/5 (meanie) and talos6/7
-      # (truenas). Tainted control planes don't count as a host to fill.
+      # (truenas). Tainted control planes don't count as a host to fill, and
+      # pod-template-hash counts only the current revision's pods, so a
+      # rollout doesn't balance against pods that are about to go.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: vaderrp.com/hypervisor
           whenUnsatisfiable: DoNotSchedule
           nodeTaintsPolicy: Honor
+          matchLabelKeys: ["pod-template-hash"]
           labelSelector:
             matchLabels:
               app.kubernetes.io/instance: cloudflare-tunnel
