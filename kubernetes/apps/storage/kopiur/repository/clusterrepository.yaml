@@ -1,0 +1,62 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kopiur.home-operations.com/clusterrepository_v1alpha1.json
+apiVersion: kopiur.home-operations.com/v1alpha1
+kind: ClusterRepository
+metadata:
+  name: volsync
+spec:
+  # The existing fork-kopia repository, adopted in place. No `create` block, so
+  # a missing repository fails instead of being initialised, and no
+  # `parameters`, so nothing changes the repository format.
+  backend:
+    s3:
+      bucket: volsync
+      endpoint: s3.vaderrp.com:9000
+      auth:
+        secretRef:
+          name: kopiur-volsync-credentials
+          namespace: storage
+  encryption:
+    passwordSecretRef:
+      name: kopiur-volsync-credentials
+      namespace: storage
+      key: KOPIA_PASSWORD
+  allowedNamespaces:
+    list:
+      - default
+      - mail
+      - matrix
+      - media
+      - observability
+      - tools
+      - kyronautopalvelu
+      - leo-cal
+      - medikabalans
+      - ruoka
+      - ruskonkesateatteri
+  credentialProjection:
+    allowed: true
+  scheduleDefaults:
+    timezone: Europe/Helsinki
+    jitter: 10m
+  concurrency:
+    maxConcurrentJobs: 8
+  moverDefaults:
+    # Ephemeral: a fresh local-path claim on the mover's node each run, so the
+    # cache never pins a mover to a node the app has left, and stays off /var.
+    cache:
+      mode: Ephemeral
+      capacity: 8Gi
+      storageClassName: local-path
+  catalog:
+    # Ignore until the pilot shows kopiur's retention keeps what kopia's did.
+    adoption: Ignore
+    retain:
+      perIdentity: 60
+      maxAgeDays: 400
+  # Off until the fork's KopiaMaintenance is gone: two owners would fight.
+  maintenance:
+    enabled: false
+  health:
+    # ~5,600 index blobs is this repository's normal state; still catch runaway growth.
+    indexBlobWarnThreshold: 10000
