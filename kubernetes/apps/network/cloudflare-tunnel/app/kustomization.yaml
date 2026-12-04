@@ -7,6 +7,7 @@ resources:
   - ./dnsendpoint.yaml
   - ./secret.sops.yaml
   - ./helmrelease.yaml
+  - ./pdb.yaml
   - ./grafanadashboard.yaml
 configMapGenerator:
   - name: cloudflared-configmap

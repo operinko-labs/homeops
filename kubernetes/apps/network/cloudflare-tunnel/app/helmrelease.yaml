@@ -20,6 +20,9 @@ spec:
   values:
     controllers:
       cloudflare-tunnel:
+        # Two connectors on two nodes (pdb.yaml keeps one up), so a node
+        # drain doesn't take the tunnel down while the pod moves.
+        replicas: 2
         strategy: RollingUpdate
         annotations:
           reloader.stakater.com/auto: "true"
@@ -67,6 +70,14 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: cloudflare-tunnel
+              app.kubernetes.io/controller: cloudflare-tunnel
     service:
       app:
         ports:
