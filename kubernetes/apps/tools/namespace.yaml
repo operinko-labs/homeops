@@ -4,6 +4,8 @@ kind: Namespace
 metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
+    # lubelogger backs up as UID 0; kopiur refuses root movers otherwise
+    kopiur.home-operations.com/privileged-movers: "true"
   name: _
   labels:
     argocd.argoproj.io/managed-by: argocd
