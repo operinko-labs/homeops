@@ -39,22 +39,22 @@ Every component identity is expected to match prowlarr's row, because the compon
 | `gatus@observability:/data` | 35 | 34 | `4b154a9effab` | 2026-07-31 |
 | `gramps-web@default:/data` | 33 | 32 | `e653c7bf3c36` | 2026-09-30 |
 | `healthchecks@observability:/data` | 35 | 34 | `823c96d44fe4` | 2026-07-31 |
-| `kyronautopalvelu-files@kyronautopalvelu:/data` | 26 | 26 | – | 2026-12-01 |
-| `kyronautopalvelu-private@kyronautopalvelu:/data` | 26 | 26 | – | 2026-12-01 |
+| `kyronautopalvelu-files@kyronautopalvelu:/data` | 26 | 26 | â€“ | 2026-12-01 |
+| `kyronautopalvelu-private@kyronautopalvelu:/data` | 26 | 26 | â€“ | 2026-12-01 |
 | `leo-cal-files@leo-cal:/data` | 32 | 31 | `6d9458c2ef4f` | 2026-09-30 |
 | `leo-cal-private@leo-cal:/data` | 33 | 32 | `79288b179def` | 2026-09-30 |
 | `lubelogger@tools:/data` | 35 | 34 | `8957bb5a66bb` | 2026-07-31 |
 | `maintainerr@media:/data` | 35 | 34 | `f84bac770fec` | 2026-07-31 |
-| `medikabalans-admin-files@medikabalans:/data` | 24 | 24 | – | 2026-12-01 |
-| `medikabalans-admin-private@medikabalans:/data` | 26 | 26 | – | 2026-12-01 |
+| `medikabalans-admin-files@medikabalans:/data` | 24 | 24 | â€“ | 2026-12-01 |
+| `medikabalans-admin-private@medikabalans:/data` | 26 | 26 | â€“ | 2026-12-01 |
 | `n8n@tools:/data` | 35 | 34 | `142e436fc890` | 2026-07-31 |
 | `ntfy@observability:/data` | 35 | 34 | `64286f53bb47` | 2026-07-31 |
 | `paperless@tools:/data` | 35 | 34 | `30e3e66adf3c` | 2026-07-31 |
 | `prowlarr@media:/data` | 35 | 34 | `c259f8645c79` | 2026-07-31 |
 | `radarr@media:/data` | 36 | 32 | `2e8153655be2`, `b57367a73a7d`, `ae6b7dff6fad`, `8ab72da04b29` | 2026-07-31 |
 | `readarr@media:/data` | 37 | 34 | `50e819f040fe`, `fcc8dd53fbab`, `259ac329d091` | 2026-07-31 |
-| `ruoka-admin-files@ruoka:/data` | 26 | 26 | – | 2026-12-01 |
-| `ruoka-admin-private@ruoka:/data` | 25 | 25 | – | 2026-12-01 |
+| `ruoka-admin-files@ruoka:/data` | 26 | 26 | â€“ | 2026-12-01 |
+| `ruoka-admin-private@ruoka:/data` | 25 | 25 | â€“ | 2026-12-01 |
 | `ruskonkesateatteri-files@ruskonkesateatteri:/data` | 36 | 35 | `9ec830d77cc8` | 2026-06-30 |
 | `ruskonkesateatteri-private@ruskonkesateatteri:/data` | 35 | 34 | `d3c97fdd0037` | 2026-06-30 |
 | `seerr@media:/data` | 34 | 33 | `ab53d31244c3` | 2026-07-31 |
@@ -68,7 +68,7 @@ Every component identity is expected to match prowlarr's row, because the compon
 | `trilium@tools:/data` | 35 | 34 | `41e12b23dec2` | 2026-07-31 |
 | `wizarr@media:/data` | 36 | 34 | `eb5427a16d9a`, `a1c043a91f04` | 2026-07-31 |
 
-### Stray identities written during the S3 cutover (2026-12-04 04:00–08:01 UTC)
+### Stray identities written during the S3 cutover (2026-12-04 04:00â€“08:01 UTC)
 
 | Written (UTC) | Identity | Files | Snapshot |
 | --- | --- | --- | --- |
@@ -207,3 +207,11 @@ Remaining VolSync sources: the 10 Drupal volumes (Phase 4). The row-less prune (
 - **Canary: kyronautopalvelu on the rc (`7ed6ddcde`).** Both identities continued (`kyronautopalvelu-{files,private}@kyronautopalvelu:/data`), with all six tiers live, adoption deleting nothing unexpected, and manual snapshots succeeding. The Deployment generation was unchanged (no restart), and the site answered 200. Its VolSync ExternalSecret is deleted.
 - **Reseed test.** A scratch policy `seedtest-files` (own identity, reading the live `kyronautopalvelu-files` claim) took one snapshot. `seed-volumes.sh kyronautopalvelu seedtest files` then created `seedtest-files`, bound it on talos4, restored it, and counted 120 files, the same as the live claim. All of it was cleaned up afterwards. The webhook refuses a second policy on an identity already in use.
 - operinko-labs/charts#50 releases `0.13.0`. Merging it moves medikabalans, leo-cal, ruoka-admin and ruskonkesateatteri.
+
+## Phase 4: the other four sites (Task 15, 2026-12-04 17:20â€“17:40 UTC)
+
+- operinko-labs/charts#50 (merged) released `0.13.0`. `4224bfd2c` set kyronautopalvelu back to `>=0.13.0` and removed medikabalans' VolSync ExternalSecrets. Forced reconciles moved all five sites to `drupal@0.13.0`. No ReplicationSources remain in the cluster.
+- **All eight identities continued** (`<release>-{files,private}@<namespace>:/data`): medikabalans-admin, leo-cal, ruoka-admin and ruskonkesateatteri. One manual snapshot per volume succeeded. Claim UIDs and Deployment generations are unchanged, so no site restarted.
+- **One prune per medikabalans volume** (`da40aca2` at 09:00 and `e5fbb5e5` at 09:02 UTC). Each shared its hour with a 09:39 manual snapshot. Once the new snapshot pushed it out of the latest 10, no tier kept it. A recomputation of GFS over all snapshots, the new one included, marks exactly these two for pruning. `verify.py` had predicted prunes only from the snapshots that existed before the switch, so it flagged them.
+- Sites: kyronautopalvelu.fi, medikabalans.fi, ruoka-admin and ruskonkesateatteri.fi answer 200. leo-cal's front page is Drupal's own 403 for anonymous visitors (`x-drupal-cache: HIT`); `/user/login` answers 200.
+- leo-cal, ruoka-admin and ruskonkesateatteri still template their unused VolSync ExternalSecrets from their own repos.
