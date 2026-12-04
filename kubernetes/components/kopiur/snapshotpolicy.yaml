@@ -1,0 +1,37 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kopiur.home-operations.com/snapshotpolicy_v1alpha1.json
+apiVersion: kopiur.home-operations.com/v1alpha1
+kind: SnapshotPolicy
+metadata:
+  name: ${APP}
+spec:
+  repository:
+    kind: ClusterRepository
+    name: volsync
+  sources:
+    - pvc:
+        name: ${APP}
+      # The fork wrote <app>@<namespace>:/data; keep the same series.
+      sourcePathOverride: /data
+  identity:
+    username: ${APP} # hostname defaults to the namespace
+  copyMethod: Direct
+  adoption: ${KOPIUR_ADOPTION:=Ignore}
+  credentialProjection:
+    enabled: true
+  mover:
+    privilegedMode: ${KOPIUR_PRIVILEGED_MOVER:=false}
+    securityContext:
+      runAsUser: ${VOLSYNC_PUID:=1000}
+      runAsGroup: ${VOLSYNC_PGID:=1000}
+    podSecurityContext:
+      runAsUser: ${VOLSYNC_PUID:=1000}
+      runAsGroup: ${VOLSYNC_PGID:=1000}
+      fsGroup: ${VOLSYNC_PGID:=1000}
+  # Every tier spelled out: an unset tier means 0 in kopiur.
+  retention:
+    keepLatest: 10
+    keepHourly: 24
+    keepDaily: 7
+    keepWeekly: 4
+    keepMonthly: 6
