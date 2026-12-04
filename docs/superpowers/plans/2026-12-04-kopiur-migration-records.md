@@ -199,3 +199,11 @@ The rollout started right after Task 11 instead of after the soak, by decision. 
 For all 24 apps: each identity resolved to `<app>@<namespace>:/data` before its first run; every claim kept its UID; every manual snapshot succeeded; and nothing was deleted beyond the expected prune (none was due). The repository stayed `Ready`. gatus's `VOLSYNC_PUID` is 568 while its pod runs as 1000, and kopiur warns about it, but its files are readable and the snapshot matches VolSync's (3 files, 6.77 MB, 0 errors).
 
 Remaining VolSync sources: the 10 Drupal volumes (Phase 4). The row-less prune (`just kube kopiur-prune`) finds 2–7 row-less snapshots per app, all still inside retention, so 0 to delete today. It needs to run regularly from now on.
+
+## Phase 4: drupal chart and canary (Tasks 14–15, 2026-12-04 16:20–16:45 UTC)
+
+- operinko-labs/charts#49 (merged): `templates/kopiur.yaml` replaces `volsync.yaml`, with all six retention tiers (10/24/7/4/24/3) and `seed-volumes.sh` restoring with kopiur. Render tests pass 36/36.
+- The chart was published as `0.13.0-rc.1` because three sites (leo-cal, ruoka-admin, ruskonkesateatteri) take their chart source from their own repos with `>=0.1.0`. Flux's `>=` skips pre-releases; a forced reconcile of leo-cal's source stayed on 0.12.0.
+- **Canary: kyronautopalvelu on the rc (`7ed6ddcde`).** Both identities continued (`kyronautopalvelu-{files,private}@kyronautopalvelu:/data`), with all six tiers live, adoption deleting nothing unexpected, and manual snapshots succeeding. The Deployment generation was unchanged (no restart), and the site answered 200. Its VolSync ExternalSecret is deleted.
+- **Reseed test.** A scratch policy `seedtest-files` (own identity, reading the live `kyronautopalvelu-files` claim) took one snapshot. `seed-volumes.sh kyronautopalvelu seedtest files` then created `seedtest-files`, bound it on talos4, restored it, and counted 120 files, the same as the live claim. All of it was cleaned up afterwards. The webhook refuses a second policy on an identity already in use.
+- operinko-labs/charts#50 releases `0.13.0`. Merging it moves medikabalans, leo-cal, ruoka-admin and ruskonkesateatteri.
