@@ -34,6 +34,7 @@ spec:
       - medikabalans
       - ruoka
       - ruskonkesateatteri
+      - storage # the managed Maintenance lives here
   credentialProjection:
     allowed: true
   scheduleDefaults:
