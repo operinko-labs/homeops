@@ -108,6 +108,6 @@ spec:
             port: *port
     persistence:
       data:
-        existingClaim: spotarr
+        type: emptyDir
       tmp:
         type: emptyDir

@@ -195,7 +195,6 @@ graph TB
             K_HOMEPAGE["Homepage"]
             K_ECHO["Echo"]
             K_ATUIN["Atuin"]
-            K_AUDIOBOOKSHELF["Audiobookshelf"]
             K_N8N["n8n"]
             K_HEADLAMP["Headlamp"]
             K_BAMBUDDY_K["Bambuddy"]

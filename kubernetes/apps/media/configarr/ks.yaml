@@ -13,13 +13,9 @@ spec:
       app.kubernetes.io/name: configarr
   path: "./kubernetes/apps/media/configarr/app"
   prune: true
-  components:
-    - ../../../../components/volsync-kopia
   dependsOn:
     - name: vpa
       namespace: observability
-    - name: volsync
-      namespace: storage
   sourceRef:
     kind: GitRepository
     name: flux-system
@@ -28,7 +24,3 @@ spec:
   interval: 30m
   retryInterval: 1m
   timeout: 5m
-  postBuild:
-    substitute:
-      APP: configarr
-      # Add default vars here if needed

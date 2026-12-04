@@ -32,8 +32,6 @@ spec:
       name: headlamp-admin
     clusterRoleBinding:
       create: false
-    persistentVolumeClaim:
-      existingClaim: headlamp
     podAnnotations:
       reloader.stakater.com/auto: "true"
     volumeMounts:
@@ -41,5 +39,4 @@ spec:
         name: headlamp-plugins
     volumes:
       - name: headlamp-plugins
-        persistentVolumeClaim:
-          claimName: headlamp
+        emptyDir: {}
