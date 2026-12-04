@@ -34,6 +34,8 @@ spec:
         object.metadata.?labels["app.kubernetes.io/created-by"].orValue("") == "volsync"
   failurePolicy: Fail
   reinvocationPolicy: IfNeeded
+  # The sleep spreads movers over 0–300 s: TrueNAS native S3 drops TLS
+  # handshakes when ~35 movers connect in the same few seconds each hour.
   mutations:
     - patchType: JSONPatch
       jsonPatch:
@@ -49,7 +51,7 @@ spec:
                 name: "jitter",
                 image: "ghcr.io/home-operations/busybox:1.38.0@sha256:ff88728f0d5fe50a9984f6cc04d7d1185590b628f29ef4e6a3ec8cae7169e0c8",
                 imagePullPolicy: "IfNotPresent",
-                command: ["sh", "-c", "sleep $(shuf -i 0-30 -n 1)"]
+                command: ["sh", "-c", "sleep $(shuf -i 0-300 -n 1)"]
               }
             }
           ]
