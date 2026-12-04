@@ -16,7 +16,7 @@ spec:
   prune: true
   force: true # stalwart-webui Job is immutable; recreate it when its spec changes
   dependsOn:
-    - name: volsync
+    - name: kopiur-repository
       namespace: storage
   sourceRef:
     kind: GitRepository
@@ -24,7 +24,7 @@ spec:
     namespace: flux-system
   wait: false
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   interval: 30m
   retryInterval: 1m
   timeout: 5m
