@@ -14,11 +14,11 @@ spec:
   path: "./kubernetes/apps/media/readarr/app"
   prune: true
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   dependsOn:
     - name: vpa
       namespace: observability
-    - name: volsync
+    - name: kopiur-repository
       namespace: storage
   sourceRef:
     kind: GitRepository

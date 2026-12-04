@@ -6,7 +6,7 @@ metadata:
   namespace: flux-system
 spec:
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   decryption:
     provider: sops
   targetNamespace: media
@@ -16,7 +16,7 @@ spec:
   dependsOn:
     - name: vpa
       namespace: observability
-    - name: volsync
+    - name: kopiur-repository
       namespace: storage
   path: "./kubernetes/apps/media/wizarr/app"
   prune: true
