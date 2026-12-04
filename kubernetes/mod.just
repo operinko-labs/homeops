@@ -93,6 +93,10 @@ backups state:
         flux -n storage resume kustomization kopiur-repository
     fi
 
+[doc('Prune old snapshots kopiur has no row for (dry run unless --delete)')]
+kopiur-prune *args:
+    python3 "$(git rev-parse --show-toplevel)/scripts/kopiur-prune-rowless.py" {{ args }}
+
 [doc('Restore an app from its kopiur backups (offset 0 = latest)')]
 restore ns app offset='0':
     #!/usr/bin/env bash
