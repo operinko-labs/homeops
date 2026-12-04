@@ -85,10 +85,10 @@ volsync-restore ns app previous='0':
     # Gather variables
     if kubectl --namespace {{ ns }} get replicationsources/{{ app }} -o jsonpath='{.spec.restic}' | grep -q "{"; then
         accessor="restic"
-        template=".taskfiles/volsync/resources/replicationdestination.yaml.j2"
+        template="kubernetes/templates/replicationdestination.yaml.j2"
     else
         accessor="kopia"
-        template=".taskfiles/volsync/resources/replicationdestination-kopia.yaml.j2"
+        template="kubernetes/templates/replicationdestination-kopia.yaml.j2"
     fi
 
     claim=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath='{.spec.sourcePVC}')

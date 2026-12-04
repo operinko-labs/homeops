@@ -8,7 +8,7 @@ This is a GitOps homelab Kubernetes cluster running on [Talos Linux](https://git
 
 ## Commands
 
-The task runner is **`just`** (not `task`; `Taskfile.yaml` and `.taskfiles/` are leftovers). Submodules are `bootstrap`, `kube`, `talos`, `vps` and `forge`.
+The task runner is **`just`**. Submodules are `bootstrap`, `kube`, `talos`, `vps` and `forge`.
 
 ### Talos
 
