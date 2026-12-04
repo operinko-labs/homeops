@@ -14,7 +14,7 @@ spec:
   path: "./kubernetes/apps/tools/bambuddy/app"
   prune: true
   dependsOn:
-    - name: volsync
+    - name: kopiur-repository
       namespace: storage
   sourceRef:
     kind: GitRepository
@@ -22,7 +22,7 @@ spec:
     namespace: flux-system
   wait: false # Default false for speed, enable for critical
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   interval: 30m
   retryInterval: 1m
   timeout: 5m

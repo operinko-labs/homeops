@@ -15,9 +15,9 @@ spec:
   path: "./kubernetes/apps/tools/trilium/app"
   prune: true
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   dependsOn:
-    - name: volsync
+    - name: kopiur-repository
       namespace: storage
   sourceRef:
     kind: GitRepository
