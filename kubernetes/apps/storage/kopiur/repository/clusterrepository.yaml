@@ -54,9 +54,12 @@ spec:
     retain:
       perIdentity: 60
       maxAgeDays: 400
-  # Off until the fork's KopiaMaintenance is gone: two owners would fight.
+  # Quick every 6h, full daily (kopiur defaults). The fork's KopiaMaintenance
+  # is gone, so kopiur takes the owner lease without a fight.
   maintenance:
-    enabled: false
+    enabled: true
+    namespace: storage
+    takeoverPolicy: Never
   health:
     # ~5,600 index blobs is this repository's normal state; still catch runaway growth.
     indexBlobWarnThreshold: 10000
