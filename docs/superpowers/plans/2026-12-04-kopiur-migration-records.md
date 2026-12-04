@@ -1,0 +1,141 @@
+# kopiur migration: pre-flight records
+
+Plan: `docs/superpowers/plans/2026-12-04-kopiur-migration.md`. Recorded 2026-12-04 at 08:42â€“08:55 UTC (Task 1).
+
+## Gate and repository state
+
+- **S3 cutover gate: met.** All 35 ReplicationSources report `Successful`; the oldest `lastSyncTime` is 08:00:38 UTC. `KopiaMaintenance` `daily` completed at about 08:00 UTC, after the cutover.
+- **Repository:** `s3` backend, bucket `volsync`. `Format version: 2`, epoch manager enabled, current epoch **261**.
+- **Offsite copy:** `minio-gdrive-sync` (reads `https://s3.vaderrp.com:9000`, bucket list includes `volsync`) last completed about 04:30â€“06:35 UTC on 2026-12-04.
+- **Snapshots:** 1,182 across 60 identities: 35 real ones (below) and 25 strays (further below).
+
+## Decisions (made in the plan)
+
+- `allowedNamespaces` is an explicit list.
+- gramps-web and lubelogger stay UID 0, with `privilegedMode: true` and the `privileged-movers` namespace annotation on `default` and `tools`.
+- No `APP_NAMESPACE` variable: kopiur's default hostname is the namespace.
+
+## Retention policies (`kopia policy show`)
+
+| Identity | Latest | Hourly | Daily | Weekly | Monthly | Annual |
+| --- | --- | --- | --- | --- | --- | --- |
+| `prowlarr@media:/data` (component; all defined for the target) | 10 | 24 | 7 | 4 | 6 | 0 |
+| The 10 Drupal identities (`<release>-files`/`-private`) | 10 (global) | 24 | 7 | 4 (global) | 24 (global) | 3 (global) |
+
+The Drupal chart sets only hourly and daily; the other four tiers come from kopia's global policy. **Task 14 writes all six Drupal tiers: latest 10, hourly 24, daily 7, weekly 4, monthly 24, annual 3.**
+
+Every component identity is expected to match prowlarr's row, because the component declares every tier. Each Phase 3 batch re-checks its own identities with `kopia policy show` before switching.
+
+## Identities and retention tags
+
+"Without" lists the snapshots kopia's policy no longer keeps; they expire on the fork's next run. Each Phase 3 batch and Drupal site re-records its own full ID list right before it switches (Task 13 step 5, Task 15 step 3), because hourly pruning changes these sets every hour.
+
+| Identity | Snapshots | With a retention tag | Without (IDs) | Oldest |
+| --- | --- | --- | --- | --- |
+| `atuin@default:/data` | 35 | 34 | `626cf227cb81` | 2026-07-31 |
+| `bambuddy@tools:/data` | 35 | 34 | `865640611e2c` | 2026-07-31 |
+| `bazarr@media:/data` | 35 | 34 | `b2c18f809cdd` | 2026-07-31 |
+| `birdnet-go@tools:/data` | 35 | 34 | `0bae4cafbb95` | 2026-07-31 |
+| `gatus@observability:/data` | 35 | 34 | `4b154a9effab` | 2026-07-31 |
+| `gramps-web@default:/data` | 33 | 32 | `e653c7bf3c36` | 2026-09-30 |
+| `healthchecks@observability:/data` | 35 | 34 | `823c96d44fe4` | 2026-07-31 |
+| `kyronautopalvelu-files@kyronautopalvelu:/data` | 26 | 26 | – | 2026-12-01 |
+| `kyronautopalvelu-private@kyronautopalvelu:/data` | 26 | 26 | – | 2026-12-01 |
+| `leo-cal-files@leo-cal:/data` | 32 | 31 | `6d9458c2ef4f` | 2026-09-30 |
+| `leo-cal-private@leo-cal:/data` | 33 | 32 | `79288b179def` | 2026-09-30 |
+| `lubelogger@tools:/data` | 35 | 34 | `8957bb5a66bb` | 2026-07-31 |
+| `maintainerr@media:/data` | 35 | 34 | `f84bac770fec` | 2026-07-31 |
+| `medikabalans-admin-files@medikabalans:/data` | 24 | 24 | – | 2026-12-01 |
+| `medikabalans-admin-private@medikabalans:/data` | 26 | 26 | – | 2026-12-01 |
+| `n8n@tools:/data` | 35 | 34 | `142e436fc890` | 2026-07-31 |
+| `ntfy@observability:/data` | 35 | 34 | `64286f53bb47` | 2026-07-31 |
+| `paperless@tools:/data` | 35 | 34 | `30e3e66adf3c` | 2026-07-31 |
+| `prowlarr@media:/data` | 35 | 34 | `c259f8645c79` | 2026-07-31 |
+| `radarr@media:/data` | 36 | 32 | `2e8153655be2`, `b57367a73a7d`, `ae6b7dff6fad`, `8ab72da04b29` | 2026-07-31 |
+| `readarr@media:/data` | 37 | 34 | `50e819f040fe`, `fcc8dd53fbab`, `259ac329d091` | 2026-07-31 |
+| `ruoka-admin-files@ruoka:/data` | 26 | 26 | – | 2026-12-01 |
+| `ruoka-admin-private@ruoka:/data` | 25 | 25 | – | 2026-12-01 |
+| `ruskonkesateatteri-files@ruskonkesateatteri:/data` | 36 | 35 | `9ec830d77cc8` | 2026-06-30 |
+| `ruskonkesateatteri-private@ruskonkesateatteri:/data` | 35 | 34 | `d3c97fdd0037` | 2026-06-30 |
+| `seerr@media:/data` | 34 | 33 | `ab53d31244c3` | 2026-07-31 |
+| `sonarr@media:/data` | 36 | 33 | `e897b284cb89`, `fc003e19de25`, `8c9ccac3e89f` | 2026-07-31 |
+| `stalwart@mail:/data` | 35 | 34 | `920e3f944014` | 2026-07-31 |
+| `subsarr@media:/data` | 31 | 30 | `6f5c7bd4a0b3` | 2026-10-31 |
+| `synapse@matrix:/data` | 32 | 31 | `ffdd44360056` | 2026-10-31 |
+| `taggarr@media:/data` | 35 | 34 | `c6b4ee2d69b6` | 2026-07-31 |
+| `tainer@tools:/data` | 34 | 33 | `0492e480bc7a` | 2026-07-31 |
+| `tautulli@media:/data` | 34 | 33 | `d91e1fd31a13` | 2026-07-31 |
+| `trilium@tools:/data` | 35 | 34 | `41e12b23dec2` | 2026-07-31 |
+| `wizarr@media:/data` | 36 | 34 | `eb5427a16d9a`, `a1c043a91f04` | 2026-07-31 |
+
+### Stray identities written during the S3 cutover (2026-12-04 04:00–08:01 UTC)
+
+| Written (UTC) | Identity | Files | Snapshot |
+| --- | --- | --- | --- |
+| 2026-12-04T04:00:53 | `nobody@volsync-src-tautulli-tmhr4:/data` | 74 | `85240e0fe637` |
+| 2026-12-04T04:01:10 | `nobody@volsync-src-bambuddy-z2z2r:/data` | 126 | `cd45cecc9a9f` |
+| 2026-12-04T04:01:10 | `nobody@volsync-src-leo-cal-files-8l2vj:/data` | 236 | `20a96109bbd8` |
+| 2026-12-04T04:01:19 | `nobody@volsync-src-ruoka-admin-private-p42qt:/data` | 1 | `293427b1efa6` |
+| 2026-12-04T04:01:29 | `nobody@volsync-src-medikabalans-admin-files-m25br:/data` | 186 | `95df83e05493` |
+| 2026-12-04T04:01:45 | `root@volsync-src-gramps-web-4kjwm:/data` | 445 | `7bf3b9f8cac3` |
+| 2026-12-04T04:01:46 | `nobody@volsync-src-ruskonkesateatteri-private-jkhm6:/data` | 1 | `82239fad6160` |
+| 2026-12-04T04:03:21 | `nobody@volsync-src-maintainerr-m94tw:/data` | 289 | `0eac203fcdd6` |
+| 2026-12-04T05:00:20 | `nobody@volsync-src-subsarr-vsxvc:/data` | 4 | `304985010115` |
+| 2026-12-04T05:01:05 | `nobody@volsync-src-seerr-gxf6l:/data` | 17 | `4a119e1bb64e` |
+| 2026-12-04T05:01:29 | `nobody@volsync-src-medikabalans-admin-files-rh4wp:/data` | 186 | `24c0e3e92aa1` |
+| 2026-12-04T05:01:41 | `nobody@volsync-src-readarr-xtc46:/data` | 79 | `bb7b5238271f` |
+| 2026-12-04T05:03:22 | `nobody@volsync-src-trilium-2n5p5:/data` | 536 | `d8ab2fb2fc67` |
+| 2026-12-04T06:00:52 | `nobody@volsync-src-ruskonkesateatteri-files-zl2jg:/data` | 3814 | `72d47f2630a3` |
+| 2026-12-04T06:01:27 | `nobody@volsync-src-taggarr-vlnq2:/data` | 351 | `245a7f5858db` |
+| 2026-12-04T06:01:44 | `nobody@volsync-src-radarr-9z6lv:/data` | 90 | `e80ad8e48a9a` |
+| 2026-12-04T06:01:52 | `root@volsync-src-lubelogger-jgt2q:/data` | 4 | `2155428e8211` |
+| 2026-12-04T06:01:56 | `nobody@volsync-src-healthchecks-49xph:/data` | 1 | `0b6339e86c18` |
+| 2026-12-04T06:02:47 | `nobody@volsync-src-sonarr-g96x9:/data` | 90 | `9ad50db7a096` |
+| 2026-12-04T06:03:31 | `nobody@volsync-src-tainer-cjv2x:/data` | 12 | `3dfcd23d8e4a` |
+| 2026-12-04T07:00:48 | `nobody@volsync-src-radarr-hp9xp:/data` | 90 | `e8f032a13776` |
+| 2026-12-04T07:01:09 | `nobody@volsync-src-atuin-kjp9r:/data` | 4 | `67d3b701c884` |
+| 2026-12-04T07:01:26 | `nobody@volsync-src-sonarr-zwwhw:/data` | 90 | `41fec54f0792` |
+| 2026-12-04T07:01:56 | `nobody@volsync-src-seerr-w2rxz:/data` | 17 | `8c8be1fa6068` |
+| 2026-12-04T08:01:57 | `nobody@volsync-src-synapse-jqjtx:/data` | 32 | `c491e8a17750` |
+
+### prowlarr@media:/data, every snapshot (pilot baseline)
+
+| Start (UTC) | Snapshot | Retention tags |
+| --- | --- | --- |
+| 2026-07-31T23:01:56 | `2712f834269a510de3e2162e251a11ff` | monthly-6 |
+| 2026-08-31T23:02:08 | `1441a385c06e12c17044345fa34a7b32` | monthly-5 |
+| 2026-09-30T23:02:15 | `f5dc906997d6f1832561c16bb9621119` | monthly-4 |
+| 2026-10-31T23:02:55 | `5c7b03eb9781ad9811dbfc123e36a763` | monthly-3 |
+| 2026-11-15T23:01:41 | `3c561b25c1cfe55b62109b0b0a13fdb6` | weekly-3 |
+| 2026-11-22T23:02:04 | `c259f8645c79e20bbea08b7245611dba` | (none: would expire) |
+| 2026-11-28T23:03:07 | `1ad5e9c8d7104d16379963bc3ff7f7d7` | daily-7,weekly-2 |
+| 2026-11-29T23:04:46 | `6e4b10f5570402e3124c2222926cdc17` | daily-6 |
+| 2026-11-30T23:02:39 | `04b3306e8aa16cb052a481e44f0ba009` | daily-5,monthly-2 |
+| 2026-12-01T23:03:45 | `9cfe996ea204e76b988c232fcfee217b` | daily-4 |
+| 2026-12-02T23:03:40 | `c647a795baf7d59b91d4974323bdf98e` | daily-3 |
+| 2026-12-03T09:03:25 | `f91ad30e9c0a1de1d080df35a45ecc06` | hourly-24 |
+| 2026-12-03T10:03:20 | `8c7b9a6c24ebd16cb3ec042c671bffec` | hourly-23 |
+| 2026-12-03T11:03:13 | `e99452f441b9368f0c2354b114dc4d4c` | hourly-22 |
+| 2026-12-03T12:03:29 | `234cc79d80c6491147ca8d23c14a47c1` | hourly-21 |
+| 2026-12-03T13:03:12 | `dc4e95dd834bfe7884da2d610db1ca9e` | hourly-20 |
+| 2026-12-03T14:03:45 | `2f269e82e5c32b7c683668ba958998bc` | hourly-19 |
+| 2026-12-03T15:03:04 | `9d5f627661e828f3d46c9fb9daf2b18d` | hourly-18 |
+| 2026-12-03T16:03:01 | `faeb728c12fb84391ac59ba7918eedda` | hourly-17 |
+| 2026-12-03T17:03:20 | `b1d8fff08028533280ba86ac5d19a906` | hourly-16 |
+| 2026-12-03T18:02:12 | `e7935e346390b6af617b9a8da70d8133` | hourly-15 |
+| 2026-12-03T19:02:43 | `3e0faa947d81c22080eb731b0c6b0528` | hourly-14 |
+| 2026-12-03T20:03:24 | `74b7afe9c7e86d247305894e0b3d8a5a` | hourly-13 |
+| 2026-12-03T21:03:31 | `e401118071e654651d398b6aa890a176` | hourly-12 |
+| 2026-12-03T22:03:34 | `6d07900f890c4d7c4db5fbdde0854233` | hourly-11 |
+| 2026-12-03T23:03:42 | `3a5b44f9adb4310b8f33fb53cb3f06f5` | latest-10,hourly-10,daily-2 |
+| 2026-12-04T00:03:26 | `a56c989b74010a380621e7ba25e45abe` | latest-9,hourly-9 |
+| 2026-12-04T01:08:23 | `db9ca09695a3fd1d5bd2e7d6b8656131` | latest-8,hourly-8 |
+| 2026-12-04T02:06:40 | `ac5eccf30e95290ce637bc04d73ddc20` | latest-7,hourly-7 |
+| 2026-12-04T03:04:05 | `8e4c0536a3971e492b3e848d8ac2e1fd` | latest-6,hourly-6 |
+| 2026-12-04T04:02:52 | `cb530ea846939b500f6f778176971a99` | latest-5,hourly-5 |
+| 2026-12-04T05:05:16 | `824f225dcaa8a9964d7b518c64ee2806` | latest-4,hourly-4 |
+| 2026-12-04T06:05:12 | `ee3915138adcaf02c21b8131ce2047c8` | latest-3,hourly-3 |
+| 2026-12-04T07:07:20 | `3611d32c442eab04223702a8ab8c3946` | latest-2,hourly-2 |
+| 2026-12-04T08:02:30 | `33072189505fecb8865feae3aa79194e` | latest-1,hourly-1,daily-1,weekly-1,monthly-1 |
+
+**Finding: stray identities.** During the S3 cutover window, 25 fork mover runs wrote their snapshot under kopia's default identity (`nobody` or `root` at the mover pod's name) instead of `<app>@<namespace>`. Each one replaced that hour's correctly named snapshot. The data is valid, but kopia's retention never prunes these identities. They started at 04:00 UTC and the last is 08:01 UTC, before the NFS mount policy was removed at 08:24 UTC. Their hostnames map to no allowed namespace, so kopiur does not materialize them in app namespaces. Delete them once the cause is understood: `kopia snapshot delete --all-snapshots-for-source <identity> --delete`.
