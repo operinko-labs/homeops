@@ -170,3 +170,9 @@ TrueNAS native S3 (`s3d`, 27.0.0-RC.1) dropped TLS handshakes when the hourly Vo
 | 08:00–10:00 (`servers` 5) | 111–132 | 1–6 |
 | 11:00 (`servers` 12) | 69 | 1 |
 | 12:00 (`servers` 12, jitter 0–300 s) | 6 | 0 |
+
+## Pilot gate 4: adoption and retention (Task 10, 2026-12-04 12:45 UTC)
+
+- Before adoption kopia held 39 `prowlarr@media:/data` snapshots, and kopiur had rows for 33 of them. The 6 without a row were the month-ends 2026-07-31, 08-31, 09-30 and 10-31, and the weeklies 11-15 and 11-22. They sit outside the catalog's 1,000-row window.
+- Switching prowlarr to `adoption: Adopt` adopted all 29 discovered rows. kopiur's GFS then deleted exactly the 3 snapshots expected with UTC day buckets: the 2026-12-03 10:03, 11:03 and 12:03 hourlies, leaving 36 (`8c7b9a6c`, `e99452f4`, `234cc79d`). `MassDeletionHeld` stayed `False` and no deletions were held.
+- **Known gap.** A requested catalog rescan (`catalog-scan-requested-at`) did not materialize the 6 older snapshots: the window fills newest-first across all identities. kopiur pinned kopia's own retention to infinite, so snapshots without a row are never pruned. This costs storage, not data. About 6 per identity, around 200 in total, will need a one-off manual prune once every app is on kopiur (Phase 5).
