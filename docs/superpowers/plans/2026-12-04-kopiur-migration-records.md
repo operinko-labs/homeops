@@ -184,3 +184,18 @@ TrueNAS native S3 (`s3d`, 27.0.0-RC.1) dropped TLS handshakes when the hourly Vo
 - kopiur ran a full cycle straight away, reclaiming 5.2 MB (`kopiur_maintenance_last_reclaimed_bytes`). A manual quick run (`kopiur maintenance run volsync -n storage`) also succeeded.
 - kopia's maintenance owner moved from `maintenance@volsync` to `kopiur@kopiur-clusterrepository-volsync` without `takeoverPolicy: Force`. `LeaseOwned=True`.
 - The pilot soak (Task 12) runs from 2026-12-04 13:00 to 2026-12-07 13:00 UTC.
+
+## Phase 3: the component apps (Task 13, 2026-12-04 13:10–13:45 UTC)
+
+The rollout started right after Task 11 instead of after the soak, by decision. Batches went back to back, each checked with a manual snapshot instead of a 24-hour wait.
+
+| Batch | Apps | Commit |
+| --- | --- | --- |
+| 1 observability | gatus, healthchecks, ntfy | `83df40708` |
+| 2 tools | bambuddy, birdnet-go, lubelogger (UID 0, privileged), n8n, paperless, tainer, trilium | `1aaf308ca` |
+| 3–5 default, mail, matrix | atuin, gramps-web (UID 0, privileged), stalwart, synapse | `b2da192c0` |
+| 6 media | bazarr, maintainerr, radarr, readarr, seerr, sonarr, subsarr, taggarr, tautulli, wizarr | `cc9725038` |
+
+For all 24 apps: each identity resolved to `<app>@<namespace>:/data` before its first run; every claim kept its UID; every manual snapshot succeeded; and nothing was deleted beyond the expected prune (none was due). The repository stayed `Ready`. gatus's `VOLSYNC_PUID` is 568 while its pod runs as 1000, and kopiur warns about it, but its files are readable and the snapshot matches VolSync's (3 files, 6.77 MB, 0 errors).
+
+Remaining VolSync sources: the 10 Drupal volumes (Phase 4). The row-less prune (`just kube kopiur-prune`) finds 2–7 row-less snapshots per app, all still inside retention, so 0 to delete today. It needs to run regularly from now on.
