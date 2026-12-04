@@ -5,10 +5,12 @@ Status: evaluation only. No manifests and no live changes yet.
 
 ## Recommendation
 
-**Go, with conditions.** Replace VolSync with kopiur, but start only after the
-native S3 cutover and its 7-day soak are over (about 2026-12-11). Pilot one app
-first and widen the rollout only once the pilot gates in the "Phase 2" section
-pass.
+**Go, with conditions.** Replace VolSync with kopiur as soon as the native S3
+cutover has passed its own checks: VolSync green on the new keys for a few
+hourly runs, and one successful `KopiaMaintenance` run. Waiting for that keeps
+the two changes far enough apart that a failure can be traced to one of them.
+Pilot one app first and widen the rollout only once the pilot gates in the
+"Phase 2" section pass.
 
 Reasons:
 
@@ -422,10 +424,11 @@ The site ExternalSecrets for VolSync can go once projection is in use.
 
 ## Migration phases
 
-### Phase 0: prerequisites (after the S3 soak, about 2026-12-11)
+### Phase 0: prerequisites (once the native S3 cutover is verified)
 
-- The native S3 cutover is finished, and VolSync on the new keys has been
-  green for 7 days.
+- The native S3 cutover is finished and verified: VolSync on the new keys has
+  been green for a few hourly runs, and one `KopiaMaintenance` run has
+  succeeded. No longer soak is needed before starting.
 - Run `kopia policy show` for every identity and save the output in the plan.
 - Run `kopia repository status`: format version 2.
 - Confirm the latest GDrive copy of bucket `volsync` is fresh. It is the only
