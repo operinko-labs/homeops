@@ -209,7 +209,7 @@
 - [ ] **Step 2: Freeze the cluster side.**
   - `just kube volsync suspend`
   - `flux -n storage suspend kustomization volsync-maintenance`
-  - `kubectl -n volsync patch kopiamaintenance daily --type merge -p '{"spec":{"enabled":false}}'`
+  - `kubectl -n storage patch kopiamaintenance daily --type merge -p '{"spec":{"enabled":false}}'`
   - `flux -n storage suspend helmrelease kopia`
   - `kubectl -n storage scale deploy kopia --replicas 0`
 - [ ] **Step 3: Move Versity off `:9000`.**
