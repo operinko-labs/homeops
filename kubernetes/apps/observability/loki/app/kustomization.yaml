@@ -5,5 +5,4 @@ namespace: observability
 resources:
   - ocirepository.yaml
   - helmrelease.yaml
-  - external-secret.yaml
   - grafanadashboard.yaml
