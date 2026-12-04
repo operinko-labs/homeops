@@ -14,6 +14,8 @@ spec:
   path: "./kubernetes/apps/observability/gatus/app"
   prune: true
   dependsOn:
+    - name: kopiur-repository
+      namespace: storage
     - name: vpa
       namespace: observability
   sourceRef:
@@ -22,7 +24,7 @@ spec:
     namespace: flux-system
   wait: false # Default false for speed, enable for critical
   components:
-    - ../../../../components/volsync-kopia
+    - ../../../../components/kopiur
   interval: 30m
   retryInterval: 1m
   timeout: 5m
