@@ -139,3 +139,10 @@ Every component identity is expected to match prowlarr's row, because the compon
 | 2026-12-04T08:02:30 | `33072189505fecb8865feae3aa79194e` | latest-1,hourly-1,daily-1,weekly-1,monthly-1 |
 
 **Finding: stray identities.** During the S3 cutover window, 25 fork mover runs wrote their snapshot under kopia's default identity (`nobody` or `root` at the mover pod's name) instead of `<app>@<namespace>`. Each one replaced that hour's correctly named snapshot. The data is valid, but kopia's retention never prunes these identities. They started at 04:00 UTC and the last is 08:01 UTC, before the NFS mount policy was removed at 08:24 UTC. Their hostnames map to no allowed namespace, so kopiur does not materialize them in app namespaces. Delete them once the cause is understood: `kopia snapshot delete --all-snapshots-for-source <identity> --delete`.
+
+## Pilot gate 2 (Task 7, 2026-12-04 09:07–09:12 UTC)
+
+- **Restore into a new claim:** a `Restore` from policy `prowlarr` into the scratch claim `prowlarr-verify` completed. It resolved kopiur's first snapshot `4cc9f1df`, ran as UID 568 (inherited from the snapshot), and its 787 files hash identically to the live `/config`.
+- **Gap 3, populator on `local-path`: does not work.** The provisioner bound the claim to an empty volume within seconds, and kopiur stopped with `Ready=False reason=PopulateHijacked`. That is a loud failure, unlike VolSync's silent empty restore. The plan already avoids the populator, so nothing changes.
+- **Gap 9, empty source: snapshotted, not skipped.** A policy on an empty claim produced a successful 0-byte snapshot. Deleting its `Snapshot` CR deleted the kopia snapshot. kopiur leaves kopia policies on `<user>@<host>` and `<user>@<host>:/data` after a policy is deleted; remove them with `kopia policy delete`.
+- **Naming:** `restore` is also mariadb-operator's kind, so kubectl commands must use `restores.kopiur.home-operations.com`.
