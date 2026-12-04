@@ -40,8 +40,30 @@ prune-pods:
 
 [doc('Snapshot VolSync PVCs')]
 snapshot:
-    kubectl get replicationsources --no-headers -A | while read -r ns name _; do \
-        kubectl -n "$ns" patch replicationsources "$name" --type merge -p '{"spec":{"trigger":{"manual":"$(date +%s)"}}}'; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A manual trigger pauses a source's schedule until it is removed again,
+    # so clear the triggers once the syncs have run, or when the recipe exits early.
+    trigger="$(date +%s)"
+    mapfile -t sources < <(kubectl get replicationsources -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name)
+    clear_triggers() {
+        for source in "${sources[@]}"; do
+            read -r ns name <<< "$source"
+            kubectl -n "$ns" patch replicationsources "$name" --type json \
+                -p '[{"op":"remove","path":"/spec/trigger/manual"}]' >/dev/null 2>&1 || true
+        done
+    }
+    trap clear_triggers EXIT
+    for source in "${sources[@]}"; do
+        read -r ns name <<< "$source"
+        kubectl -n "$ns" patch replicationsources "$name" --type merge \
+            -p "{\"spec\":{\"trigger\":{\"manual\":\"${trigger}\"}}}"
+    done
+    for source in "${sources[@]}"; do
+        read -r ns name <<< "$source"
+        kubectl -n "$ns" wait replicationsources "$name" \
+            --for=jsonpath='{.status.lastManualSync}'="${trigger}" --timeout=30m \
+            || echo "warning: ${ns}/${name} did not finish within 30m"
     done
 
 [doc('Suspend or resume Keda ScaledObjects')]
