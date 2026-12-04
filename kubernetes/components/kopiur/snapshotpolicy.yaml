@@ -16,7 +16,7 @@ spec:
   identity:
     username: ${APP} # hostname defaults to the namespace
   copyMethod: Direct
-  adoption: ${KOPIUR_ADOPTION:=Ignore}
+  adoption: ${KOPIUR_ADOPTION:=Adopt}
   credentialProjection:
     enabled: true
   mover:

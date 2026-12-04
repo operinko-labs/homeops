@@ -29,7 +29,6 @@ spec:
   postBuild:
     substitute:
       APP: prowlarr
-      KOPIUR_ADOPTION: Adopt
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 5Gi
       VOLSYNC_STORAGECLASS: local-path
