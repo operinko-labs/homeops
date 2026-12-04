@@ -10,6 +10,8 @@ spec:
   interval: 1h
   url: oci://harbor.vaderrp.com/operinko-labs/drupal
   ref:
-    semver: ">=0.7.22"
+    # 0.13.0-rc.1: kopiur backups (canary for the other sites); back to
+    # ">=0.13.0" once 0.13.0 is out.
+    semver: "0.13.0-rc.1"
   secretRef:
     name: harbor-pull-secret

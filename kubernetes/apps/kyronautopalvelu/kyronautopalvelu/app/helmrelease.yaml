@@ -79,8 +79,8 @@ spec:
                 - key: vaderrp.com/client-sites
                   operator: In
                   values: ["true"]
-    # Hourly kopia backups (externalsecret-volsync.yaml). restore: false
-    # (chart >= 0.11.0): no restore of the chart's own; claims are filled from
+    # Hourly kopiur backups into the cluster ClusterRepository (chart 0.13.0).
+    # restore: false: no restore of the chart's own; claims are filled from
     # a backup with the chart's scripts/seed-volumes.sh, which also moves the
     # site to the other node ("Seeding and moving a site's volumes" in the
     # operinko-labs/charts README).
