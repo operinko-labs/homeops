@@ -6,3 +6,4 @@ resources:
   - external-secret.yaml
   - httproute.yaml
   - init-db-job.yaml
+  - ocirepository.yaml
