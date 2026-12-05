@@ -1,17 +1,17 @@
 ---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/helm.toolkit.fluxcd.io/helmrelease_v2.json
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: echo
   namespace: default
 spec:
-  interval: 15m
+  interval: 30m
   chartRef:
     kind: OCIRepository
     name: echo
   maxHistory: 2
   install:
-    createNamespace: true
     remediation:
       retries: 3
   upgrade:
@@ -19,79 +19,17 @@ spec:
     remediation:
       retries: 3
   values:
-    controllers:
-      echo:
-        strategy: RollingUpdate
-        containers:
-          app:
-            image:
-              repository: ghcr.io/mendhak/http-https-echo
-              tag: 43
-            env:
-              HTTP_PORT: 80
-              LOG_WITHOUT_NEWLINE: true
-              LOG_IGNORE_PATH: /healthz
-              PROMETHEUS_ENABLED: true
-            probes:
-              liveness:
-                enabled: true
-                custom: true
-                spec:
-                  httpGet:
-                    path: /healthz
-                    port: 80
-                  initialDelaySeconds: 0
-                  periodSeconds: 10
-                  # 1s was too tight for a 10m-CPU-request Node app under node
-                  # contention: /healthz kept answering 200 while the probe
-                  # itself timed out, flapping the pod ~10k times since Aug 15.
-                  timeoutSeconds: 5
-                  failureThreshold: 3
-              readiness:
-                enabled: true
-                custom: true
-                spec:
-                  httpGet:
-                    path: /healthz
-                    port: 80
-                  initialDelaySeconds: 0
-                  periodSeconds: 10
-                  # 1s was too tight for a 10m-CPU-request Node app under node
-                  # contention: /healthz kept answering 200 while the probe
-                  # itself timed out, flapping the pod ~10k times since Aug 15.
-                  timeoutSeconds: 5
-                  failureThreshold: 3
-            securityContext:
-              allowPrivilegeEscalation: false
-              readOnlyRootFilesystem: true
-              capabilities: {drop: ["ALL"]}
-            resources:
-              requests:
-                cpu: 10m
-              limits:
-                memory: 64Mi
-    defaultPodOptions:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65534
-        runAsGroup: 65534
-        seccompProfile: {type: RuntimeDefault}
-    service:
-      app:
-        controller: echo
-        ports:
-          http:
-            port: 80
-    serviceMonitor:
-      app:
-        serviceName: echo
-        endpoints:
-          - port: http
-            scheme: http
-            path: /metrics
-            interval: 1m
-            scrapeTimeout: 10s
-    ingress:
-      app:
-        enabled: false
-
+    # The chart's defaults already cover the security context (non-root,
+    # read-only root, drop ALL, RuntimeDefault) and the /healthz + /readyz probes
+    env:
+      TZ: Europe/Helsinki
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+    monitoring:
+      serviceMonitor:
+        enabled: true
+        interval: 1m
