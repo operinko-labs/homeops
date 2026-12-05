@@ -32,6 +32,6 @@ spec:
       KOPIUR_PRIVILEGED_MOVER: "true"
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 5Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "0"
       VOLSYNC_PGID: "0"

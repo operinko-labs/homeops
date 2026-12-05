@@ -29,6 +29,6 @@ spec:
       APP: subsarr
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 20Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"
       VOLSYNC_PGID: "1000"

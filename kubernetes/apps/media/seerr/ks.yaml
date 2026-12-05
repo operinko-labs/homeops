@@ -32,3 +32,4 @@ spec:
     substitute:
       APP: seerr
       VOLSYNC_CAPACITY: 5Gi
+      VOLSYNC_STORAGECLASS: miroir-local
