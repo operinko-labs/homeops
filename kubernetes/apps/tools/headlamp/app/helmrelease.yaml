@@ -6,14 +6,9 @@ metadata:
   namespace: tools
 spec:
   interval: 30m
-  chart:
-    spec:
-      chart: headlamp
-      version: 0.45.0
-      sourceRef:
-        kind: HelmRepository
-        name: headlamp
-        namespace: flux-system # Requires adding repo
+  chartRef:
+    kind: OCIRepository
+    name: headlamp
   maxHistory: 2
   install:
     createNamespace: true

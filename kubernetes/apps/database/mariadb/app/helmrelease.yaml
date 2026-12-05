@@ -5,14 +5,9 @@ metadata:
   name: mariadb-operator
 spec:
   interval: 30m
-  chart:
-    spec:
-      chart: mariadb-operator
-      version: "26.3.0"
-      sourceRef:
-        kind: HelmRepository
-        name: mariadb-operator
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: mariadb-operator
   maxHistory: 2
   install:
     crds: CreateReplace

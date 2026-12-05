@@ -3,9 +3,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ./cloudnative-pg.yaml
-  - ./headlamp.yaml
   - ./jetstack.yaml
-  - ./cilium.yaml
   - ./coredns.yaml
   - ./descheduler.yaml
   - ./metrics-server.yaml
@@ -14,4 +12,3 @@ resources:
   - ./grafana.yaml
   - ./harbor.yaml
   - ./kyverno.yaml
-  - ./mariadb-operator.yaml
