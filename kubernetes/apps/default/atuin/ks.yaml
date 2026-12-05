@@ -30,4 +30,4 @@ spec:
     substitute:
       APP: atuin
       VOLSYNC_CAPACITY: 5Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
