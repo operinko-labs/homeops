@@ -125,8 +125,8 @@ spec:
       rules:
         # Thin zvols pause their VMs on ENOSPC, which hits when the pool's root
         # dataset has no space available. That is earlier than `zpool list` CAP
-        # (raw space with parity) shows: reservations such as meanie's 250G
-        # tank/reserve count as used here, and ZFS slop space is excluded.
+        # (raw space with parity) shows: reservations such as meanie's 100G
+        # rpool/reserve count as used here, and ZFS slop space is excluded.
         - alert: ZfsPoolFillingUp
           expr: >-
             zfs_dataset_used_bytes{job="proxmox-hosts", dataset_name!~".+/.+"}
@@ -149,4 +149,4 @@ spec:
             severity: critical
           annotations:
             summary: "ZFS pool {{ $labels.dataset_name }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
-            description: "Thin zvols pause their VMs at 100%. On meanie, `zfs set reservation=none tank/reserve` frees 250G."
+            description: "Thin zvols pause their VMs at 100%. On meanie, `zfs set reservation=none rpool/reserve` frees 100G."

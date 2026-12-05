@@ -4,7 +4,7 @@ Prometheus scrapes node-exporter on the two Proxmox hosts for disk health, tempe
 
 | Host | Address | Watched |
 | --- | --- | --- |
-| meanie (DL360 Gen9) | `192.168.3.91:9100` | 8× HPE VK000480GWSRR SATA SSDs (P440ar, HBA mode), ZFS `tank` and `rpool` |
+| meanie (DL360 Gen9) | `192.168.3.91:9100` | 8× HPE VK000480GWSRR SATA SSDs (P440ar, HBA mode), ZFS `rpool` (two mirror pairs), plus two disks each passed through to talos4/5 |
 | nuc (NUC11ATK, Proxmox node `proxmox`) | `192.168.3.90:9100` | Samsung 980 NVMe (`nvme0`) and its replacement, ZFS `rpool` |
 
 Everything comes from Debian packages, so a normal `apt full-upgrade` keeps it current. Set up on 2026-12-05 (PVE 9.2, Debian trixie).
@@ -129,6 +129,6 @@ The local `/etc/smart_drivedb.h` entry on meanie only renames attribute 173 and 
   - NVMe available spare below twice the drive's threshold. smartd mails only once spare is below the threshold itself.
 - **ZFS pool fill:**
   - It is measured on the pool's root dataset as used ÷ (used + available), not as `zpool list` CAP.
-  - Thin zvols fail with ENOSPC when the root dataset has no space available. Reservations such as `tank/reserve` (250G) count as used, so on tank this happens at about 87% raw CAP.
-  - If it does, `zfs set reservation=none tank/reserve` buys room.
+  - Thin zvols fail with ENOSPC when the root dataset has no space available. Reservations such as meanie's `rpool/reserve` (100G) count as used, so this happens before `zpool list` CAP reaches 100%.
+  - If it does, `zfs set reservation=none rpool/reserve` buys room.
 - **Pool state:** `ZfsUnexpectedPoolState` (in the kube-prometheus-stack HelmRelease) fires for any pool that is not `online`.

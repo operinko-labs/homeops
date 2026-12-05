@@ -14,7 +14,7 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 - `bash forge/edge-smoke.sh 192.168.0.5 --wan` (from WSL) — checks every edge route, the dashboard, the :22 stream, the certificates and that the public path only reaches Forgejo
 - `just forge setup` — Forgejo API-level state (org creation, migration of the GitHub repos allowlisted in `setup-forgejo.sh`, push mirrors, Actions secrets)
 - `apply-runner` also installs a weekly `docker-prune.timer` (`docker system prune -af --volumes`, Sun 04:00) on each runner; without it CI leftovers fill the LXC's ZFS refquota and jobs fail with "disk quota exceeded".
-- Provisioning: community-scripts (`ct/forgejo.sh`, `ct/forgejo-runner.sh`) run on meanie; re-provisioning = script + apply. The edge LXC is a plain `pct create` from the Alpine template (unprivileged, `vmbr0`, 192.168.0.5/24 with MAC `BC:24:11:83:03:37`, `tank-zfs` 4G, 512M), then `apk add openssh tar curl logrotate libcap-utils ca-certificates`, sshd on `Port 2222`, root `authorized_keys`, and `just forge apply-edge`.
+- Provisioning: community-scripts (`ct/forgejo.sh`, `ct/forgejo-runner.sh`) run on meanie; re-provisioning = script + apply. The edge LXC is a plain `pct create` from the Alpine template (unprivileged, `vmbr0`, 192.168.0.5/24 with MAC `BC:24:11:83:03:37`, `rpool-zfs` 4G, 512M), then `apk add openssh tar curl logrotate libcap-utils ca-certificates`, sshd on `Port 2222`, root `authorized_keys`, and `just forge apply-edge`.
 - Manual state not covered here (one-off CLI/API/UI steps, not re-run by `just forge setup`):
   - Authentik OIDC auth source: OAuth2/OIDC provider + application created in the Authentik UI (Task 3), then `forgejo admin auth add-oauth --provider openidConnect` run on the forge LXC (scopes `openid,email,profile`) to register it in Forgejo.
   - The `renovate` user: `forgejo admin user create` + `generate-access-token` on the forge LXC, then added to the `operinko-labs` org with write access (Owners/renovate team) — no API call, done by hand.
@@ -65,7 +65,7 @@ they got.
     comments (failures, skips); `write:repository` for reviews. It is in the org team `reviewers` (read on all repos, units code/issues/pulls), which
     makes it a requestable reviewer without write access.
   - LXC 133: a plain `pct create` from `debian-13-standard_13.6-1`: unprivileged, `nesting=1`, bridge `node`,
-    `192.168.7.33/24` gw `192.168.7.1`, DNS `192.168.5.8`, `tank-zfs` 16G, 2 cores, 4 GB, root `authorized_keys`
+    `192.168.7.33/24` gw `192.168.7.1`, DNS `192.168.5.8`, `rpool-zfs` 16G, 2 cores, 4 GB, root `authorized_keys`
     copied from 131, then `just forge apply-agy-runner`.
   - **agy sign-in.** Run `ssh -t root@192.168.7.33 "su - agy -c .local/bin/agy"` from WSL and choose Google OAuth
     with the AI Pro account. agy refreshes its sign-in itself. Re-do this when a review comment says "agy failed

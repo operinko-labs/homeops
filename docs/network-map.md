@@ -46,7 +46,7 @@ graph TB
             M_VM_108["VM 108<br/>talos1 ⚙️ CP"]
             M_VM_122["VM 122<br/>talos4 👷 Worker"]
             M_VM_123["VM 123<br/>talos5 👷 Worker"]
-            M_STORAGE["ZFS pool: tank-zfs<br/>8× Samsung PM883"]
+            M_STORAGE["ZFS rpool: 2 mirror pairs<br/>+ 4 SSDs passed to talos4/5<br/>8× Samsung PM883"]
         end
 
         subgraph truenas["HP DL380 Gen9 · TrueNAS"]
@@ -307,7 +307,7 @@ graph TB
 | Host | Hardware | Role | Talos Nodes | Storage |
 |---|---|---|---|---|
 | NUC "proxmox" | Intel N6005 · 24GB RAM · 2.5GbE USB NIC | Proxmox | talos2 (CP) | Local |
-| DL360 "meanie" | HP ProLiant Gen9 | Proxmox | talos1 (CP), talos4, talos5 | ZFS pool "tank-zfs" · 8× Samsung PM883 |
+| DL360 "meanie" | HP ProLiant Gen9 | Proxmox | talos1 (CP), talos4, talos5 | ZFS rpool (2 mirror pairs) · 4 SSDs passed through to talos4/5 · 8× Samsung PM883 |
 | DL380 "TrueNAS" | HP ProLiant Gen9 | TrueNAS | talos3 (CP), talos6, talos7 | 4×18TB + 4×8TB RAIDZ1 + 970 EVO boot |
 
 ## UPS Coverage
