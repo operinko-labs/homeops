@@ -20,6 +20,9 @@ spec:
   values:
     config:
       repo: forgejo://forgejo.vaderrp.com/operinko-labs/homeops
+      # The Flux entry point; the repo root would also pick up the old
+      # cluster trees under archive/ and refuse to render
+      clusterPath: kubernetes/flux/cluster
       # Forgejo's ALLOWED_HOST_LIST does not admit internal hosts yet, so no
       # webhook: poll the PR list instead (floored to 1m by konflate)
       refreshInterval: 5m
