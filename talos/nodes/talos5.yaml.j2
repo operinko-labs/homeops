@@ -10,6 +10,11 @@ machine:
     vaderrp.com/hypervisor: meanie
   sysfs:
     block.sda.queue.scheduler: mq-deadline
+  kernel:
+    modules:
+      # miroir's thin pool (vg-miroir). Talos refuses module loads from pods,
+      # so the miroir agent's own modprobe fails.
+      - name: dm_thin_pool
   network:
     interfaces:
       - deviceSelector:
