@@ -162,7 +162,14 @@ Managed in `.mise.toml` and `talos/talenv.yaml`. Renovate opens PRs for version 
 
 ## Git conventions
 
-The repo's home is Forgejo (`origin`, `forgejo.vaderrp.com/operinko-labs/homeops`); the GitHub copy (`github` remote) is a read-only mirror. Changes here are committed straight to `main` and pushed to Forgejo. All commits follow Conventional Commits format.
+The repo's home is Forgejo (`origin`, `forgejo.vaderrp.com/operinko-labs/homeops`); the GitHub copy (`github` remote) is a read-only mirror. All commits follow Conventional Commits format.
+
+Every change reaches `main` through a pull request: push a branch and open the PR on Forgejo (`tea pr create`). Branch protection refuses direct pushes, admins included; only the Flux image-automation deploy key may push to `main`. A PR merges once its required checks pass:
+
+- `Konflate`: [konflate](https://konflate.vaderrp.com) renders the PR's Flux tree at merge-base and head and posts the result as this status, plus a summary comment. It polls every 5 minutes, so the status can take a few minutes to appear.
+- `Lint / YAML Lint`, `Lint / ShellCheck`, `Lint / Kubeconform` (the `pull_request` runs of `.forgejo/workflows/lint.yaml`).
+
+No approval is required. Renovate's automerge goes through the same checks.
 
 ### Commit format
 
