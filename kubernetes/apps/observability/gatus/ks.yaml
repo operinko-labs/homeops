@@ -33,7 +33,7 @@ spec:
       APP: gatus
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 5Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_SNAPSHOTCLASS: csi-rbd-snapclass
       VOLSYNC_PUID: "568"
       VOLSYNC_PGID: "568"

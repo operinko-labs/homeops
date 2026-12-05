@@ -32,6 +32,6 @@ spec:
     substitute:
       APP: readarr
       VOLSYNC_CAPACITY: 10Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "568"
       VOLSYNC_PGID: "568"
