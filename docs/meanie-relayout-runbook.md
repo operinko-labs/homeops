@@ -21,7 +21,7 @@ Every command runs as root on meanie unless it says WSL. The facts below come fr
   - CT snapshots on 106, 118 and 130 (all one-off pre-change snapshots).
 - **meanie uses no LVM** (`pvs` is empty).
 - **PBS `backups`** has 1.83 TB free.
-- **CTs 119 (jellyfin) and 133 (agy-runner)** are in no backup job's pool.
+- **Backup pools:** CT 119 (jellyfin) is in `media` and CT 133 (agy-runner) in `kube`, since 2026-12-05.
 - **Disk assignment.** Mirror partners and node pairs mix serial batches. `01309` and `01310` are consecutive serials, so they are kept apart.
 
 Run this block in every meanie shell this runbook uses:
@@ -300,4 +300,3 @@ Also check:
 - `docs/proxmox-host-exporters.md`: lines 7 and 132–133, which describe the pools and the reserve.
 - `docs/network-map.md`: lines 49 and 310, which mention the `tank-zfs` pool.
 - `forge/README.md`: lines 17 and 68, which provision new CTs on `tank-zfs`. Change them to `rpool-zfs`.
-- Add CTs 119 and 133 to backup pools: `pvesh set /pools --poolid media --vms 119` and `pvesh set /pools --poolid critical --vms 133`, or whichever pools suit them. This is a host change, not a repository one, and can be done any time.
