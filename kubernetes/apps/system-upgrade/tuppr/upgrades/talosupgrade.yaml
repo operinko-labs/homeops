@@ -1,0 +1,83 @@
+---
+apiVersion: tuppr.home-operations.com/v1alpha1
+kind: TalosUpgrade
+metadata:
+  name: talos
+  namespace: system-upgrade
+spec:
+  talos:
+    # Bumped by Renovate in the same PR as talos/talenv.yaml (never auto-merged)
+    # renovate: datasource=docker depName=ghcr.io/siderolabs/installer
+    version: v1.14.4
+
+  # One node at a time (the default), control-plane nodes always alone. The
+  # installer image is derived per node from its current install image, so each
+  # node keeps its own schematic.
+  policy:
+    debug: false
+    # Same as `just talos upgrade-node`: the Proxmox VMs reboot more reliably
+    rebootMode: powercycle
+    drainTimeout: 10m
+
+  maintenance:
+    windows:
+      - start: "0 10 * * 1-5"
+        duration: 5h
+        timezone: Europe/Helsinki
+
+  # Checked before every node; the built-in gate already waits for node Ready,
+  # Talos MachineStatus and a healthy etcd membership.
+  healthChecks:
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      name: postgres17
+      namespace: database
+      expr: status.readyInstances == status.instances
+      description: postgres17 has every instance ready
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      name: postgres18
+      namespace: database
+      expr: status.readyInstances == status.instances
+      description: postgres18 has every instance ready
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      name: torn-tracker-pg
+      namespace: database
+      expr: status.readyInstances == status.instances
+      description: torn-tracker-pg has every instance ready
+    - apiVersion: k8s.mariadb.com/v1alpha1
+      kind: MariaDB
+      name: mariadb-ha
+      namespace: database
+      expr: status.conditions.exists(c, c.type == "Ready" && c.status == "True")
+      description: mariadb-ha is Ready
+
+  # postgres17's primary PDB blocks the drain of whichever bulk-storage node
+  # (talos6/talos7) holds the primary. For the run, drop the PDB so the drain
+  # evicts the primary and CNPG fails over to the replica, and suspend the
+  # Flux Kustomization that would put enablePDB back. Post-hooks also run when
+  # the run fails, so the PDB and Flux always come back.
+  hooks:
+    pre:
+      - name: suspend-cloudnative-pg-ks
+        image: &kubectl registry.k8s.io/kubectl:v1.37.3@sha256:82f06779a0dcd86225ffdb96c005418b9716093a39907a5ecf686d7a22e6b788
+        serviceAccountName: tuppr-hooks
+        command: ["kubectl"]
+        args: ["-n", "database", "patch", "kustomizations.kustomize.toolkit.fluxcd.io", "cloudnative-pg", "--type=merge", "-p", '{"spec":{"suspend":true}}']
+      - name: postgres17-pdb-off
+        image: *kubectl
+        serviceAccountName: tuppr-hooks
+        command: ["kubectl"]
+        args: ["-n", "database", "patch", "clusters.postgresql.cnpg.io", "postgres17", "--type=merge", "-p", '{"spec":{"enablePDB":false}}']
+    post:
+      - name: postgres17-pdb-on
+        image: *kubectl
+        serviceAccountName: tuppr-hooks
+        command: ["kubectl"]
+        args: ["-n", "database", "patch", "clusters.postgresql.cnpg.io", "postgres17", "--type=merge", "-p", '{"spec":{"enablePDB":true}}']
+      - name: resume-cloudnative-pg-ks
+        image: *kubectl
+        serviceAccountName: tuppr-hooks
+        command: ["kubectl"]
+        args: ["-n", "database", "patch", "kustomizations.kustomize.toolkit.fluxcd.io", "cloudnative-pg", "--type=merge", "-p", '{"spec":{"suspend":false}}']
