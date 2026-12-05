@@ -104,7 +104,7 @@ Keep the window clear of Talos upgrades as well. tuppr runs them in its maintena
 - Check before starting (WSL):
   ```sh
   kubectl get talosupgrades.tuppr.home-operations.com talos   # not mid-upgrade, nothing pending
-  talosctl -n 192.168.7.21,192.168.7.24,192.168.7.25 version | grep Tag   # every node on the target version
+  kubectl get nodes -o custom-columns=NAME:.metadata.name,OS:.status.nodeInfo.osImage   # every node on the target version
   ```
 
 ### Client sites
