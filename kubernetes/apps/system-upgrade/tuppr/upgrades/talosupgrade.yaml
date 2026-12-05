@@ -8,7 +8,7 @@ spec:
   talos:
     # Bumped by Renovate in the same PR as talos/talenv.yaml (never auto-merged)
     # renovate: datasource=docker depName=ghcr.io/siderolabs/installer
-    version: v1.14.4
+    version: v1.14.7
 
   # One node at a time (the default), control-plane nodes always alone. The
   # installer image is derived per node from its current install image, so each
