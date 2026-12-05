@@ -39,6 +39,9 @@ spec:
       app.kubernetes.io/name: miroir
   dependsOn:
     - name: miroir
+    # VolumeSnapshotClass CRD
+    - name: snapshot-controller
+      namespace: kube-system
   path: ./kubernetes/apps/storage/miroir/config
   prune: true
   sourceRef:
