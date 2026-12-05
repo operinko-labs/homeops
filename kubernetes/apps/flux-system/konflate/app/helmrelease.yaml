@@ -1,0 +1,50 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/helm.toolkit.fluxcd.io/helmrelease_v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: konflate
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: konflate
+  interval: 30m
+  maxHistory: 2
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+  values:
+    config:
+      repo: forgejo://forgejo.vaderrp.com/operinko-labs/homeops
+      # Forgejo's ALLOWED_HOST_LIST does not admit internal hosts yet, so no
+      # webhook: poll the PR list instead (floored to 1m by konflate)
+      refreshInterval: 5m
+      # Render with the API surface of the cluster this release installs into
+      kubeVersion: "{{ .Capabilities.KubeVersion.Version }}"
+      helmApiVersions: '{{ join "," .Capabilities.APIVersions }}'
+      statusChecks: true
+      prComments: true
+      publicUrl: https://konflate.vaderrp.com
+    secret:
+      existingSecret: konflate-secret
+    deploymentAnnotations:
+      reloader.stakater.com/auto: "true"
+    persistence:
+      # flate source cache + git mirror + rendered diffs; tns-iscsi so the
+      # pod is not pinned to one node the way local-path would pin it
+      enabled: true
+      storageClass: tns-iscsi
+      size: 5Gi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+    monitoring:
+      serviceMonitor:
+        enabled: true

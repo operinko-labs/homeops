@@ -7,5 +7,6 @@ resources:
   - ./flux-instance/ks.yaml
   - ./flux-operator/ks.yaml
   - ./image-automation/ks.yaml
+  - ./konflate/ks.yaml
 components:
   - ../../components/common
