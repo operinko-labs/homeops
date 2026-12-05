@@ -164,7 +164,7 @@ async function review(
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
   const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
-  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, range, model: task.executedModel ?? task.model })
+  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, range, model: task.executedModel ?? task.model })
   if (result.event === 'COMMENT') await clear()
   await api.postReview(ev, result)
   markPosted(runId)

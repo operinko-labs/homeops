@@ -129,6 +129,9 @@ they got.
   - On a re-request, agy gets its earlier findings on the PR in its brief, with the replies in each conversation and
     who resolved it. It doesn't raise again what a person resolved or answered as intended, unless the code changed
     so the concern is new. Reply in the bot's conversation ("Intended: …") and resolve it, then re-request.
+    Open findings the code now fixes are listed in the review under "fixed since the last review", for a person to
+    resolve: Forgejo has no API to resolve a conversation, and its web route needs a password session the bot
+    doesn't have.
   - Any error inside `agy-review` ends the same way: request removed, failure comment, red job. The workflow's
     `if: failure()` step (`agy-review --job-failed`) does the same when the job broke around it. If a run is killed outright (runner
     restart, timeout), its request stays pending, which also blocks merging under "block on official review

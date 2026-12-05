@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -80,6 +80,25 @@ test('briefOf lists earlier findings, fenced, with the rule for resolved ones', 
   assert.ok(section.includes('`b.ts:9` [High] Token in the log (open)'))
   assert.match(brief.slice(0, open), /resolved or answered/i)
   assert.match(brief.slice(0, open), /report it again/i)
+})
+
+test('briefOf numbers the open earlier findings and asks for the fixed ones', () => {
+  const brief = briefOf(ev, threadsOf(reviews, comments, 'agy-reviewer'))
+  assert.ok(brief.includes('- [E1] `b.ts:9` [High] Token in the log (open)'))
+  assert.ok(brief.includes('- `a.ts:5` [Medium] Wrong bound (resolved by ollie-admin)'), 'a resolved finding gets no id')
+  assert.ok(brief.includes('"fixed"'))
+})
+
+test('openThreadsOf numbers the unresolved threads in order', () => {
+  const ids = openThreadsOf(threadsOf(reviews, comments, 'agy-reviewer'))
+  assert.deepEqual([...ids.keys()], ['E1'])
+  assert.equal(ids.get('E1')?.title, 'Token in the log')
+})
+
+test('findingsOf keeps the well-formed "fixed" ids', () => {
+  const r = findingsOf(answer(JSON.stringify({ findings: [], fixed: ['E2', 'E1', 'E2', 'x', 3, 'E0'] })))
+  assert.ok(!('error' in r))
+  assert.deepEqual(r.meta.fixed, ['E2', 'E1'])
 })
 
 test('briefOf leaves the earlier-review section out on a first review', () => {
@@ -285,6 +304,17 @@ test('reviewOf lists open issues, with details only for out-of-diff ones', () =>
   assert.ok(review.body.includes('Null is not handled.'))
   assert.ok(review.body.includes('````diff\nhas ``` inside\n````'))
   assert.ok(!review.body.includes('b should stay 2.'), 'an in-diff finding is detailed in its code comment only')
+})
+
+test('reviewOf lists the earlier findings agy says are fixed, for a person to resolve', () => {
+  const earlier = threadsOf(reviews, comments, 'agy-reviewer')
+  const review = reviewOf([inDiff], diffLinesOf(DIFF), { ...META, fixed: ['E1', 'E7'], earlier })
+  for (const body of [review.body, review.fallbackBody]) {
+    assert.ok(body.includes('<summary><b>1 fixed since the last review</b></summary>'))
+    assert.ok(body.includes('- ✅ Token in the log · `b.ts:9`'))
+    assert.ok(!body.includes('Wrong bound · `a.ts:5`'), 'a resolved finding is not listed')
+  }
+  assert.ok(!reviewOf([], diffLinesOf(DIFF), { ...META, earlier }).body.includes('fixed since'), 'nothing listed when agy names none')
 })
 
 test('reviewOf says what changed in the PR', () => {
