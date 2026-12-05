@@ -99,6 +99,14 @@ P0 is done when P0.3 lists today's backup for all 20 guests and every P0.4 copy 
 
 Pick a daytime window. The PBS jobs run at night: daily 04:00, plus Fri 02:00, Sat 01:00/03:00 and Sun 01:00/03:00.
 
+Keep the window clear of Talos upgrades as well. tuppr runs them in its maintenance window, weekdays 10:00–15:00 Europe/Helsinki (`kubernetes/apps/system-upgrade/tuppr/upgrades/talosupgrade.yaml`). Each node's upgrade power-cycles its VM, which would abort a `qm disk move` on that VM.
+- Run P2 on a weekend, or on a weekday after 15:00, and only when no upgrade is pending. The v1.14.7 upgrade starts Mon 2026-12-07 10:00, so P2 comes after it finishes.
+- Check before starting (WSL):
+  ```sh
+  kubectl get talosupgrades.tuppr.home-operations.com talos   # not mid-upgrade, nothing pending
+  talosctl -n 192.168.7.21,192.168.7.24,192.168.7.25 version | grep Tag   # every node on the target version
+  ```
+
 ### Client sites
 The five Drupal sites run on talos4 and talos5, on their `scsi1` local-path disks. Public traffic reaches them through the Cloudflare tunnel; it doesn't pass through the edge LXC (`forge/config/edge/routes.yaml` names none of them). P2 keeps them up as follows:
 - **talos4 and talos5 never stop.** `qm disk move` copies their disks while the VMs run. The switch to the copy is a pause of well under a second.
@@ -295,7 +303,8 @@ Also check:
 - The next PBS jobs succeed; the Friday 02:00 kube job is the first to hit the Talos VMs.
 - After a few days, the host write rate in the Proxmox dashboard should drop well below the old about 1.76 TB/day.
 
-### P2.12 Repository follow-ups (one commit after P2)
+### P2.12 Repository follow-ups (one pull request after P2)
+`main` only takes changes through pull requests (see `AGENTS.md`), so push a branch and open the PR with `tea pr create`.
 - `kubernetes/apps/observability/kube-prometheus-stack/app/alertrules-proxmox-hardware.yaml`: replace the `tank/reserve` (250G) text with `rpool/reserve` (100G).
 - `docs/proxmox-host-exporters.md`: lines 7 and 132–133, which describe the pools and the reserve.
 - `docs/network-map.md`: lines 49 and 310, which mention the `tank-zfs` pool.
