@@ -86,7 +86,7 @@ spec:
       restore: false
       private:
         enabled: true
-    # The files on local-path on one meanie node (seeded from a backup with
+    # The files on miroir-local (thin LVM) on one meanie node (seeded from a backup with
     # the chart's scripts/seed-volumes.sh). The new pod lands on the volumes'
     # node, where both pods can mount them, so a rollout still starts the new
     # pod before the old one stops. That needs the cache prefix keyed on
@@ -96,10 +96,10 @@ spec:
       overlapping: true
     storage:
       files:
-        storageClassName: local-path
+        storageClassName: miroir-local
         accessMode: ReadWriteOnce
       private:
-        storageClassName: local-path
+        storageClassName: miroir-local
         accessMode: ReadWriteOnce
     varnish:
       banAfterRollout: true
