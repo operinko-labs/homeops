@@ -1,0 +1,9 @@
+---
+# For kopiur `copyMethod: Snapshot`: an unreplicated lvmthin snapshot is a
+# copy-on-write cut taken with the filesystem frozen.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: miroir-snap
+driver: miroir.home-operations.com
+deletionPolicy: Delete

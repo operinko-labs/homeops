@@ -1,0 +1,24 @@
+---
+# Node-local storage on the two meanie workers. `lvmthin: {}`: the VG
+# vg-miroir already exists (Talos LVMVolumeGroupConfig over scsi2+scsi3 in
+# talos/nodes/talos{4,5}.yaml.j2), and miroir builds its thin pool in it.
+# zone is the physical host, for spreading replicas once replication is on.
+apiVersion: miroir.home-operations.com/v1alpha1
+kind: MiroirNode
+metadata:
+  name: talos4
+spec:
+  zone: meanie
+  pools:
+    - name: default
+      lvmthin: {}
+---
+apiVersion: miroir.home-operations.com/v1alpha1
+kind: MiroirNode
+metadata:
+  name: talos5
+spec:
+  zone: meanie
+  pools:
+    - name: default
+      lvmthin: {}

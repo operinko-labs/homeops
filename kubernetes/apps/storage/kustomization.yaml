@@ -8,6 +8,7 @@ resources:
   - ./tns-csi/ks.yaml
   - ./volsync/ks.yaml
   - ./kopiur/ks.yaml
+  - ./miroir/ks.yaml
   - ./kopia/ks.yaml
   - ./harbor/ks.yaml
   - ./minio-gdrive-sync/ks.yaml

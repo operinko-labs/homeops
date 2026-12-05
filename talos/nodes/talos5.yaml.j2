@@ -41,3 +41,14 @@ provisioning:
     match: "'/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1' in disk.symlinks"
   minSize: 32GB
   grow: true
+---
+# miroir's "default" pool (kubernetes/apps/storage/miroir): one volume group
+# over the two SSDs meanie passes through whole as scsi2 and scsi3. Talos
+# creates the PVs and the VG; miroir finds the VG by this name and builds its
+# thin pool across both disks.
+apiVersion: v1alpha1
+kind: LVMVolumeGroupConfig
+name: vg-miroir
+provisioning:
+  volumeSelector:
+    match: "'/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi2' in disk.symlinks || '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi3' in disk.symlinks"
