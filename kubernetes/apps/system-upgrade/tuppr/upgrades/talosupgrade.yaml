@@ -2,8 +2,8 @@
 apiVersion: tuppr.home-operations.com/v1alpha1
 kind: TalosUpgrade
 metadata:
+  # Cluster-scoped
   name: talos
-  namespace: system-upgrade
 spec:
   talos:
     # Bumped by Renovate in the same PR as talos/talenv.yaml (never auto-merged)
@@ -13,8 +13,10 @@ spec:
   # One node at a time (the default), control-plane nodes always alone. The
   # installer image is derived per node from its current install image, so each
   # node keeps its own schematic.
+  # No policy.debug: false does not stick (the controller rewrites the spec
+  # without it and the CRD default true returns), and Flux re-applying it
+  # would change the spec, which resets an upgrade in progress.
   policy:
-    debug: false
     # Same as `just talos upgrade-node`: the Proxmox VMs reboot more reliably
     rebootMode: powercycle
     drainTimeout: 10m
