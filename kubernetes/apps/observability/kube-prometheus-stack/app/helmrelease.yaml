@@ -218,7 +218,7 @@ spec:
         storageSpec:
           volumeClaimTemplate:
             spec:
-              storageClassName: local-path
+              storageClassName: miroir-local
               resources:
                 requests:
                   storage: 50Gi
