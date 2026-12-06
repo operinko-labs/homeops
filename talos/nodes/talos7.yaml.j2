@@ -8,6 +8,8 @@ machine:
   kernel:
     modules:
       - name: iscsi_tcp
+      # miroir's lvmthin pools; pods can't modprobe on Talos.
+      - name: dm_thin_pool
   kubelet:
     nodeIP:
       validSubnets:
@@ -44,11 +46,13 @@ kind: HostnameConfig
 auto: "off"
 hostname: talos7.vaderrp.com
 ---
+# miroir's "default" pool (kubernetes/apps/storage/miroir): a volume group on
+# vdb, the 2 TB TrueNAS zvol Nakkiallas/Nodepool/talos7-userdata that held
+# local-path until 2026-12-06. Matched by its virtio serial, so the tns-iscsi
+# LUNs attached to this node can never be picked.
 apiVersion: v1alpha1
-kind: UserVolumeConfig
-name: local-storage
+kind: LVMVolumeGroupConfig
+name: vg-miroir
 provisioning:
-  diskSelector:
-    match: '!system_disk'
-  minSize: 32GB
-
+  volumeSelector:
+    match: "'/dev/disk/by-id/virtio-sR9soc08' in disk.symlinks"

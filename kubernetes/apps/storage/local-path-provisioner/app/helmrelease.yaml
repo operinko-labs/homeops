@@ -22,5 +22,3 @@ spec:
           - /var/mnt/local-storage
       - node: talos5
         paths: *path
-      - node: talos7
-        paths: *path

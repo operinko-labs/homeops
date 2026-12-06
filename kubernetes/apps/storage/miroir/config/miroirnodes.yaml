@@ -33,3 +33,13 @@ spec:
   pools:
     - name: default
       lvmthin: {}
+---
+apiVersion: miroir.home-operations.com/v1alpha1
+kind: MiroirNode
+metadata:
+  name: talos7
+spec:
+  zone: truenas
+  pools:
+    - name: default
+      lvmthin: {}
