@@ -12,7 +12,7 @@ spec:
   primaryUpdateMethod: restart
   storage:
     size: 40Gi
-    storageClass: tns-iscsi
+    storageClass: miroir-local
     resizeInUseVolumes: true
 
   postgresUID: 26
@@ -72,15 +72,8 @@ spec:
       tcp_keepalives_idle: "30"
       tcp_keepalives_interval: "10"
   enablePDB: false
-  affinity:
-    nodeAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        nodeSelectorTerms:
-          - matchExpressions:
-              - key: node-role.kubernetes.io/bulk-storage
-                operator: In
-                values:
-                  - "true"
+  # No affinity: miroir-local is node-local, so the instance stays on the node
+  # where its volume was created.
   resources:
     requests:
       cpu: 100m

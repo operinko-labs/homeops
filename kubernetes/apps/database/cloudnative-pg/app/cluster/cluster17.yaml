@@ -10,25 +10,19 @@ metadata:
     cnpg.io/restart: "now"
 
 spec:
+  # miroir-local volumes are node-local: an instance stays on the node where
+  # its volume was created, so placement is decided when an instance is added.
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname
     podAntiAffinityType: required
-    nodeAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        nodeSelectorTerms:
-          - matchExpressions:
-              - key: node-role.kubernetes.io/bulk-storage
-                operator: In
-                values:
-                  - "true"
   instances: 2 # Start with 1, then scale up after stabilization
   imageName: ghcr.io/cloudnative-pg/postgis:17
   primaryUpdateStrategy: unsupervised
   primaryUpdateMethod: restart
   storage:
     size: 128Gi
-    storageClass: tns-iscsi
+    storageClass: miroir-local
     resizeInUseVolumes: true
 
   # PostgreSQL specific settings

@@ -16,7 +16,7 @@ spec:
   primaryUpdateMethod: switchover
   storage:
     size: 20Gi
-    storageClass: tns-iscsi
+    storageClass: miroir-local
     resizeInUseVolumes: true
 
   postgresUID: 26
@@ -55,18 +55,12 @@ spec:
       shared_buffers: 128MB
       archive_timeout: "60"
   enablePDB: false
+  # miroir-local volumes are node-local: an instance stays on the node where
+  # its volume was created, so placement is decided when an instance is added.
   affinity:
     enablePodAntiAffinity: true
     podAntiAffinityType: required
     topologyKey: kubernetes.io/hostname
-    nodeAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        nodeSelectorTerms:
-          - matchExpressions:
-              - key: node-role.kubernetes.io/bulk-storage
-                operator: In
-                values:
-                  - "true"
   resources:
     requests:
       cpu: 50m
