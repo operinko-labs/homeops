@@ -86,6 +86,9 @@ spec:
         enabled: true
         size: 32Gi
         storageClass: miroir-local
+        # The chart defaults to whenScaled/whenDeleted: Delete, so a scale-down
+        # deletes the claim and its data (it did, 2026-12-06). Off = Retain.
+        enableStatefulSetAutoDeletePVC: false
       podSecurityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch
