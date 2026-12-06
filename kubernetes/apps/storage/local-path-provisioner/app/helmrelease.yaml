@@ -12,7 +12,15 @@ spec:
   values:
     storageClass:
       defaultClass: false
+    # Only the nodes that still have a Talos local-storage volume. With no
+    # DEFAULT_PATH_FOR_NON_LISTED_NODES entry, a claim scheduled anywhere else
+    # fails to provision instead of landing on that node's /var. Remove a node
+    # here when its disk goes to miroir.
     nodePathMap:
-      - node: DEFAULT_PATH_FOR_NON_LISTED_NODES
-        paths:
+      - node: talos4
+        paths: &path
           - /var/mnt/local-storage
+      - node: talos5
+        paths: *path
+      - node: talos7
+        paths: *path
