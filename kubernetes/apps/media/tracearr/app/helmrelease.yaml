@@ -40,11 +40,11 @@ spec:
       backups:
         enabled: true
         size: 10Gi
-        storageClass: local-path
+        storageClass: miroir-local
       imageCache:
         enabled: true
         size: 5Gi
-        storageClass: local-path
+        storageClass: miroir-local
 
     timescale:
       persistence:
@@ -61,4 +61,4 @@ spec:
     redis:
       persistence:
         size: 2Gi
-        storageClass: local-path
+        storageClass: miroir-local
