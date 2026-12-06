@@ -43,12 +43,14 @@ spec:
   concurrency:
     maxConcurrentJobs: 8
   moverDefaults:
-    # Ephemeral: a fresh local-path claim on the mover's node each run, so the
-    # cache never pins a mover to a node the app has left, and stays off /var.
+    # Ephemeral: a fresh claim on the mover's node each run, so the cache
+    # never pins a mover to a node the app has left, and stays off /var.
+    # miroir-local, not local-path: nodes that gave their disk to miroir have
+    # no local-path volume, and local-path would fall back to /var there.
     cache:
       mode: Ephemeral
       capacity: 8Gi
-      storageClassName: local-path
+      storageClassName: miroir-local
   catalog:
     # Ignore until the pilot shows kopiur's retention keeps what kopia's did.
     adoption: Ignore
