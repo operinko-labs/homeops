@@ -126,8 +126,11 @@ spec:
             port: 443
             protocol: TCP
     persistence:
+      # All of Stalwart's state is in Postgres (stalwart_v1). This only keeps
+      # the data dir writable; nothing has been written there since the 0.x
+      # RocksDB was retired, so the pod is free to run on any worker.
       data:
-        existingClaim: "{{ .Release.Name }}"
+        type: emptyDir
         globalMounts:
           - path: /var/lib/stalwart
       config:
