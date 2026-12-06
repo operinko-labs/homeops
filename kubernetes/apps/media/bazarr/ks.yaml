@@ -34,6 +34,6 @@ spec:
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
       VOLSYNC_STORAGECLASS: miroir-local
-      VOLSYNC_PUID: "568"
-      VOLSYNC_PGID: "568"
+      VOLSYNC_PUID: "1000"
+      VOLSYNC_PGID: "1000"
       # Add default vars here if needed
