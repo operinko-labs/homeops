@@ -34,17 +34,18 @@ data:
         with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
             return json.load(r)
 
-    for node in call("GET", f"/api/v1/nodes?labelSelector={TUNNEL}%3Dtrue")["items"]:
+    for node in call("GET", "/api/v1/nodes")["items"]:
         name = node["metadata"]["name"]
+        labels = node["metadata"].get("labels", {})
         ready = any(
             c["type"] == "Ready" and c["status"] == "True"
             for c in node["status"].get("conditions", [])
         )
-        labelled = node["metadata"].get("labels", {}).get(GATEWAY) == "true"
-        if ready != labelled:
-            patch = {"metadata": {"labels": {GATEWAY: "true" if ready else None}}}
+        want = labels.get(TUNNEL) == "true" and ready
+        if want != (labels.get(GATEWAY) == "true"):
+            patch = {"metadata": {"labels": {GATEWAY: "true" if want else None}}}
             call("PATCH", f"/api/v1/nodes/{name}", patch, "application/merge-patch+json")
-            print(f"{name}: {'added' if ready else 'removed'} {GATEWAY}")
+            print(f"{name}: {'added' if want else 'removed'} {GATEWAY}")
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -81,7 +82,9 @@ metadata:
   namespace: mail
 spec:
   schedule: "* * * * *"
-  concurrencyPolicy: Forbid
+  # Not Forbid: a run whose pod sits on a node that just died never finishes
+  # (its pod can't terminate there), which would block every later run.
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:
