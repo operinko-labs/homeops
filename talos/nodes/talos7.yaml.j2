@@ -3,6 +3,8 @@ machine:
   nodeLabels:
     # Physical host of this VM, for spreading replicas across hosts.
     vaderrp.com/hypervisor: truenas
+    # Ends a WireGuard tunnel to the VPS (172.16.8.1); talos5 has the other.
+    vaderrp.com/wg-tunnel: "true"
   sysfs:
     block.vda.queue.scheduler: none
   kernel:
@@ -29,9 +31,11 @@ machine:
             gateway: 192.168.7.1
       - interface: wg0
         mtu: 1420
+        # Only the tunnel address: Cilium serves the Service externalIPs
+        # (172.16.8.10-13) without them being on wg0, and a single address
+        # makes it the egress gateway's SNAT source.
         addresses:
           - 172.16.8.1/24
-          - 172.16.8.10/32
         wireguard:
           privateKey: {{ talos7_wg_private_key }}
           listenPort: 51820

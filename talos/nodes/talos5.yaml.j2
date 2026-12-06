@@ -8,6 +8,8 @@ machine:
     vaderrp.com/client-sites: "true"
     # Physical host of this VM, for spreading replicas across hosts.
     vaderrp.com/hypervisor: meanie
+    # Ends a WireGuard tunnel to the VPS (172.16.8.3); see talos7.
+    vaderrp.com/wg-tunnel: "true"
   sysfs:
     block.sda.queue.scheduler: mq-deadline
   kernel:
@@ -28,6 +30,20 @@ machine:
             gateway: 192.168.7.1
           - network: 192.168.0.0/16
             gateway: 192.168.7.1
+      # Second tunnel to the VPS, on the other hypervisor from talos7's. It
+      # dials out, so it needs no port-forward on the UDM.
+      - interface: wg0
+        mtu: 1420
+        addresses:
+          - 172.16.8.3/24
+        wireguard:
+          privateKey: {{ talos5_wg_private_key }}
+          peers:
+            - publicKey: PgiKvgszPybBoirZg0Qa2OVsZ9HCDhb589Ry7iIo7hg=
+              endpoint: 212.147.241.182:51820
+              allowedIPs:
+                - 172.16.8.2/32
+              persistentKeepaliveInterval: 25s
 ---
 apiVersion: v1alpha1
 kind: HostnameConfig

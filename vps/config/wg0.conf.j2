@@ -4,14 +4,22 @@ Address = 172.16.8.2/32
 ListenPort = 51820
 MTU = 1420
 Table = off
-PostUp = ip route add 172.16.8.0/24 dev wg0; ip route add 10.96.0.0/16 dev wg0; ip route add 10.42.0.0/16 dev wg0
-PostDown = ip route del 172.16.8.0/24 dev wg0; ip route del 10.96.0.0/16 dev wg0; ip route del 10.42.0.0/16 dev wg0
+PostUp = ip route add 172.16.8.0/24 dev wg0
+PostDown = ip route del 172.16.8.0/24 dev wg0
 
+# WireGuard gives each address to one peer, so every cluster tunnel owns its
+# own /32s: its wg0 address plus the Service externalIPs reached through it.
 [Peer]
+# talos7 (TrueNAS); dialled through the UDM port-forward
 PublicKey = zFEcLX+tpfWVbgelxPQz0ljctGTskPTKmxZ7rh308Bg=
-AllowedIPs = 172.16.8.0/24, 10.96.0.0/16, 10.42.0.0/16
+AllowedIPs = 172.16.8.1/32, 172.16.8.10/32, 172.16.8.11/32, 172.16.8.12/32
 PersistentKeepalive = 25
 Endpoint = 80.223.184.52:51820
+
+[Peer]
+# talos5 (meanie); dials in, so no Endpoint. 172.16.8.13 = Stalwart's second VIP
+PublicKey = HgGgSWTZz8vQ3RL0ogT88LLh1TPLW0FweBxC0xJvOzw=
+AllowedIPs = 172.16.8.3/32, 172.16.8.13/32
 
 [Peer]
 # edge LXC (forgejo web + git ssh landing point; was npmplus); dials in, so no Endpoint
