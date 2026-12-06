@@ -17,6 +17,12 @@ machine:
       # miroir's thin pool (vg-miroir). Talos refuses module loads from pods,
       # so the miroir agent's own modprobe fails.
       - name: dm_thin_pool
+  # Keep the node IP on the node VLAN now that wg0 adds 172.16.8.3, as on
+  # talos7.
+  kubelet:
+    nodeIP:
+      validSubnets:
+        - 192.168.7.0/24
   network:
     interfaces:
       - deviceSelector:
