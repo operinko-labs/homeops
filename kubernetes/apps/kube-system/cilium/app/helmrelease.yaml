@@ -23,6 +23,9 @@ spec:
       lbExternalClusterIP: true
       masquerade: true
       hostLegacyRouting: true
+      # Per-Service service.cilium.io/forwarding-mode (snat|dsr); Services
+      # without the annotation keep loadBalancer.mode (dsr).
+      lbModeAnnotation: true
     cni:
       exclusive: false
     cgroup:
@@ -57,9 +60,6 @@ spec:
       mode: "dsr"
       dsr:
         enabled: true
-      # Per-Service service.cilium.io/forwarding-mode (snat|dsr); Services
-      # without the annotation keep mode above.
-      lbModeAnnotation: true
     localRedirectPolicy: true
     operator:
       priorityClassName: system-cluster-critical
