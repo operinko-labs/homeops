@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { REVIEWER, argsOf, briefOf, diffLinesOf, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
+import { REVIEWER, argsOf, briefOf, diffLinesOf, fetchUntil, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
 
 const FORGEJO = 'https://forgejo.vaderrp.com'
 const TOKEN_FILE = '/etc/agy-review/token'
@@ -38,14 +38,18 @@ function git(cwd: string, args: string[], token?: string) {
 }
 
 /** agy's own checkout of the PR head, from Forgejo: the job's files are never read. */
-function checkoutOf(ev: PrEvent, token: string): string {
+async function checkoutOf(ev: PrEvent, token: string): Promise<string> {
   const dir = join(HOME, 'repos', ev.owner, ev.repo)
   if (!existsSync(join(dir, '.git'))) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     git(dir, ['init', '-q'])
     git(dir, ['remote', 'add', 'origin', `${FORGEJO}/${ev.owner}/${ev.repo}.git`])
   }
-  git(dir, ['fetch', '-q', '--no-tags', '--force', 'origin', `+refs/heads/${ev.base}:refs/remotes/origin/${ev.base}`, `+refs/pull/${ev.index}/head:refs/remotes/origin/pr/${ev.index}`], token)
+  const fetch = () => git(dir, ['fetch', '-q', '--no-tags', '--force', 'origin', `+refs/heads/${ev.base}:refs/remotes/origin/${ev.base}`, `+refs/pull/${ev.index}/head:refs/remotes/origin/pr/${ev.index}`], token)
+  const has = () => run('git', [...GIT_SAFE, 'cat-file', '-e', `${ev.headSha}^{commit}`], 60_000, { cwd: dir }).code === 0
+  if (!(await fetchUntil(fetch, has, 12, () => new Promise(resolve => setTimeout(resolve, 5000))))) {
+    throw new Error(`refs/pull/${ev.index}/head still lacks the pull request's head ${ev.headSha} after a minute`)
+  }
   git(dir, ['checkout', '-q', '--detach', '--force', ev.headSha])
   git(dir, ['clean', '-q', '-ffdx'])
   const head = git(dir, ['rev-parse', 'HEAD']).trim()
@@ -111,7 +115,7 @@ async function review(
   say: (o: Outcome, code: number) => Promise<number>,
   runId: string,
 ): Promise<number> {
-  const dir = checkoutOf(ev, token)
+  const dir = await checkoutOf(ev, token)
   const range = `origin/${ev.base}...${ev.headSha.slice(0, 7)}`
   // On a re-review, agy sees its earlier findings with the replies and resolutions people gave them.
   const threads = await api.getThreads(ev).catch(error => {

@@ -393,6 +393,20 @@ export function outcomeComment(o: Outcome, range: string): string {
   return `agy-reviewer failed: ${message}\n\n${RETRY}`
 }
 
+/**
+ * Fetches until `has` holds, at most `tries` times, waiting between fetches. Forgejo moves refs/pull/<n>/head from a
+ * background queue after a push, while its API already names the new head, so a review requested right after a push
+ * can fetch the previous head.
+ */
+export async function fetchUntil(fetch: () => void, has: () => boolean, tries: number, wait: () => Promise<void>): Promise<boolean> {
+  for (let i = 1; ; i++) {
+    fetch()
+    if (has()) return true
+    if (i >= tries) return false
+    await wait()
+  }
+}
+
 /** The Forgejo calls agy-review makes, as the bot. */
 export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch = fetch) {
   const api = `${baseUrl.replace(/\/+$/, '')}/api/v1`

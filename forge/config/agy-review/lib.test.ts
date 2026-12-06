@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -499,4 +499,22 @@ test('postComment posts to the issue comments endpoint', async () => {
   await forgejo('https://forgejo.example/', 't0k', fn).postComment(ev, 'hello')
   assert.equal(calls[0].url, 'https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/issues/7/comments')
   assert.deepEqual(bodyOf(calls[0]), { body: 'hello' })
+})
+
+test('fetchUntil fetches again until the head arrives (Forgejo moves refs/pull/<n>/head from a queue)', async () => {
+  let fetches = 0
+  let waits = 0
+  const got = await fetchUntil(() => void fetches++, () => fetches >= 3, 5, async () => void waits++)
+  assert.equal(got, true)
+  assert.equal(fetches, 3)
+  assert.equal(waits, 2)
+})
+
+test('fetchUntil gives up after its tries without waiting past the last one', async () => {
+  let fetches = 0
+  let waits = 0
+  const got = await fetchUntil(() => void fetches++, () => false, 4, async () => void waits++)
+  assert.equal(got, false)
+  assert.equal(fetches, 4)
+  assert.equal(waits, 3)
 })
