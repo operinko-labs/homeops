@@ -51,6 +51,12 @@ spec:
                 nodeAffinityType:
                   - requiredDuringSchedulingIgnoredDuringExecution
             - name: RemovePodsViolatingNodeTaints
+              args:
+                # A cordon adds node.kubernetes.io/unschedulable:NoSchedule. Without
+                # this exclusion the plugin evicts every pod on a cordoned node, so a
+                # cordon acts as a drain (it took the client sites down 2026-12-06).
+                excludedTaints:
+                  - node.kubernetes.io/unschedulable
             - name: RemovePodsViolatingTopologySpreadConstraint
             - name: RemovePodsHavingTooManyRestarts
               args:
