@@ -12,11 +12,16 @@ metadata:
 data:
   sync-wg-gateway.py: |
     import json
+    import os
     import ssl
     import urllib.request
 
     SA = "/var/run/secrets/kubernetes.io/serviceaccount"
-    API = "https://kubernetes.default.svc"
+    # Not kubernetes.default.svc: with the cluster's ndots:1, musl (Alpine)
+    # never tries the search domains for a dotted name.
+    API = "https://{}:{}".format(
+        os.environ["KUBERNETES_SERVICE_HOST"], os.environ["KUBERNETES_SERVICE_PORT"]
+    )
     TUNNEL = "vaderrp.com/wg-tunnel"
     GATEWAY = "vaderrp.com/wg-gateway"
 
