@@ -61,6 +61,18 @@ spec:
     enablePodAntiAffinity: true
     podAntiAffinityType: required
     topologyKey: kubernetes.io/hostname
+    # Prefer one instance per physical host (meanie, TrueNAS). Soft, so it can
+    # never leave a new instance unschedulable; CNPG passes it to its join
+    # jobs too, and the job decides where the new volume is created.
+    additionalPodAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: vaderrp.com/hypervisor
+            labelSelector:
+              matchExpressions:
+                - {key: cnpg.io/cluster, operator: In, values: ["torn-tracker-pg"]}
+                - {key: cnpg.io/podRole, operator: In, values: ["instance"]}
   resources:
     requests:
       cpu: 50m
