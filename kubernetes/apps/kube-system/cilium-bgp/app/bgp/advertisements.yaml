@@ -13,7 +13,8 @@ spec:
           - ClusterIP
           - ExternalIP
           - LoadBalancerIP
+      # Every Service except those labelled bgp.vaderrp.com/advertise: "false".
       selector:
         matchExpressions:
-          - {key: somekey, operator: NotIn, values: ["never-used-value"]}
+          - {key: bgp.vaderrp.com/advertise, operator: NotIn, values: ["false"]}
     - advertisementType: "PodCIDR"

@@ -95,6 +95,11 @@ spec:
           # pod then sees talos7's 192.168.7.27, which Stalwart trusts for
           # PROXY v2 alongside 172.16.8.2.
           service.cilium.io/forwarding-mode: snat
+        labels:
+          # Reachable only through the tunnel. Advertised to the LAN, a flow
+          # that lands on talos7 would be SNAT'd to the PROXY-trusted
+          # 192.168.7.27 and could forge client addresses.
+          bgp.vaderrp.com/advertise: "false"
         ports:
           smtp:
             port: 25

@@ -3,7 +3,8 @@
 # Stalwart's smarthost (Postfix on the VPS, 172.16.8.2) is only reachable
 # through talos7's wg0. This sends Stalwart's traffic to it out of talos7
 # from any node, SNAT'd to wg0's 172.16.8.1, which Postfix's mynetworks
-# allows. Move the gateway by changing the hostname.
+# allows. egressIP rather than interface: wg0 also holds 172.16.8.10.
+# Move the gateway by changing the hostname.
 apiVersion: cilium.io/v2
 kind: CiliumEgressGatewayPolicy
 metadata:
@@ -20,4 +21,4 @@ spec:
     nodeSelector:
       matchLabels:
         kubernetes.io/hostname: talos7
-    interface: wg0
+    egressIP: 172.16.8.1
