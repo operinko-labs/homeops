@@ -31,6 +31,10 @@ spec:
       hostRoot: /sys/fs/cgroup
     endpointRoutes:
       enabled: true
+    # Lets selected pods leave through a chosen node, e.g. Stalwart to the
+    # VPS Postfix via talos7's wg0. Inert until a CiliumEgressGatewayPolicy exists.
+    egressGateway:
+      enabled: true
     envoy:
       enabled: false
     dashboards:
@@ -53,6 +57,9 @@ spec:
       mode: "dsr"
       dsr:
         enabled: true
+      # Per-Service service.cilium.io/forwarding-mode (snat|dsr); Services
+      # without the annotation keep mode above.
+      lbModeAnnotation: true
     localRedirectPolicy: true
     operator:
       priorityClassName: system-cluster-critical
