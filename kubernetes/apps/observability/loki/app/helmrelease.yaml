@@ -85,7 +85,7 @@ spec:
       persistence:
         enabled: true
         size: 32Gi
-        storageClass: local-path
+        storageClass: miroir-local
       podSecurityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch
