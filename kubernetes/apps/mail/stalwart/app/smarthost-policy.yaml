@@ -1,0 +1,31 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/cilium.io/ciliumclusterwidenetworkpolicy_v2.json
+# Postfix on the VPS (172.16.8.2:25) relays for all of 172.16.8.0/24, and
+# every pod on a tunnel node reaches it masqueraded to that node's wg0
+# address. Only Stalwart may use it: the two rules together select every
+# pod except Stalwart's own (mail namespace AND name stalwart).
+# enableDefaultDeny is off, so the selected pods keep all other traffic.
+# Pods with hostNetwork and the nodes themselves are not covered (no host
+# firewall).
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: stalwart-smarthost-only
+specs:
+  - description: Pods outside the mail namespace may not reach the smarthost
+    endpointSelector:
+      matchExpressions:
+        - {key: io.kubernetes.pod.namespace, operator: NotIn, values: ["mail"]}
+    enableDefaultDeny: {egress: false, ingress: false}
+    egressDeny: &deny
+      - toCIDR: ["172.16.8.2/32"]
+        toPorts:
+          - ports: [{port: "25", protocol: TCP}]
+  - description: Only Stalwart in the mail namespace may reach the smarthost
+    endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: mail
+      matchExpressions:
+        - {key: app.kubernetes.io/name, operator: NotIn, values: ["stalwart"]}
+    enableDefaultDeny: {egress: false, ingress: false}
+    egressDeny: *deny
