@@ -33,7 +33,7 @@ spec:
       APP: synapse
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       # ESS runs Synapse as 10091:10091
       VOLSYNC_PUID: "10091"
       VOLSYNC_PGID: "10091"

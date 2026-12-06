@@ -23,7 +23,7 @@ spec:
       template:
         spec:
           restartPolicy: OnFailure
-          # RWO local-path PVC: must land on Synapse's node
+          # RWO node-local PVC (miroir-local): must land on Synapse's node
           affinity:
             podAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:
