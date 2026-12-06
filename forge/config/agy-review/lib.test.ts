@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -430,6 +430,45 @@ test('reviewOf never approves when findings did not fit the format', () => {
   assert.equal(review.event, 'COMMENT')
   assert.equal(heading(review.body), '### 🔵 Needs a closer look')
   assert.ok(review.body.includes('2 findings did not fit the review format'))
+})
+
+test('reviewOf approves a closer look when the bot’s earlier "Changes required" would hold the merge again', () => {
+  for (const meta of [{ ...META, verdict: 'needs_human' as const, reason: 'A new secret is referenced.' }, { range: RANGE }, { ...META, invalid: 1 }]) {
+    const review = reviewOf([], diffLinesOf(DIFF), { ...meta, rejectionStands: true })
+    assert.equal(review.event, 'APPROVED')
+    assert.equal(heading(review.body), '### 🔵 Needs a closer look')
+    assert.ok(review.body.includes('Approved only so the earlier "Changes required" no longer holds the merge'))
+    assert.equal(heading(review.fallbackBody), '### 🔵 Needs a closer look')
+  }
+})
+
+test('reviewOf still asks for changes, or approves plainly, whatever an earlier review said', () => {
+  const changes = reviewOf([{ ...inDiff, priority: 'P1' }], diffLinesOf(DIFF), { ...META, verdict: 'approve', rejectionStands: true })
+  assert.equal(changes.event, 'REQUEST_CHANGES')
+  const good = reviewOf([], diffLinesOf(DIFF), { ...META, rejectionStands: true })
+  assert.equal(heading(good.body), '### 🟢 Looks good')
+  assert.ok(!good.body.includes('Approved only so'))
+})
+
+test('rejectionStandsOf is true only when the bot’s latest verdict asked for changes and was not dismissed', () => {
+  const r = (id: number, state: string, login = 'agy-reviewer', dismissed = false) => ({ id, state, dismissed, user: { login } })
+  assert.equal(rejectionStandsOf([r(1, 'REQUEST_CHANGES'), r(2, 'REQUEST_REVIEW'), r(3, 'COMMENT')], 'agy-reviewer'), true)
+  assert.equal(rejectionStandsOf([r(1, 'REQUEST_CHANGES'), r(2, 'APPROVED')], 'agy-reviewer'), false)
+  assert.equal(rejectionStandsOf([r(1, 'APPROVED'), r(2, 'REQUEST_CHANGES', 'agy-reviewer', true)], 'agy-reviewer'), false)
+  assert.equal(rejectionStandsOf([r(1, 'REQUEST_CHANGES', 'ollie-admin'), r(2, 'COMMENT')], 'agy-reviewer'), false)
+  assert.equal(rejectionStandsOf([r(5, 'REQUEST_CHANGES'), r(4, 'APPROVED')], 'agy-reviewer'), true, 'by id, not list order')
+  assert.equal(rejectionStandsOf([], 'agy-reviewer'), false)
+  assert.equal(rejectionStandsOf({ message: 'nope' }, 'agy-reviewer'), false)
+})
+
+test('rejectionStands reads the PR’s review list as the bot', async () => {
+  const urls: string[] = []
+  const fn = (async (url: string) => {
+    urls.push(url)
+    return new Response(JSON.stringify([{ id: 3, state: 'REQUEST_CHANGES', dismissed: false, user: { login: 'agy-reviewer' } }]), { status: 200 })
+  }) as unknown as typeof fetch
+  assert.equal(await forgejo('https://forgejo.example', 't0k', fn).rejectionStands(ev), true)
+  assert.ok(urls[0].startsWith('https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/reviews'))
 })
 
 test('postReview posts the review verdict', async () => {

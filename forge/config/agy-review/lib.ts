@@ -36,7 +36,8 @@ export interface ReviewMeta {
 
 export interface Review {
   /**
-   * P0–P2 request changes; otherwise agy's "needs_human" gives a COMMENT (a person must look), else approve. Whether
+   * P0–P2 request changes; otherwise agy's "needs_human" gives a COMMENT (a person must look; an approval when the
+   * bot's earlier "Changes required" would hold the merge again), else approve. Whether
    * these count for branch rules depends on the rule's approvals allowlist, not on the bot's read-only access.
    */
   event: 'APPROVED' | 'REQUEST_CHANGES' | 'COMMENT'
@@ -325,14 +326,35 @@ const SEVERITY = { P0: '🔴 **Critical**', P1: '🟠 **High**', P2: '🟡 **Med
 const cell = (s: string) => s.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|')
 
 /** The heading and the default reason for each outcome. */
-type ReviewInput = ReviewMeta & { range: string; model?: string; invalid?: number; earlier?: Thread[] }
+type ReviewInput = ReviewMeta & { range: string; model?: string; invalid?: number; earlier?: Thread[]; rejectionStands?: boolean }
+
+/**
+ * Whether the bot's latest approve or request-changes review on the PR asked for changes and was not dismissed. A
+ * re-request makes that review unofficial, but removing the bot's request (what a COMMENT verdict does) makes Forgejo
+ * restore it as official, and "block on rejected reviews" holds the merge again. Only a repo admin can dismiss it.
+ */
+export function rejectionStandsOf(reviews: unknown, reviewer: string): boolean {
+  const verdicts = (Array.isArray(reviews) ? (reviews as any[]) : [])
+    .filter(r => r?.user?.login === reviewer && (r.state === 'APPROVED' || r.state === 'REQUEST_CHANGES'))
+    .sort((a, b) => Number(a.id) - Number(b.id))
+  const last = verdicts.at(-1)
+  return last?.state === 'REQUEST_CHANGES' && !last.dismissed
+}
+
+const STILL_LOOK = 'Approved only so the earlier "Changes required" no longer holds the merge: a person should still check this before merging.'
 
 /**
  * The verdict. An approval counts toward merging (the bot is on the branch rules' approvals allowlist), so it has to
  * be earned: agy said "approve", no finding is P0–P2, and every finding fit the format. Anything else asks for
- * changes or for a person.
+ * changes or for a person. A closer look approves when the bot's earlier "Changes required" would otherwise hold the
+ * merge (see rejectionStandsOf): the bot can't dismiss it, and an approval is the one review that replaces it.
  */
 function verdictOf(findings: Finding[], meta: ReviewInput): { event: Review['event']; heading: string; reason: string } {
+  const v = plainVerdictOf(findings, meta)
+  return v.event === 'COMMENT' && meta.rejectionStands ? { ...v, event: 'APPROVED' } : v
+}
+
+function plainVerdictOf(findings: Finding[], meta: ReviewInput): { event: Review['event']; heading: string; reason: string } {
   if (findings.some(f => f.priority === 'P0' || f.priority === 'P1')) return { event: 'REQUEST_CHANGES', heading: '🔴 Changes required', reason: 'Some findings need fixing before this merges.' }
   if (findings.some(f => f.priority === 'P2') || meta.verdict === 'request_changes') return { event: 'REQUEST_CHANGES', heading: '🟡 Changes recommended', reason: 'Some findings are worth fixing before this merges.' }
   if (meta.invalid) return { event: 'COMMENT', heading: '🔵 Needs a closer look', reason: 'Not every finding could be read, so this needs a person.' }
@@ -344,6 +366,7 @@ function verdictOf(findings: Finding[], meta: ReviewInput): { event: Review['eve
 function bodyOf(findings: Finding[], inline: Set<Finding>, meta: ReviewInput): string {
   const v = verdictOf(findings, meta)
   const out = [`### ${v.heading}`, '', meta.reason ?? v.reason, '']
+  if (v.event !== plainVerdictOf(findings, meta).event) out.push(STILL_LOOK, '')
   if (meta.invalid) out.push(`⚠ ${meta.invalid} finding${meta.invalid === 1 ? '' : 's'} did not fit the review format and ${meta.invalid === 1 ? 'is' : 'are'} not listed; the agy-review job log on the runner has agy's full answer.`, '')
   if (findings.length === 0) out.push('**No open issues 🎉**', '')
   else {
@@ -439,6 +462,10 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
         if (r?.user?.login === ev.reviewer && Number.isInteger(r.id)) comments[r.id] = (await get(`${base}/${r.id}/comments`, 'the review comments')) as unknown[]
       }
       return threadsOf(reviews, comments, ev.reviewer)
+    },
+    /** Whether the bot's earlier "Changes required" would hold the merge again (see rejectionStandsOf). */
+    async rejectionStands(ev: PrEvent): Promise<boolean> {
+      return rejectionStandsOf(await get(`/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews?limit=50`, 'the review list'), ev.reviewer)
     },
     async postReview(ev: PrEvent, review: Review): Promise<void> {
       const path = `/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews`

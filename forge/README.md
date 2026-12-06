@@ -116,9 +116,13 @@ they got.
     |---|---|---|
     | 🔴 Changes required | any P0/P1 finding (Critical/High) | request changes |
     | 🟡 Changes recommended | any P2 finding (Medium), or agy says `request_changes` | request changes |
-    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services), gives no verdict, or some findings could not be read | comment |
+    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services), gives no verdict, or some findings could not be read | comment; approve if the bot's last verdict was an undismissed request for changes |
     | 🟢 Looks good | agy says `approve`, no P0–P2 finding, every finding readable (P3/Low at most) | approve |
 
+  - A closer look after the bot asked for changes is posted as an approval, still headed 🔵 and saying a person should
+    check it. A comment can't replace a request for changes: removing the bot's request (which a comment verdict
+    does) makes Forgejo restore the bot's last approve or request-changes review as official, so "block on rejected
+    reviews" would hold the merge again, and only a repo admin can dismiss it. An approval replaces it.
   - The body has a reason line, then "No open issues 🎉" or a list of open issues by severity, then a collapsible
     "What changed in this PR" (summary, changes, File | Description table). Code comments carry the severity, the
     title, the explanation and a ```diff fix.

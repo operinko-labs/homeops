@@ -5,8 +5,9 @@
 // code from a fetch of refs/pull/<n>/head into agy's own repository cache, so nothing the job writes reaches the review.
 //
 // Review mode reviews origin/<base>...<head> read-only through antigravity-delegate and posts the result as
-// agy-reviewer: request changes (any P0–P2, or agy's "request_changes"), a closer look (COMMENT), or approve (only on
-// agy's explicit "approve"). Exit 0 when a review or a "skipped" comment was posted; 1 when a failure comment was posted
+// agy-reviewer: request changes (any P0–P2, or agy's "request_changes"), a closer look (COMMENT, or an approval that
+// says so when the bot's earlier "Changes required" would hold the merge again), or approve (only on agy's explicit
+// "approve"). Exit 0 when a review or a "skipped" comment was posted; 1 when a failure comment was posted
 // or nothing could be posted.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -168,7 +169,13 @@ async function review(
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
   const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
-  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, range, model: task.executedModel ?? task.model })
+  // A closer look approves instead when removing the request would bring the bot's earlier "Changes required" back.
+  const rejectionStands = await api.rejectionStands(ev).catch(error => {
+    process.stderr.write(`agy-review: earlier verdicts not read (${error instanceof Error ? error.message : String(error)}); a closer look stays a comment
+`)
+    return false
+  })
+  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, rejectionStands, range, model: task.executedModel ?? task.model })
   if (result.event === 'COMMENT') await clear()
   await api.postReview(ev, result)
   markPosted(runId)
