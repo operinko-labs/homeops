@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/cilium.io/ciliumegressgatewaypolicy_v2.json
+# Stalwart's smarthost (Postfix on the VPS, 172.16.8.2) is only reachable
+# through talos7's wg0. This sends Stalwart's traffic to it out of talos7
+# from any node, SNAT'd to wg0's 172.16.8.1, which Postfix's mynetworks
+# allows. Move the gateway by changing the hostname.
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: stalwart-smarthost
+spec:
+  selectors:
+    - podSelector:
+        matchLabels:
+          io.kubernetes.pod.namespace: mail
+          app.kubernetes.io/name: stalwart
+          app.kubernetes.io/controller: stalwart
+  destinationCIDRs: ["172.16.8.2/32"]
+  egressGateway:
+    nodeSelector:
+      matchLabels:
+        kubernetes.io/hostname: talos7
+    interface: wg0

@@ -13,6 +13,7 @@ resources:
   - webui-job.yaml
   - migrate.yaml
   - wan-allowlist.yaml
+  - egress-gateway.yaml
 configMapGenerator:
   - name: stalwart-loki-rules
     files:

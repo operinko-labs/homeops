@@ -89,6 +89,12 @@ spec:
         controller: stalwart
         type: ClusterIP
         externalIPs: ["172.16.8.10"]
+        annotations:
+          # SNAT instead of the cluster's DSR, so talos7 (the only wg0 node)
+          # can forward to a pod on any node and get the replies back. The
+          # pod then sees talos7's 192.168.7.27, which Stalwart trusts for
+          # PROXY v2 alongside 172.16.8.2.
+          service.cilium.io/forwarding-mode: snat
         ports:
           smtp:
             port: 25
