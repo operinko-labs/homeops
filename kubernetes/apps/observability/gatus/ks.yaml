@@ -35,6 +35,6 @@ spec:
       VOLSYNC_CAPACITY: 5Gi
       VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_SNAPSHOTCLASS: csi-rbd-snapclass
-      VOLSYNC_PUID: "568"
-      VOLSYNC_PGID: "568"
+      VOLSYNC_PUID: "1000"
+      VOLSYNC_PGID: "1000"
       # Add default vars here if needed
