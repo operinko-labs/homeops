@@ -346,12 +346,14 @@ const STILL_LOOK = 'Approved only so the earlier "Changes required" no longer ho
 /**
  * The verdict. An approval counts toward merging (the bot is on the branch rules' approvals allowlist), so it has to
  * be earned: agy said "approve", no finding is P0–P2, and every finding fit the format. Anything else asks for
- * changes or for a person. A closer look approves when the bot's earlier "Changes required" would otherwise hold the
- * merge (see rejectionStandsOf): the bot can't dismiss it, and an approval is the one review that replaces it.
+ * changes or for a person. agy's "needs_human" approves when the bot's earlier "Changes required" would otherwise hold
+ * the merge (see rejectionStandsOf): the bot can't dismiss it, and an approval is the one review that replaces it.
  */
 function verdictOf(findings: Finding[], meta: ReviewInput): { event: Review['event']; heading: string; reason: string } {
   const v = plainVerdictOf(findings, meta)
-  return v.event === 'COMMENT' && meta.rejectionStands ? { ...v, event: 'APPROVED' } : v
+  // Only agy's own "a person must look", with every finding read: no verdict, or a finding that could not be read (it
+  // may have been a P0–P2), says nothing about whether the earlier findings are fixed.
+  return v.event === 'COMMENT' && meta.verdict === 'needs_human' && !meta.invalid && meta.rejectionStands ? { ...v, event: 'APPROVED' } : v
 }
 
 function plainVerdictOf(findings: Finding[], meta: ReviewInput): { event: Review['event']; heading: string; reason: string } {
@@ -465,7 +467,15 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
     },
     /** Whether the bot's earlier "Changes required" would hold the merge again (see rejectionStandsOf). */
     async rejectionStands(ev: PrEvent): Promise<boolean> {
-      return rejectionStandsOf(await get(`/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews?limit=50`, 'the review list'), ev.reviewer)
+      // The list is oldest first and holds everyone's reviews and requests, so the bot's latest verdict can be past page 1.
+      const reviews: unknown[] = []
+      for (let page = 1; ; page++) {
+        if (page > 20) throw new Error('Forgejo listed more than 1000 reviews')
+        const batch = await get(`/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews?limit=50&page=${page}`, 'the review list')
+        if (!Array.isArray(batch)) throw new Error('Forgejo did not list the reviews')
+        reviews.push(...batch)
+        if (batch.length < 50) return rejectionStandsOf(reviews, ev.reviewer)
+      }
     },
     async postReview(ev: PrEvent, review: Review): Promise<void> {
       const path = `/repos/${ev.owner}/${ev.repo}/pulls/${ev.index}/reviews`

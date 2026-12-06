@@ -433,12 +433,18 @@ test('reviewOf never approves when findings did not fit the format', () => {
 })
 
 test('reviewOf approves a closer look when the bot’s earlier "Changes required" would hold the merge again', () => {
-  for (const meta of [{ ...META, verdict: 'needs_human' as const, reason: 'A new secret is referenced.' }, { range: RANGE }, { ...META, invalid: 1 }]) {
+  const review = reviewOf([{ ...inDiff, priority: 'P3' }], diffLinesOf(DIFF), { ...META, verdict: 'needs_human', reason: 'A new secret is referenced.', rejectionStands: true })
+  assert.equal(review.event, 'APPROVED')
+  assert.equal(heading(review.body), '### 🔵 Needs a closer look')
+  assert.ok(review.body.includes('Approved only so the earlier "Changes required" no longer holds the merge'))
+  assert.equal(heading(review.fallbackBody), '### 🔵 Needs a closer look')
+})
+
+test('reviewOf keeps a closer look a comment when agy gave no verdict or a finding could not be read, whatever an earlier review said', () => {
+  for (const meta of [{ range: RANGE }, { ...META, verdict: 'needs_human' as const, invalid: 1 }, { ...META, invalid: 1 }]) {
     const review = reviewOf([], diffLinesOf(DIFF), { ...meta, rejectionStands: true })
-    assert.equal(review.event, 'APPROVED')
-    assert.equal(heading(review.body), '### 🔵 Needs a closer look')
-    assert.ok(review.body.includes('Approved only so the earlier "Changes required" no longer holds the merge'))
-    assert.equal(heading(review.fallbackBody), '### 🔵 Needs a closer look')
+    assert.equal(review.event, 'COMMENT')
+    assert.ok(!review.body.includes('Approved only so'))
   }
 })
 
@@ -469,6 +475,22 @@ test('rejectionStands reads the PR’s review list as the bot', async () => {
   }) as unknown as typeof fetch
   assert.equal(await forgejo('https://forgejo.example', 't0k', fn).rejectionStands(ev), true)
   assert.ok(urls[0].startsWith('https://forgejo.example/api/v1/repos/operinko-labs/torn-tracker/pulls/7/reviews'))
+  assert.equal(urls.length, 1, 'a short page is the last')
+})
+
+test('rejectionStands reads every page of the review list, so a newer verdict past the first page counts', async () => {
+  const urls: string[] = []
+  const r = (id: number, state: string) => ({ id, state, dismissed: false, user: { login: 'agy-reviewer' } })
+  const pages: Record<string, unknown[]> = {
+    '1': [r(1, 'REQUEST_CHANGES'), ...Array.from({ length: 49 }, (_, i) => r(2 + i, 'COMMENT'))],
+    '2': [r(51, 'APPROVED')],
+  }
+  const fn = (async (url: string) => {
+    urls.push(url)
+    return new Response(JSON.stringify(pages[new URL(url).searchParams.get('page') ?? '1'] ?? []), { status: 200 })
+  }) as unknown as typeof fetch
+  assert.equal(await forgejo('https://forgejo.example', 't0k', fn).rejectionStands(ev), false)
+  assert.equal(urls.length, 2)
 })
 
 test('postReview posts the review verdict', async () => {

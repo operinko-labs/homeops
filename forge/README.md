@@ -116,11 +116,12 @@ they got.
     |---|---|---|
     | 🔴 Changes required | any P0/P1 finding (Critical/High) | request changes |
     | 🟡 Changes recommended | any P2 finding (Medium), or agy says `request_changes` | request changes |
-    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services), gives no verdict, or some findings could not be read | comment; approve if the bot's last verdict was an undismissed request for changes |
+    | 🔵 Needs a closer look | no P0–P2, but agy flags something only a person can verify (secrets, access rules, migrations, outside services), gives no verdict, or some findings could not be read | comment; approve on agy's `needs_human` with every finding readable when the bot's last verdict was an undismissed request for changes |
     | 🟢 Looks good | agy says `approve`, no P0–P2 finding, every finding readable (P3/Low at most) | approve |
 
   - A closer look after the bot asked for changes is posted as an approval, still headed 🔵 and saying a person should
-    check it. A comment can't replace a request for changes: removing the bot's request (which a comment verdict
+    check it, when agy said `needs_human` and every finding was readable. With no verdict or an unreadable finding it
+    stays a comment, and the earlier request for changes keeps holding the merge. A comment can't replace a request for changes: removing the bot's request (which a comment verdict
     does) makes Forgejo restore the bot's last approve or request-changes review as official, so "block on rejected
     reviews" would hold the merge again, and only a repo admin can dismiss it. An approval replaces it.
   - The body has a reason line, then "No open issues 🎉" or a list of open issues by severity, then a collapsible
@@ -161,7 +162,9 @@ they got.
   - agy may fetch URLs, so a prompt-injected PR could in principle send checkout content out.
   - Where the bot is on a branch rule's approvals allowlist, its approval counts. A PR crafted to steer agy could in
     principle get itself approved. Mitigations: the PR text is fenced as untrusted in the brief, and an approval
-    needs agy's explicit "approve", no P0–P2 finding and every finding readable.
+    needs no P0–P2 finding, every finding readable, and agy's explicit "approve", or its `needs_human` after the bot's
+    own undismissed request for changes. That closer-look approval also satisfies a "1 approval" rule (torn-tracker,
+    gpro), so there a person has to read the 🔵 heading rather than rely on the rule.
   - If the runner is down, a review request just queues, with no comment.
 
 ## Upgrades
