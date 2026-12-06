@@ -9,13 +9,13 @@ spec:
     - name: mariadb-ha
       rules:
         # The operator promotes the most up-to-date replica on failover, with
-        # no node preference, so the primary can end up on talos7's spinning
+        # no node preference, so the primary can end up on talos6's spinning
         # disk. It keeps working there; this is a reminder to fail back.
         - alert: MariaDBPrimaryOnBulkStorage
           annotations:
             summary: mariadb-ha primary is running on the HDD-backed replica
             description: >-
-              mariadb-ha-2 (talos7, TrueNAS HDD) has been primary for 30 minutes.
+              mariadb-ha-2 (talos6, TrueNAS HDD) has been primary for 30 minutes.
               Switch back to a meanie SSD pod once it is ready:
               `just kube mariadb-switchover 0` (or 1).
           expr: |-

@@ -1,14 +1,14 @@
 ---
 # yaml-language-server: $schema=https://crd.movishell.pl/k8s.mariadb.com/mariadb_v1alpha1.json
 # Replicated successor to the standalone `mariadb`: one primary plus two
-# semi-sync replicas, on local-path volumes pinned per index (see pvcs.yaml).
+# semi-sync replicas, on miroir-local volumes pinned per index (see pvcs.yaml).
 # Writes go to mariadb-ha-primary; mariadb-ha-secondary load-balances reads
 # across the replicas (read_only).
 #
 # Primary placement: pod 0 (talos4) is primary by default. Before draining the
 # primary's node, switch over with `just kube mariadb-switchover <index>`.
 # After an unplanned failover the operator promotes whichever replica is
-# furthest ahead, which can be pod 2 on talos7's spinning disk. Switch back to
+# furthest ahead, which can be pod 2 on talos6's spinning disk. Switch back to
 # 0 or 1 once one of them is ready.
 #
 # replication.primary.podIndex is left out on purpose: the operator rewrites
@@ -68,8 +68,21 @@ spec:
       drop: ["ALL"]
 
   storage:
-    size: 20Gi
+    # The operator's webhook makes storageClassName immutable, so it keeps its
+    # original value. With `size` unset the operator ignores it and builds the
+    # StatefulSet's claim template from volumeClaimTemplate instead. The
+    # operator only rebuilds that template when its size grows; 20Gi -> 24Gi
+    # is what moved it to miroir-local (StatefulSet recreated, pods kept).
     storageClassName: local-path
+    # The claims are created ahead of the StatefulSet in pvcs.yaml, which
+    # holds their sizes; don't let the operator patch them.
+    resizeInUseVolumes: false
+    volumeClaimTemplate:
+      storageClassName: miroir-local
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 24Gi
 
   affinity:
     antiAffinityEnabled: true
