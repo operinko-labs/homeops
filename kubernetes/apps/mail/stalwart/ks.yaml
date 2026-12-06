@@ -25,19 +25,6 @@ spec:
   wait: false
   components:
     - ../../../../components/kopiur
-  # Stalwart stays on talos7 (WireGuard) on local-path until talos7 has a
-  # miroir pool, so its mover's cache must stay local-path too; the
-  # repository default is miroir-local. Drop this when stalwart moves.
-  patches:
-    - target:
-        kind: SnapshotPolicy
-      patch: |
-        - op: add
-          path: /spec/mover/cache
-          value:
-            mode: Ephemeral
-            capacity: 8Gi
-            storageClassName: local-path
   interval: 30m
   retryInterval: 1m
   timeout: 5m

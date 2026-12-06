@@ -22,3 +22,18 @@ configMapGenerator:
         loki_rule: "true"
 generatorOptions:
   disableNameSuffixHash: true
+# Stalwart stays on talos7 (WireGuard) on local-path until talos7 has a miroir
+# pool, so its kopiur mover's cache must stay local-path too; the repository
+# default is miroir-local. The SnapshotPolicy comes from the kopiur component
+# that Flux adds here. (Not in ks.yaml: cluster-apps replaces every child
+# Kustomization's spec.patches.) Drop this when stalwart moves.
+patches:
+  - target:
+      kind: SnapshotPolicy
+    patch: |
+      - op: add
+        path: /spec/mover/cache
+        value:
+          mode: Ephemeral
+          capacity: 8Gi
+          storageClassName: local-path
