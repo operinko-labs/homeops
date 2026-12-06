@@ -32,5 +32,5 @@ spec:
     substitute:
       APP: tautulli
       VOLSYNC_CAPACITY: 10Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_COPYMETHOD: Direct

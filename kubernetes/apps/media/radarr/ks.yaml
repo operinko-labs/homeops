@@ -31,5 +31,6 @@ spec:
     substitute:
       APP: radarr
       VOLSYNC_CAPACITY: 5Gi
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"
       VOLSYNC_PGID: "1000"

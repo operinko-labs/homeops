@@ -32,3 +32,4 @@ spec:
     substitute:
       APP: wizarr
       VOLSYNC_CLAIM: wizarr
+      VOLSYNC_STORAGECLASS: miroir-local

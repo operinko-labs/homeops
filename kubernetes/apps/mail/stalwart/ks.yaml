@@ -33,4 +33,4 @@ spec:
       APP: stalwart
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local

@@ -31,7 +31,7 @@ spec:
       APP: n8n
       VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 5Gi
-      VOLSYNC_STORAGECLASS: local-path
+      VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"
       VOLSYNC_PGID: "1000"
       # Add default vars here if needed
