@@ -29,7 +29,6 @@ spec:
   postBuild:
     substitute:
       APP: healthchecks
-      VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 2Gi
       VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"

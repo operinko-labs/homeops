@@ -1,7 +1,33 @@
 # VolSync (perfectra1n fork) to kopiur: evaluation and migration design
 
 Date: 2026-12-04
-Status: evaluation only. No manifests and no live changes yet.
+Status: implemented. Every PVC backup ran on kopiur from 2026-12-04, and
+VolSync was removed on 2026-12-06.
+
+## As built
+
+The plan (`docs/superpowers/plans/2026-12-04-kopiur-migration.md`) and its
+records (`...-records.md`) hold the detail. Where the build differs from this
+design:
+
+- **Credential Secret.** `ClusterRepository` `volsync` reads
+  `Secret/kopiur-volsync-credentials` in `storage`, a SOPS copy of the three
+  keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `KOPIA_PASSWORD`) from
+  the old `volsync-maintenance-secret`, not that secret itself. The copy
+  outlived the maintenance Kustomization, which Task 11 deleted.
+- **Populator on `local-path` does not work.** A `Restore` through the volume
+  populator onto a `local-path` claim stops with `PopulateHijacked`: the
+  provisioner binds an empty volume first. Restores use `pvcRef` onto an
+  existing claim (`just kube restore`, the drupal chart's `seed-volumes.sh`),
+  never the populator.
+- **Empty claims are snapshotted, not skipped.** An empty source produces a
+  successful 0-byte snapshot. kopiur leaves kopia policies behind when a
+  policy is deleted; remove them with `kopia policy delete`.
+- **Catalog cap.** One scan materializes at most 1,000 snapshots, so older
+  snapshots have no row and are never adopted or pruned by kopiur;
+  `just kube kopiur-prune` applies retention to them.
+- **Maintenance.** kopiur owns it (`allowedNamespaces` includes `storage` for
+  the managed `Maintenance`).
 
 ## Recommendation
 

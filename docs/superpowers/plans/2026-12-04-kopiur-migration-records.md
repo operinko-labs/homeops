@@ -215,3 +215,14 @@ Remaining VolSync sources: the 10 Drupal volumes (Phase 4). The row-less prune (
 - **One prune per medikabalans volume** (`da40aca2` at 09:00 and `e5fbb5e5` at 09:02 UTC). Each shared its hour with a 09:39 manual snapshot. Once the new snapshot pushed it out of the latest 10, no tier kept it. A recomputation of GFS over all snapshots, the new one included, marks exactly these two for pruning. `verify.py` had predicted prunes only from the snapshots that existed before the switch, so it flagged them.
 - Sites: kyronautopalvelu.fi, medikabalans.fi, ruoka-admin and ruskonkesateatteri.fi answer 200. leo-cal's front page is Drupal's own 403 for anonymous visitors (`x-drupal-cache: HIT`); `/user/login` answers 200.
 - leo-cal, ruoka-admin and ruskonkesateatteri still template their unused VolSync ExternalSecrets from their own repos.
+
+## Phase 5: VolSync removed (Task 16, 2026-12-06)
+
+- **Gate (17:30 UTC):**
+  - `ClusterRepository` `volsync` `Ready`; all 35 `SnapshotPolicies` `Ready`, each with a last snapshot 49–58 minutes old.
+  - No kopiur `Snapshot` created since 2026-12-04 18:00 UTC is `Failed`; kopiur's controller and both webhook pods are running and ready.
+  - No ReplicationSources. Two ReplicationDestinations were left: `media/huntarr-dst` (2026-02-18) and `network/wg-easy-dst` (2026-05-08), restore leftovers of apps no longer in git. They were deleted by hand, at the user's call, before the change.
+- **Removed:** `kubernetes/apps/storage/volsync/` (operator, mover-jitter admission policy, alert rules, Grafana dashboard), `kubernetes/components/volsync-kopia/`, the two `replicationdestination*.yaml.j2` templates, `scripts/add-volsync-component.ps1`, the `just kube volsync` and `volsync-restore` recipes and the VolSync half of `just kube snapshot`, and every `VOLSYNC_COPYMETHOD` / `VOLSYNC_SNAPSHOTCLASS` substitution.
+- **Changed:** `storage/kopia` now `dependsOn` `kopiur-repository` instead of `volsync`. `AGENTS.md` describes the kopiur component.
+- **Kept on purpose:** the `ClusterRepository` and bucket are still named `volsync`, and the component's substitution variables keep their `VOLSYNC_*` names.
+- **After the merge:** delete the unmounted `volsync-src-*-cache` claims, and confirm that the VolSync CRDs, `volsync-mover-jitter` and the `VolSync*` alert rules are gone.

@@ -31,7 +31,6 @@ spec:
   postBuild:
     substitute:
       APP: birdnet-go
-      VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 60Gi # holds config + downloaded Perch model + saved clips (38 GB on 2026-12-06)
       VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"

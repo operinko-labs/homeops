@@ -28,7 +28,6 @@ spec:
     substitute:
       APP: gramps-web
       KOPIUR_PRIVILEGED_MOVER: "true"
-      VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
       VOLSYNC_STORAGECLASS: miroir-local
       # Image runs as root (GRAMPSHOME=/root), so PVC contents are root-owned

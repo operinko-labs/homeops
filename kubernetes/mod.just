@@ -43,7 +43,7 @@ prune-pods:
         kubectl delete pods -A --field-selector status.phase="$phase" --ignore-not-found=true; \
     done
 
-[doc('Snapshot VolSync and kopiur PVCs')]
+[doc('Snapshot every kopiur-backed PVC')]
 snapshot:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -53,29 +53,6 @@ snapshot:
         -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name | while read -r ns name; do
         printf 'apiVersion: kopiur.home-operations.com/v1alpha1\nkind: Snapshot\nmetadata:\n  name: %s-manual-%s\nspec:\n  policyRef:\n    name: %s\n' \
             "$name" "$stamp" "$name" | kubectl -n "$ns" create -f -
-    done
-    # VolSync: a manual trigger pauses a source's schedule until it is removed again,
-    # so clear the triggers once the syncs have run, or when the recipe exits early.
-    trigger="$(date +%s)"
-    mapfile -t sources < <(kubectl get replicationsources -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name)
-    clear_triggers() {
-        for source in "${sources[@]}"; do
-            read -r ns name <<< "$source"
-            kubectl -n "$ns" patch replicationsources "$name" --type json \
-                -p '[{"op":"remove","path":"/spec/trigger/manual"}]' >/dev/null 2>&1 || true
-        done
-    }
-    trap clear_triggers EXIT
-    for source in "${sources[@]}"; do
-        read -r ns name <<< "$source"
-        kubectl -n "$ns" patch replicationsources "$name" --type merge \
-            -p "{\"spec\":{\"trigger\":{\"manual\":\"${trigger}\"}}}"
-    done
-    for source in "${sources[@]}"; do
-        read -r ns name <<< "$source"
-        kubectl -n "$ns" wait replicationsources "$name" \
-            --for=jsonpath='{.status.lastManualSync}'="${trigger}" --timeout=30m \
-            || echo "warning: ${ns}/${name} did not finish within 30m"
     done
 
 [doc('Suspend or resume Keda ScaledObjects')]
@@ -155,63 +132,6 @@ restore ns app offset='0':
     done
     kubectl -n {{ ns }} delete "$restore"
 
-[doc('Suspend or resume VolSync')]
-volsync state:
-    flux -n storage {{ state }} kustomization volsync
-    flux -n storage {{ state }} helmrelease volsync
-    kubectl -n storage scale deployment volsync --replicas {{ if state != "suspend" { "1" } else { "0" } }}
-
-[doc('Restore VolSync app')]
-volsync-restore ns app previous='0':
-    #!/usr/bin/env bash
-    set -e
-    # Gather variables
-    if kubectl --namespace {{ ns }} get replicationsources/{{ app }} -o jsonpath='{.spec.restic}' | grep -q "{"; then
-        accessor="restic"
-        template="kubernetes/templates/replicationdestination.yaml.j2"
-    else
-        accessor="kopia"
-        template="kubernetes/templates/replicationdestination-kopia.yaml.j2"
-    fi
-
-    claim=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath='{.spec.sourcePVC}')
-    access_modes=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath="{.spec.${accessor}.accessModes}")
-    storage_class_name=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath="{.spec.${accessor}.storageClassName}")
-    puid=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath="{.spec.${accessor}.moverSecurityContext.runAsUser}")
-    pgid=$(kubectl --namespace {{ ns }} get replicationsources/{{ app }} --output=jsonpath="{.spec.${accessor}.moverSecurityContext.runAsGroup}")
-    repo_root=$(git rev-parse --show-toplevel)
-
-    # Suspend Flux reconcilation
-    echo "Suspending Flux HelmRelease..."
-    flux -n {{ ns }} suspend helmrelease {{ app }}
-
-    # Scale down
-    echo "Scaling down deployments..."
-    kubectl -n {{ ns }} scale deployment --replicas 0 --selector="app.kubernetes.io/instance={{ app }}"
-    # Wait for pods to terminate
-    kubectl -n {{ ns }} wait pod --for=delete --selector="app.kubernetes.io/instance={{ app }}" --timeout=2m
-
-    # Render and Apply Restore Object
-    # We cd to repo_root so minijinja-cli finds .minijinja.toml (checking if needed, but safer)
-    (cd "$repo_root" && minijinja-cli "$template" -D APP={{ app }} -D NS={{ ns }} -D CLAIM=$claim -D ACCESS_MODES=$access_modes -D STORAGE_CLASS_NAME=$storage_class_name -D PUID=$puid -D PGID=$pgid -D PREVIOUS={{ previous }} | kubectl apply --server-side --filename -)
-
-    # Wait for restore job to start
-    echo "Waiting for restore job to start..."
-    until kubectl -n {{ ns }} get job/volsync-dst-{{ app }}-manual &>/dev/null; do
-        sleep 1
-        echo -n "."
-    done
-    echo "Job started."
-    # Wait for restore job to complete
-    kubectl -n {{ ns }} wait job/volsync-dst-{{ app }}-manual --for=condition=complete --timeout=120m
-
-    # Cleanup
-    kubectl -n {{ ns }} delete replicationdestination {{ app }}-manual
-
-    # Resume Flux reconcilation (which will scale up)
-    echo "Resuming Flux HelmRelease..."
-    flux -n {{ ns }} resume helmrelease {{ app }}
-    flux -n {{ ns }} reconcile helmrelease {{ app }} --force
 
 [doc('Sync ExternalSecrets')]
 sync-es:

@@ -6,7 +6,6 @@ resources:
   - ./namespace.yaml
   - ./local-path-provisioner/ks.yaml
   - ./tns-csi/ks.yaml
-  - ./volsync/ks.yaml
   - ./kopiur/ks.yaml
   - ./miroir/ks.yaml
   - ./kopia/ks.yaml

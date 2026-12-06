@@ -31,7 +31,6 @@ spec:
   postBuild:
     substitute:
       APP: bazarr
-      VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
       VOLSYNC_STORAGECLASS: miroir-local
       VOLSYNC_PUID: "1000"

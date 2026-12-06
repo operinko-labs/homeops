@@ -39,9 +39,10 @@ just kube view-secret <ns> <secret>
 just kube browse-pvc <ns> <claim>
 just kube node-shell <node>
 just kube prune-pods
-just kube snapshot                 # Trigger VolSync snapshots on all PVCs
-just kube volsync-restore <ns> <app> [previous]
-just kube volsync <suspend|resume>
+just kube snapshot                 # Take a manual kopiur Snapshot of every backed-up PVC
+just kube restore <ns> <app> [offset]   # Restore an app's PVC from kopiur (offset 0 = latest)
+just kube backups <suspend|resume> # Suspend or resume kopiur backups, restores and maintenance
+just kube kopiur-prune [--delete]  # Prune old snapshots kopiur has no row for (dry run by default)
 just kube keda <suspend|resume>
 just kube mariadb-switchover <index>
 ```
@@ -88,7 +89,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 ├── bootstrap/         # One-time cluster bootstrap: Helmfile for cilium, coredns, spegel, cert-manager, external-secrets, flux and friends
 ├── kubernetes/
 │   ├── apps/          # All workloads, one subdirectory per namespace
-│   ├── components/    # Reusable Kustomize components (volsync-kopia, alerts, common, sops)
+│   ├── components/    # Reusable Kustomize components (kopiur, alerts, common, sops)
 │   └── flux/          # Flux entry point (cluster/ks.yaml → meta → apps)
 ├── talos/
 │   ├── machineconfig.yaml.j2   # Base machine config template (minijinja)
@@ -113,7 +114,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 - `cluster-apps`: recursively applies everything under `kubernetes/apps/`
 
 Each app lives at `kubernetes/apps/<namespace>/<app>/`:
-- `ks.yaml` — Flux `Kustomization` (dependency ordering, VolSync component inclusion, postBuild substitutions)
+- `ks.yaml` — Flux `Kustomization` (dependency ordering, kopiur component inclusion, postBuild substitutions)
 - `app/` — actual Kubernetes manifests: `helmrelease.yaml`, `ocirepository.yaml`, `external-secret.yaml`, `httproute.yaml`, PVCs, etc.
 - `app/kustomization.yaml` — lists all resources in the app directory
 
@@ -144,7 +145,7 @@ The resulting YAML is piped directly to `talosctl apply-config` — there are no
 
 ### Storage
 
-- **PVC backups**: VolSync with kopia (`kubernetes/components/volsync-kopia/`) — referenced as a Kustomize component in each app's `ks.yaml`
+- **PVC backups**: [kopiur](https://github.com/home-operations/kopiur) (`kubernetes/apps/storage/kopiur/`) backs up hourly into one Kopia repository, `ClusterRepository` `volsync` (bucket `volsync` on `s3.vaderrp.com`). Apps include the `kubernetes/components/kopiur/` component in their `ks.yaml`; the Drupal sites get theirs from the `drupal` chart. kopiur also owns repository maintenance
 - **NFS**: media and download mounts from `192.168.7.198` (TrueNAS on the Node VLAN; `192.168.0.221` remains its Default-VLAN address for NUT and syslog)
 - **Databases**: CloudNative-PG (Postgres), MariaDB (mariadb-operator), Dragonfly (Redis-compatible), all in the `database` namespace
 
@@ -227,8 +228,8 @@ Prefer the app's own first-party Helm chart; the [bjw-s app-template](https://gi
 - `spec.sourceRef: GitRepository/flux-system`
 - `spec.interval: 30m`, `retryInterval: 1m`, `timeout: 5m`
 - `commonMetadata.labels` with `app.kubernetes.io/name`
-- VolSync apps use `postBuild.substitute` for `APP`, `VOLSYNC_CAPACITY`, etc.
-- Components referenced via relative paths: `../../../../components/volsync-kopia`
+- Backed-up apps include the kopiur component, `dependsOn` `{ name: kopiur-repository, namespace: storage }`, and set `postBuild.substitute` for `APP`, `VOLSYNC_CAPACITY`, `VOLSYNC_STORAGECLASS`, `VOLSYNC_PUID`/`VOLSYNC_PGID`, etc. (the variables keep their VolSync-era names)
+- Components referenced via relative paths: `../../../../components/kopiur`
 
 ## ExternalSecret conventions
 
@@ -257,4 +258,4 @@ Prefer the app's own first-party Helm chart; the [bjw-s app-template](https://gi
 
 - **minijinja-cli** for Jinja2 templates (`.j2` extension)
 - Config (`.minijinja.toml`): `autoescape=none`, `trim-blocks=true`, `lstrip-blocks=true`, env vars available
-- Used for: Talos machine configs, VolSync restore manifests, bootstrap resources
+- Used for: Talos machine configs, bootstrap resources

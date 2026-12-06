@@ -17,8 +17,7 @@ spec:
     kind: GitRepository
     name: flux-system
     namespace: flux-system
-  # volsync depends on this, and VolSync's whole job is driving
-  # VolumeSnapshots — it has nothing to do until this controller is up.
+  # miroir's config depends on this for the VolumeSnapshotClass CRD.
   wait: true
   interval: 30m
   retryInterval: 1m

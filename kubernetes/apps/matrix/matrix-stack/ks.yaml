@@ -31,7 +31,6 @@ spec:
     substitute:
       # PVC is the Synapse media cache; the chart mounts it via existingClaim
       APP: synapse
-      VOLSYNC_COPYMETHOD: Direct
       VOLSYNC_CAPACITY: 10Gi
       VOLSYNC_STORAGECLASS: miroir-local
       # ESS runs Synapse as 10091:10091

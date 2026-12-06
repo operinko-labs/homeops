@@ -42,8 +42,8 @@ spec:
                   failureThreshold: 3
               readiness: *probes
               # Opening the repository can take far longer than the 30s liveness
-              # budget while the VolSync kopia-maint-daily CronJob holds it - a
-              # full maintenance run has been observed at 12m35s. Without this,
+              # budget while kopiur's managed maintenance holds it - a full
+              # maintenance run has been observed at 12m35s. Without this,
               # every restart during maintenance was SIGKILLed before kopia could
               # bind the port, turning a slow start into a crash loop.
               startup:
