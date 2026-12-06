@@ -14,6 +14,7 @@ resources:
   - migrate.yaml
   - wan-allowlist.yaml
   - egress-gateway.yaml
+  - wg-gateway.yaml
 configMapGenerator:
   - name: stalwart-loki-rules
     files:

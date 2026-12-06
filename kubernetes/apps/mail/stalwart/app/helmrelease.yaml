@@ -88,17 +88,19 @@ spec:
       mail:
         controller: stalwart
         type: ClusterIP
-        externalIPs: ["172.16.8.10"]
+        # One per WireGuard tunnel: .10 via talos7, .13 via talos5 (the VPS
+        # haproxy uses .13 as backup).
+        externalIPs: ["172.16.8.10", "172.16.8.13"]
         annotations:
-          # SNAT instead of the cluster's DSR, so talos7 (the only wg0 node)
-          # can forward to a pod on any node and get the replies back. The
-          # pod then sees talos7's 192.168.7.27, which Stalwart trusts for
-          # PROXY v2 alongside 172.16.8.2.
+          # SNAT instead of the cluster's DSR, so a tunnel node can forward to
+          # a pod on any node and get the replies back. The pod then sees the
+          # tunnel node's address (192.168.7.27 or .25), which Stalwart
+          # trusts for PROXY v2 alongside 172.16.8.2.
           service.cilium.io/forwarding-mode: snat
         labels:
-          # Reachable only through the tunnel. Advertised to the LAN, a flow
-          # that lands on talos7 would be SNAT'd to the PROXY-trusted
-          # 192.168.7.27 and could forge client addresses.
+          # Reachable only through the tunnels. Advertised to the LAN, a flow
+          # that lands on a tunnel node would be SNAT'd to its PROXY-trusted
+          # node address and could forge client addresses.
           bgp.vaderrp.com/advertise: "false"
         ports:
           smtp:

@@ -1,0 +1,119 @@
+---
+# Picks the node the stalwart-smarthost egress gateway uses. Cilium takes the
+# lexically-first node labelled vaderrp.com/wg-gateway and ignores node health,
+# so a dead gateway would keep Stalwart's outbound mail. This keeps the label
+# on exactly the WireGuard tunnel nodes (vaderrp.com/wg-tunnel, set by Talos)
+# that are Ready, which makes the gateway the first live tunnel node.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stalwart-wg-gateway-script
+  namespace: mail
+data:
+  sync-wg-gateway.py: |
+    import json
+    import ssl
+    import urllib.request
+
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    API = "https://kubernetes.default.svc"
+    TUNNEL = "vaderrp.com/wg-tunnel"
+    GATEWAY = "vaderrp.com/wg-gateway"
+
+    with open(f"{SA}/token") as f:
+        token = f.read()
+    ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+
+    def call(method, path, body=None, ctype="application/json"):
+        req = urllib.request.Request(
+            API + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": ctype},
+        )
+        with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
+            return json.load(r)
+
+    for node in call("GET", f"/api/v1/nodes?labelSelector={TUNNEL}%3Dtrue")["items"]:
+        name = node["metadata"]["name"]
+        ready = any(
+            c["type"] == "Ready" and c["status"] == "True"
+            for c in node["status"].get("conditions", [])
+        )
+        labelled = node["metadata"].get("labels", {}).get(GATEWAY) == "true"
+        if ready != labelled:
+            patch = {"metadata": {"labels": {GATEWAY: "true" if ready else None}}}
+            call("PATCH", f"/api/v1/nodes/{name}", patch, "application/merge-patch+json")
+            print(f"{name}: {'added' if ready else 'removed'} {GATEWAY}")
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stalwart-wg-gateway
+  namespace: mail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stalwart-wg-gateway
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stalwart-wg-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stalwart-wg-gateway
+subjects:
+  - kind: ServiceAccount
+    name: stalwart-wg-gateway
+    namespace: mail
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: stalwart-wg-gateway
+  namespace: mail
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 50
+      template:
+        spec:
+          serviceAccountName: stalwart-wg-gateway
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: sync
+              image: docker.io/library/python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+              command: ["python", "/scripts/sync-wg-gateway.py"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 64Mi}
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: stalwart-wg-gateway-script
