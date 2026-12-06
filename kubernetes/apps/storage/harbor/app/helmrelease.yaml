@@ -58,6 +58,14 @@ spec:
         limits:
           memory: 2Gi
     persistence:
+      # Node-local thin LVM on talos4/5 (kubernetes/apps/storage/miroir). Both
+      # hold only rebuildable data: job logs and the Trivy vulnerability DB.
+      persistentVolumeClaim:
+        jobservice:
+          jobLog:
+            storageClass: miroir-local
+        trivy:
+          storageClass: miroir-local
       imageChartStorage:
         type: s3
         disableredirect: true
