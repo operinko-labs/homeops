@@ -70,5 +70,5 @@ spec:
       resources:
         requests:
           storage: 10Gi
-      storageClassName: local-path
+      storageClassName: miroir-local
   disableDefaultSecurityContext: All

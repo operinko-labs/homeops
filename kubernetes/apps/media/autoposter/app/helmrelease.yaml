@@ -148,7 +148,7 @@ spec:
         suffix: state
         accessMode: ReadWriteOnce
         size: 1Gi
-        storageClass: local-path
+        storageClass: miroir-local
         retain: true
         globalMounts:
           - path: /app/assets/overlays
