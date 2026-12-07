@@ -26,6 +26,15 @@ spec:
     # claim, which keeps WaitForFirstConsumer pods on the storage nodes.
     storageCapacity:
       enabled: true
+    # The chart's 128Mi limit OOMKilled the talos4 agent while it ran mkfs on
+    # a burst of new volumes (2026-12-07); steady use already reaches ~95Mi.
+    agent:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
     monitoring:
       podMonitor:
         enabled: true
