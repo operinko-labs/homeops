@@ -68,7 +68,7 @@ spec:
           app:
             image:
               repository: harbor.vaderrp.com/operinko-labs/nginx-unprivileged
-              tag: 1.31-alpine@sha256:07f104fed15b46e24c5e0741bee698c65fa70b4566fafb034e02c0ad6d827fe4
+              tag: 1.31-alpine@sha256:80588898ace2149cf067ed3aa963dfb014c5add0cf7015300dcec96929c68e3c
             probes:
               liveness: &probe
                 enabled: true
