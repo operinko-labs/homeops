@@ -212,10 +212,11 @@ The last label can never be removed, and that follows from the rules, with
 no separate fallback. A node is failing only while another node has a
 10-minute passing streak with its last pass inside 3 minutes. That node is
 therefore passing too, and step 4 labels it before step 5 removes anything.
-When no node passes at all, step 3 freezes. The script still asserts that
-at least one node stays labelled before it patches, and aborts the run
-without changes if not: a guard against bugs, not a rule that should ever
-trigger.
+When no node passes at all, step 3 freezes. Before removing any label, the
+script asserts that at least one node will stay labelled, and aborts the
+run without changes if not: a guard against bugs, not a rule that should
+ever trigger. It checks only removals, because during phase 2 bootstrap no
+node is labelled yet until one has 3 passes, and that is normal.
 
 Why "while others succeed" (a review finding, settled by the anti-goals).
 After a VPS or home-WAN outage longer than 10 minutes, every node's last
