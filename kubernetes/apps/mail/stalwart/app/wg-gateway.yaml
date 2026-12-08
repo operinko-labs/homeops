@@ -2,8 +2,11 @@
 # Picks the node the stalwart-smarthost egress gateway uses. Cilium takes the
 # lexically-first node labelled vaderrp.com/wg-gateway and ignores node health,
 # so a dead gateway would keep Stalwart's outbound mail. This keeps the label
-# on exactly the WireGuard tunnel nodes (vaderrp.com/wg-tunnel, set by Talos)
-# that are Ready, which makes the gateway the first live tunnel node.
+# on exactly one Ready WireGuard tunnel node (vaderrp.com/wg-tunnel, set by
+# Talos): the one Stalwart runs on if it is one, else the first.
+# A tunnel node that is not the gateway routes 172.16.8.0/24 out its own wg0,
+# so Stalwart's traffic would leave there unSNAT'd and never reach the
+# gateway; the VPS drops the pod source (2026-12-08 outage).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -39,14 +42,32 @@ data:
         with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
             return json.load(r)
 
-    for node in call("GET", "/api/v1/nodes")["items"]:
+    nodes = call("GET", "/api/v1/nodes")["items"]
+    live = sorted(
+        n["metadata"]["name"]
+        for n in nodes
+        if n["metadata"].get("labels", {}).get(TUNNEL) == "true"
+        and any(
+            c["type"] == "Ready" and c["status"] == "True"
+            for c in n["status"].get("conditions", [])
+        )
+    )
+    pods = call(
+        "GET",
+        "/api/v1/namespaces/mail/pods?labelSelector="
+        "app.kubernetes.io/name%3Dstalwart,app.kubernetes.io/controller%3Dstalwart",
+    )["items"]
+    here = sorted(
+        p["spec"]["nodeName"]
+        for p in pods
+        if p["status"].get("phase") == "Running" and p["spec"].get("nodeName") in live
+    )
+    gateway = (here or live or [None])[0]
+
+    for node in nodes:
         name = node["metadata"]["name"]
         labels = node["metadata"].get("labels", {})
-        ready = any(
-            c["type"] == "Ready" and c["status"] == "True"
-            for c in node["status"].get("conditions", [])
-        )
-        want = labels.get(TUNNEL) == "true" and ready
+        want = name == gateway
         if want != (labels.get(GATEWAY) == "true"):
             patch = {"metadata": {"labels": {GATEWAY: "true" if want else None}}}
             call("PATCH", f"/api/v1/nodes/{name}", patch, "application/merge-patch+json")
@@ -74,6 +95,30 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: stalwart-wg-gateway
+subjects:
+  - kind: ServiceAccount
+    name: stalwart-wg-gateway
+    namespace: mail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stalwart-wg-gateway
+  namespace: mail
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stalwart-wg-gateway
+  namespace: mail
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: stalwart-wg-gateway
 subjects:
   - kind: ServiceAccount

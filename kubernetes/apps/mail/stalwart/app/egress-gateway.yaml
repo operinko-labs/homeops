@@ -5,7 +5,8 @@
 # 172.16.8.1). This sends Stalwart's traffic to it out of one of them, from
 # any node, SNAT'd to that wg0's only address; Postfix's mynetworks allows the
 # /24. Cilium uses the lexically-first labelled node and ignores its health,
-# so the stalwart-wg-gateway CronJob keeps the label on live tunnel nodes only.
+# so the stalwart-wg-gateway CronJob keeps the label on one live tunnel node:
+# Stalwart's own, if it runs on one.
 apiVersion: cilium.io/v2
 kind: CiliumEgressGatewayPolicy
 metadata:
