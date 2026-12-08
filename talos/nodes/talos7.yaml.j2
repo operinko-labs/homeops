@@ -3,7 +3,7 @@ machine:
   nodeLabels:
     # Physical host of this VM, for spreading replicas across hosts.
     vaderrp.com/hypervisor: truenas
-    # Ends a WireGuard tunnel to the VPS (172.16.8.1); talos5 has the other.
+    # Ends a WireGuard tunnel to the VPS (172.16.8.1); every worker has one.
     vaderrp.com/wg-tunnel: "true"
   sysfs:
     block.vda.queue.scheduler: none

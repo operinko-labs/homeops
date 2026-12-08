@@ -36,7 +36,7 @@ machine:
             gateway: 192.168.7.1
           - network: 192.168.0.0/16
             gateway: 192.168.7.1
-      # Second tunnel to the VPS, on the other hypervisor from talos7's. It
+      # Its own tunnel to the VPS, so Stalwart can send from this node. It
       # dials out, so it needs no port-forward on the UDM.
       - interface: wg0
         mtu: 1420

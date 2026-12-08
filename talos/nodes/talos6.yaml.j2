@@ -3,6 +3,8 @@ machine:
   nodeLabels:
     # Physical host of this VM, for spreading replicas across hosts.
     vaderrp.com/hypervisor: truenas
+    # Ends a WireGuard tunnel to the VPS (172.16.8.6); see talos7.
+    vaderrp.com/wg-tunnel: "true"
   sysfs:
     block.vda.queue.scheduler: none
   kernel:
@@ -10,6 +12,12 @@ machine:
       - name: iscsi_tcp
       # miroir's lvmthin pools; pods can't modprobe on Talos.
       - name: dm_thin_pool
+  # Keep the node IP on the node VLAN now that wg0 adds 172.16.8.6, as on
+  # talos5 and talos7.
+  kubelet:
+    nodeIP:
+      validSubnets:
+        - 192.168.7.0/24
   network:
     interfaces:
       - deviceSelector:
@@ -23,6 +31,20 @@ machine:
             gateway: 192.168.7.1
           - network: 192.168.0.0/16
             gateway: 192.168.7.1
+      # Its own tunnel to the VPS, so Stalwart can send from this node. It
+      # dials out, so it needs no port-forward on the UDM.
+      - interface: wg0
+        mtu: 1420
+        addresses:
+          - 172.16.8.6/24
+        wireguard:
+          privateKey: {{ talos6_wg_private_key }}
+          peers:
+            - publicKey: PgiKvgszPybBoirZg0Qa2OVsZ9HCDhb589Ry7iIo7hg=
+              endpoint: 212.147.241.182:51820
+              allowedIPs:
+                - 172.16.8.2/32
+              persistentKeepaliveInterval: 25s
 ---
 apiVersion: v1alpha1
 kind: HostnameConfig
