@@ -60,11 +60,14 @@ data:
     here = sorted(
         p["spec"]["nodeName"]
         for p in pods
-        if p["status"].get("phase") == "Running" and p["spec"].get("nodeName") in live
+        if p["status"].get("phase") == "Running"
+        and not p["metadata"].get("deletionTimestamp")
+        and p["spec"].get("nodeName") in live
     )
     gateway = (here or live or [None])[0]
 
-    for node in nodes:
+    # Add the new gateway before removing the old, so there is always one.
+    for node in sorted(nodes, key=lambda n: n["metadata"]["name"] != gateway):
         name = node["metadata"]["name"]
         labels = node["metadata"].get("labels", {})
         want = name == gateway
