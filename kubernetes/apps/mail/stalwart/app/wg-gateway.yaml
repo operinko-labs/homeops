@@ -57,13 +57,23 @@ data:
         "/api/v1/namespaces/mail/pods?labelSelector="
         "app.kubernetes.io/name%3Dstalwart,app.kubernetes.io/controller%3Dstalwart",
     )["items"]
-    here = sorted(
-        p["spec"]["nodeName"]
+    running = [
+        p
         for p in pods
         if p["status"].get("phase") == "Running"
         and not p["metadata"].get("deletionTimestamp")
         and p["spec"].get("nodeName") in live
-    )
+    ]
+    # A Ready pod's node wins; a lone pod that is still starting keeps its own.
+    ready = [
+        p
+        for p in running
+        if any(
+            c["type"] == "Ready" and c["status"] == "True"
+            for c in p["status"].get("conditions", [])
+        )
+    ]
+    here = sorted(p["spec"]["nodeName"] for p in (ready or running))
     gateway = (here or live or [None])[0]
 
     # Add the new gateway before removing the old, so there is always one.
