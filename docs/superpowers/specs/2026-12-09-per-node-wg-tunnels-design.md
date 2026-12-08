@@ -206,9 +206,16 @@ token, `concurrencyPolicy: Replace`, `activeDeadlineSeconds: 50`). Each run:
 3. **Freeze:** if no node has a pass within the last 3 minutes, the VPS or
    all tunnels are down. Change nothing and log a fixed `frozen` line.
 4. Adds the label to every passing node that lacks it, before any removal.
-5. Removes the label from failing nodes, but never so that no node keeps it.
-   If removing would leave none, the label stays on one failing node:
-   Stalwart's own node if it is among them, otherwise a Ready one. Log that.
+5. Removes the label from failing nodes.
+
+The last label can never be removed, and that follows from the rules, with
+no separate fallback. A node is failing only while another node has a
+10-minute passing streak with its last pass inside 3 minutes. That node is
+therefore passing too, and step 4 labels it before step 5 removes anything.
+When no node passes at all, step 3 freezes. The script still asserts that
+at least one node stays labelled before it patches, and aborts the run
+without changes if not: a guard against bugs, not a rule that should ever
+trigger.
 
 Why "while others succeed" (a review finding, settled by the anti-goals).
 After a VPS or home-WAN outage longer than 10 minutes, every node's last
@@ -225,7 +232,8 @@ The thresholds are constants at the top of the script. A node down for good
 (NotReady, so its probe stops) ages out like a broken tunnel.
 
 RBAC: a ClusterRole with `list` and `patch` on nodes (the label lives on
-nodes), plus a Role in `mail` with `list` on leases.
+nodes), plus a Role in `mail` with `list` on leases. It never needs to
+know where Stalwart runs.
 
 ### 5. Stalwart requires the label
 
@@ -271,8 +279,8 @@ labeler's fixed log lines:
   `frozen`. The VPS or every tunnel is down.
 - `StalwartWgHealthRemoved` (warning): the labeler removed `wg-healthy` from
   a node. Names the node.
-- `StalwartWgHealthLastNodeFailing` (critical): the labeler kept the label on
-  a failing node because it was the last.
+- `StalwartWgHealthGuardTripped` (critical): the labeler's "at least one
+  label" guard aborted a run. That means a bug in the labeler.
 
 The existing `StalwartSmarthostUnreachable` stays. It fires during any real
 failover window, and that is fine.
@@ -314,7 +322,9 @@ Each phase is its own PR, merged and verified before the next.
      apply (the `kubectl debug` + `nc 172.16.8.2 25` probe, or a test mail).
 2. **Probe, labeler, policy exception, alerts.** No affinity yet, so the
    labels can't affect Stalwart. Verify: four Leases, all passing; all four
-   workers labelled `wg-healthy`; no new deny drops for the probe in Hubble;
+   workers labelled `wg-healthy`; no new policy-deny drops for the probe (Hubble is
+   off, so `cilium-dbg monitor --type drop` on the node, or
+   `cilium_drop_count_total`);
    Postfix logs one connect/QUIT per node per minute.
 3. **Stalwart requires `wg-healthy`.** Only after phase 2 has labelled the
    nodes; on an unlabelled cluster the next restart would leave Stalwart
@@ -340,16 +350,18 @@ send a test mail, and the labels must be back on all four workers.
 
    Restore with `systemctl restart wg-quick@wg0` on the VPS (bounces all
    tunnels for a few seconds). The node regains the label after 3 passes.
-2. **Last-node rule.** Remove the VPS peers of three workers, leaving
+2. **Down to one tunnel, then none.** Remove the VPS peers of three workers, leaving
    Stalwart's node. After 10 minutes, only Stalwart's node is labelled.
-   Then remove that one too: it keeps its label
-   (`StalwartWgHealthLastNodeFailing`, or `frozen` once no node passes), and
-   Stalwart is not evicted. Restore.
-3. **Node down.** `just talos shutdown-node` (or reboot) Stalwart's node.
-   Expect Stalwart on a labelled node after about 6–7 minutes, and the down
+   Then remove that one too: with no node passing, the labeler freezes
+   after 3 minutes (`frozen`, then `StalwartWgHealthFrozen`), Stalwart's
+   node keeps its label, and Stalwart is not evicted. Restore.
+3. **Node down.** `just talos shutdown-node` Stalwart's node and keep it off
+   for more than 10 minutes. `just talos reboot-node` is not enough: the node
+   is back before the 300 s eviction and the 10-minute label timeout. Expect Stalwart on a labelled node after about 6–7 minutes, and the down
    node unlabelled after about 10 minutes. Bring it back; it is relabelled
    after 3 passes.
-4. **VPS down.** `systemctl stop wg-quick@wg0` on the VPS for 15 minutes.
+4. **VPS down.** `systemctl stop wg-quick@wg0` on the VPS for about 20 minutes
+   (3 minutes until the freeze, plus the alert's `for: 15m`).
    Expect `frozen` logs and `StalwartWgHealthFrozen`, no label changes, and
    Stalwart never Pending (LAN webmail keeps working). Start it again, then
    watch 15 more minutes: still no label removed and no eviction while the
