@@ -210,7 +210,7 @@ spec:
               # The api's print request (Chromium URL route, paper, margins,
               # waitForExpression, extraHttpHeaders) is the same in v8 and v9
               repository: harbor.vaderrp.com/dockerhub/gotenberg/gotenberg
-              tag: 9.9.3
+              tag: 9.13.0
             args:
               - gotenberg
               # Above the api's 60 s abort, so the api gives up first
