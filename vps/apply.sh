@@ -53,8 +53,27 @@ if install_file postfix-unit-override.conf /etc/systemd/system/postfix.service.d
 fi
 
 # --- wireguard ---------------------------------------------------------------
+# wg_interface <file>: the [Interface] section, without comments or blank
+# lines; empty when the file doesn't exist yet (a fresh VPS).
+wg_interface() {
+  [[ -f "$1" ]] || return 0
+  awk '/^\[Peer\]/{exit} !/^[[:space:]]*(#|$)/' "$1"
+}
+old_wg_interface="$(wg_interface /etc/wireguard/wg0.conf)"
 if install_file wg0.conf /etc/wireguard/wg0.conf 600; then
-  systemctl restart wg-quick@wg0
+  if [[ -n "$old_wg_interface" ]] &&
+    systemctl is-active --quiet wg-quick@wg0 &&
+    [[ "$(wg_interface /etc/wireguard/wg0.conf)" == "$old_wg_interface" ]]; then
+    # Only peers changed: sync them in place. A restart would drop every
+    # tunnel's session, and idle ones take minutes to handshake again.
+    # Strip first, so a failure stops here instead of syncing an empty
+    # config, which would remove every peer.
+    wg_stripped="$(wg-quick strip wg0)"
+    wg syncconf wg0 <(printf '%s\n' "$wg_stripped")
+  else
+    # syncconf ignores Address, MTU and PostUp, so those need a restart.
+    systemctl restart wg-quick@wg0
+  fi
 fi
 
 # --- sshd --------------------------------------------------------------------
