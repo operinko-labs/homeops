@@ -44,11 +44,13 @@ groups:
           severity: critical
 
       - alert: StalwartWgHealthRemoved
+        # wg_node, not node: Alloy already sets node (where the labeler pod
+        # ran), and Loki would rename the extracted label to node_extracted.
         expr: |
-          sum by (node) (count_over_time({namespace="mail", pod=~"stalwart-wg-health-.+"} |= "removed vaderrp.com/wg-healthy from" | regexp "from (?P<node>talos[0-9]+)"[15m])) > 0
+          sum by (wg_node) (count_over_time({namespace="mail", pod=~"stalwart-wg-health-.+"} |= "removed vaderrp.com/wg-healthy from" | regexp "from (?P<wg_node>talos[0-9]+)"[15m])) > 0
         annotations:
           summary: >-
-            {{ $labels.node }} lost vaderrp.com/wg-healthy: its WireGuard
+            {{ $labels.wg_node }} lost vaderrp.com/wg-healthy: its WireGuard
             tunnel to the VPS failed for 10 minutes while others worked. If
             Stalwart ran there, the descheduler moves it. Check `wg show` on
             the VPS and the node's stalwart-wg-probe logs.
