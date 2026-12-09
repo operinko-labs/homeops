@@ -17,7 +17,8 @@ data:
     # Sonarr Configuration
     sonarr:
       web-1080p-v4:
-        base_url: http://sonarr.media.svc.cluster.local.
+        # No trailing dot: Sonarr 5 answers 400 to a "sonarr.media.svc.cluster.local." Host header.
+        base_url: http://sonarr.media.svc.cluster.local
         api_key: !secret SONARR_API_KEY
 
         quality_definition:
