@@ -13,8 +13,6 @@ resources:
   - webui-job.yaml
   - migrate.yaml
   - wan-allowlist.yaml
-  - egress-gateway.yaml
-  - wg-gateway.yaml
   - wg-health.yaml
   - smarthost-policy.yaml
 configMapGenerator:

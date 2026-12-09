@@ -34,8 +34,9 @@ spec:
       hostRoot: /sys/fs/cgroup
     endpointRoutes:
       enabled: true
-    # Lets selected pods leave through a chosen node, e.g. Stalwart to the
-    # VPS Postfix via talos7's wg0. Inert until a CiliumEgressGatewayPolicy exists.
+    # No CiliumEgressGatewayPolicy uses it since every worker got its own
+    # WireGuard tunnel (Stalwart sends through its own node's wg0). Left on:
+    # turning it off restarts every agent, and unused it costs nothing.
     egressGateway:
       enabled: true
     envoy:
