@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 LAST_PASS = "vaderrp.com/last-pass"
 STREAK = "vaderrp.com/pass-streak"
 HOST, PORT, TIMEOUT, INTERVAL = "172.16.8.2", 25, 10.0, 60
+MAX_GAP_S = 150  # a longer gap between passes breaks the streak
 
 
 def probe(host, port, timeout):
@@ -42,8 +43,16 @@ def next_annotations(prev, ok, now):
         ann[LAST_PASS] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             streak = int(prev.get(STREAK, 0))
-        except ValueError:
+            last = datetime.strptime(prev[LAST_PASS], "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        except (KeyError, ValueError):
             streak = 0
+        else:
+            # After a restart or an API outage the old streak says nothing
+            # about the tunnel now: count only unbroken minutes.
+            if (now - last).total_seconds() > MAX_GAP_S:
+                streak = 0
         ann[STREAK] = str(streak + 1)
     else:
         if LAST_PASS in prev:

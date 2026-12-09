@@ -57,6 +57,19 @@ class Annotations(unittest.TestCase):
         ann = next_annotations({LAST: "2026-12-09T02:59:00Z", STREAK: "4"}, True, NOW)
         self.assertEqual(ann, {LAST: "2026-12-09T03:00:00Z", STREAK: "5"})
 
+    def test_pass_after_a_gap_restarts_streak(self):
+        # Node or API down for 30 min: the old streak says nothing about now.
+        ann = next_annotations({LAST: "2026-12-09T02:30:00Z", STREAK: "50"}, True, NOW)
+        self.assertEqual(ann, {LAST: "2026-12-09T03:00:00Z", STREAK: "1"})
+
+    def test_pass_after_one_missed_write_continues(self):
+        ann = next_annotations({LAST: "2026-12-09T02:58:00Z", STREAK: "7"}, True, NOW)
+        self.assertEqual(ann[STREAK], "8")
+
+    def test_pass_with_unparsable_time_restarts_streak(self):
+        ann = next_annotations({LAST: "soon", STREAK: "50"}, True, NOW)
+        self.assertEqual(ann[STREAK], "1")
+
     def test_first_pass(self):
         self.assertEqual(next_annotations({}, True, NOW), {LAST: "2026-12-09T03:00:00Z", STREAK: "1"})
 
