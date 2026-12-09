@@ -28,3 +28,40 @@ groups:
             itself is down; queued mail will defer and eventually bounce.
         labels:
           severity: critical
+
+      - alert: StalwartWgHealthFrozen
+        expr: |
+          sum(count_over_time({namespace="mail", pod=~"stalwart-wg-health-.+"} |= "frozen: no tunnel passed"[5m])) > 0
+        for: 15m
+        annotations:
+          summary: >-
+            No WireGuard tunnel node has reached Postfix on the VPS
+            (172.16.8.2:25) for at least 18 minutes, so the wg-healthy labels
+            are frozen and Stalwart's outbound mail is queueing. The VPS, its
+            wg-quick@wg0 or the home WAN is down. Check `just vps ssh` and
+            `kubectl -n mail get lease -l app.kubernetes.io/name=stalwart-wg-probe`.
+        labels:
+          severity: critical
+
+      - alert: StalwartWgHealthRemoved
+        expr: |
+          sum by (node) (count_over_time({namespace="mail", pod=~"stalwart-wg-health-.+"} |= "removed vaderrp.com/wg-healthy from" | regexp "from (?P<node>talos[0-9]+)"[15m])) > 0
+        annotations:
+          summary: >-
+            {{ $labels.node }} lost vaderrp.com/wg-healthy: its WireGuard
+            tunnel to the VPS failed for 10 minutes while others worked. If
+            Stalwart ran there, the descheduler moves it. Check `wg show` on
+            the VPS and the node's stalwart-wg-probe logs.
+        labels:
+          severity: warning
+
+      - alert: StalwartWgHealthGuardTripped
+        expr: |
+          sum(count_over_time({namespace="mail", pod=~"stalwart-wg-health-.+"} |= "guard tripped"[15m])) > 0
+        annotations:
+          summary: >-
+            The stalwart-wg-health labeler refused a removal that would have
+            left no node labelled vaderrp.com/wg-healthy. Its rules should
+            never get there, so this is a bug in wg-health/labeler.py.
+        labels:
+          severity: critical

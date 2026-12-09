@@ -15,6 +15,7 @@ resources:
   - wan-allowlist.yaml
   - egress-gateway.yaml
   - wg-gateway.yaml
+  - wg-health.yaml
   - smarthost-policy.yaml
 configMapGenerator:
   - name: stalwart-loki-rules
@@ -23,5 +24,9 @@ configMapGenerator:
     options:
       labels:
         loki_rule: "true"
+  - name: stalwart-wg-health-scripts
+    files:
+      - probe.py=./wg-health/probe.py
+      - labeler.py=./wg-health/labeler.py
 generatorOptions:
   disableNameSuffixHash: true

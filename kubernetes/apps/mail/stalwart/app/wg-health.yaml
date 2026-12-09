@@ -1,0 +1,192 @@
+---
+# Tunnel health for Stalwart's failover. The stalwart-wg-probe DaemonSet
+# checks Postfix on the VPS (172.16.8.2:25) from every WireGuard tunnel node
+# over the pod network, Stalwart's own path, and records each result in the
+# Lease wg-probe-<node>. The stalwart-wg-health CronJob turns those Leases
+# into the node label vaderrp.com/wg-healthy (scripts in wg-health/; design
+# in docs/superpowers/specs/2026-12-09-per-node-wg-tunnels-design.md).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stalwart-wg-probe
+  namespace: mail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stalwart-wg-probe
+  namespace: mail
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stalwart-wg-probe
+  namespace: mail
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stalwart-wg-probe
+subjects:
+  - kind: ServiceAccount
+    name: stalwart-wg-probe
+    namespace: mail
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: stalwart-wg-probe
+  namespace: mail
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stalwart-wg-probe
+  template:
+    metadata:
+      labels:
+        # smarthost-policy.yaml lets exactly this label reach 172.16.8.2:25.
+        app.kubernetes.io/name: stalwart-wg-probe
+    spec:
+      serviceAccountName: stalwart-wg-probe
+      nodeSelector:
+        vaderrp.com/wg-tunnel: "true"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: probe
+          image: docker.io/library/python:3.15-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
+          command: ["python", "/scripts/probe.py"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: TZ
+              value: Europe/Helsinki
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: stalwart-wg-health-scripts
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stalwart-wg-health
+  namespace: mail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stalwart-wg-health
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stalwart-wg-health
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stalwart-wg-health
+subjects:
+  - kind: ServiceAccount
+    name: stalwart-wg-health
+    namespace: mail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stalwart-wg-health
+  namespace: mail
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stalwart-wg-health
+  namespace: mail
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stalwart-wg-health
+subjects:
+  - kind: ServiceAccount
+    name: stalwart-wg-health
+    namespace: mail
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: stalwart-wg-health
+  namespace: mail
+spec:
+  schedule: "* * * * *"
+  # Not Forbid: a run whose pod sits on a node that just died never finishes
+  # (its pod can't terminate there), which would block every later run.
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 50
+      template:
+        spec:
+          serviceAccountName: stalwart-wg-health
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: labeler
+              image: docker.io/library/python:3.15-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
+              command: ["python", "/scripts/labeler.py"]
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 64Mi}
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: stalwart-wg-health-scripts
