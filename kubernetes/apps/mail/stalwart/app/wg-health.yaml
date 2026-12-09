@@ -43,13 +43,17 @@ metadata:
   annotations:
     reloader.stakater.com/auto: "true"
 spec:
+  # Selected by a label of its own, not app.kubernetes.io/name, which the
+  # Flux Kustomization's commonMetadata sets on every object here.
   selector:
     matchLabels:
-      app.kubernetes.io/name: stalwart-wg-probe
+      vaderrp.com/wg-probe: "true"
   template:
     metadata:
       labels:
-        # smarthost-policy.yaml lets exactly this label reach 172.16.8.2:25.
+        # smarthost-policy.yaml lets pods with this label in mail reach
+        # 172.16.8.2:25.
+        vaderrp.com/wg-probe: "true"
         app.kubernetes.io/name: stalwart-wg-probe
     spec:
       serviceAccountName: stalwart-wg-probe
@@ -62,7 +66,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: probe
-          image: docker.io/library/python:3.15-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
+          image: docker.io/library/python:3.15-alpine@sha256:054632d15e82d6f4a4e032f48dae000b34c13c813c2b21aae99ec9238301b709
           command: ["python", "/scripts/probe.py"]
           env:
             - name: NODE_NAME
@@ -169,7 +173,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: labeler
-              image: docker.io/library/python:3.15-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
+              image: docker.io/library/python:3.15-alpine@sha256:054632d15e82d6f4a4e032f48dae000b34c13c813c2b21aae99ec9238301b709
               command: ["python", "/scripts/labeler.py"]
               env:
                 - name: PYTHONDONTWRITEBYTECODE

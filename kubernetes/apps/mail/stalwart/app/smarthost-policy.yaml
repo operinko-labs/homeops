@@ -5,8 +5,8 @@
 # address. Only Stalwart may use it, plus the stalwart-wg-probe pods that
 # check each tunnel (wg-health.yaml): the three rules together select every
 # pod except Stalwart's main controller (mail namespace, name stalwart AND
-# controller stalwart) and the probes (mail namespace, name
-# stalwart-wg-probe).
+# controller stalwart) and the probes (mail namespace, label
+# vaderrp.com/wg-probe).
 # enableDefaultDeny is off, so the selected pods keep all other traffic.
 # Pods with hostNetwork and the nodes themselves are not covered (no host
 # firewall).
@@ -24,12 +24,13 @@ specs:
       - toCIDR: ["172.16.8.2/32"]
         toPorts:
           - ports: [{port: "25", protocol: TCP}]
-  - description: Pods in mail not named stalwart or stalwart-wg-probe may not reach the smarthost
+  - description: Pods in mail not named stalwart, other than the tunnel probes, may not reach the smarthost
     endpointSelector:
       matchLabels:
         io.kubernetes.pod.namespace: mail
       matchExpressions:
-        - {key: app.kubernetes.io/name, operator: NotIn, values: ["stalwart", "stalwart-wg-probe"]}
+        - {key: app.kubernetes.io/name, operator: NotIn, values: ["stalwart"]}
+        - {key: vaderrp.com/wg-probe, operator: DoesNotExist}
     enableDefaultDeny: {egress: false, ingress: false}
     egressDeny: *deny
   - description: Pods named stalwart but not its main controller may not either
@@ -39,5 +40,6 @@ specs:
         app.kubernetes.io/name: stalwart
       matchExpressions:
         - {key: app.kubernetes.io/controller, operator: NotIn, values: ["stalwart"]}
+        - {key: vaderrp.com/wg-probe, operator: DoesNotExist}
     enableDefaultDeny: {egress: false, ingress: false}
     egressDeny: *deny
