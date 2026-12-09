@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { FALLBACK_MODEL, delegateResultOf, argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -331,6 +331,28 @@ const RETRY = 'Re-request agy-reviewer to try again.'
 
 test('outcomeComment for no findings', () => {
   assert.equal(outcomeComment({ exit: 0 }, RANGE), `agy-reviewer found no problems in ${RANGE}.`)
+})
+
+test('delegateResultOf reads the task from the JSON answer, else the error text', () => {
+  const done = delegateResultOf({ code: 0, stdout: JSON.stringify({ status: 'done', files: { answer: '/a.md' } }), stderr: '' })
+  assert.equal(done.task.files.answer, '/a.md')
+  assert.equal(done.quotaRefused, false)
+  const broke = delegateResultOf({ code: 2, stdout: 'not json', stderr: '  agy crashed \n' })
+  assert.equal(broke.task, undefined)
+  assert.equal(broke.message, 'agy crashed')
+})
+
+test('delegateResultOf tells the quota gate refusing a run, and nothing else, as quotaRefused', () => {
+  const gate = "Not started: agy's quota is nearly spent (Gemini Models · weekly: 9% left). Pass --force to start anyway."
+  assert.equal(delegateResultOf({ code: 1, stdout: JSON.stringify({ error: gate }), stderr: '' }).quotaRefused, true)
+  assert.equal(delegateResultOf({ code: 1, stdout: '', stderr: gate }).quotaRefused, true)
+  assert.equal(delegateResultOf({ code: 2, stdout: '', stderr: gate }).quotaRefused, false)
+  assert.equal(delegateResultOf({ code: 1, stdout: JSON.stringify({ status: 'failed', reason: 'quota exhausted', error: 'agy failed (quota exhausted).' }), stderr: '' }).quotaRefused, false)
+})
+
+test('the fallback model draws on agy’s third-party quota, not Gemini’s', () => {
+  assert.ok(!FALLBACK_MODEL.startsWith('gemini-'))
+  assert.equal(FALLBACK_MODEL, 'claude-sonnet-5-5-high')
 })
 
 test('outcomeComment for the quota refusal', () => {

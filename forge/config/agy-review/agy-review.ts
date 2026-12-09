@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { REVIEWER, argsOf, briefOf, diffLinesOf, fetchUntil, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
+import { FALLBACK_MODEL, REVIEWER, delegateResultOf, argsOf, briefOf, diffLinesOf, fetchUntil, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
 
 const FORGEJO = 'https://forgejo.vaderrp.com'
 const TOKEN_FILE = '/etc/agy-review/token'
@@ -140,28 +140,30 @@ async function review(
   // A watcher left running would hold the job's output open and hang the job until its timeout.
   process.on('exit', stopWatcher)
   process.stdout.write(`agy-review: agy is reviewing ${ev.owner}/${ev.repo}#${ev.index} (${range}); its steps follow.\n`)
-  const r = run(
-    process.execPath,
-    // --repo-tools: agy's CLI has no search tools of its own (only read_file, and commands, which read-only refuses).
-    [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', '--repo-tools', join(import.meta.dirname, 'repo-tools.ts'), '--json'],
-    40 * 60_000,
-    { cwd: dir },
-  )
+  const delegateRun = (model?: string) =>
+    run(
+      process.execPath,
+      // --repo-tools: agy's CLI has no search tools of its own (only read_file, and commands, which read-only refuses).
+      [delegate, 'run', '--mode', 'read-only', '--role', 'review', '--base', `origin/${ev.base}`, '--brief-file', briefFile, '--minutes', '35', ...(model ? ['--model', model] : []), '--repo-tools', join(import.meta.dirname, 'repo-tools.ts'), '--json'],
+      40 * 60_000,
+      { cwd: dir },
+    )
+  let r = delegateRun()
+  let result = delegateResultOf(r)
+  // Gemini's quota spent: the third-party models have their own, so review with one of them rather than skip.
+  if (result.quotaRefused) {
+    process.stdout.write(`agy-review: ${result.message}\nagy-review: reviewing with ${FALLBACK_MODEL} instead, on agy's quota for third-party models.\n`)
+    r = delegateRun(FALLBACK_MODEL)
+    result = delegateResultOf(r)
+  }
   // Let the watcher print the transcript's last lines (it polls once a second) before stopping it.
   await new Promise(resolve => setTimeout(resolve, 2500))
   stopWatcher()
 
-  let task: any
-  try {
-    task = JSON.parse(r.stdout)
-  } catch {
-    task = undefined
-  }
-  const message = task?.error ?? (r.stderr.trim() || r.stdout.trim() || undefined)
+  const { task, message } = result
   if (r.code !== 0) {
     const o: Outcome = { exit: r.code, status: task?.status, reason: task?.reason, message, refused: task?.refused }
-    const skipped = r.code === 1 && String(message ?? '').startsWith("Not started: agy's quota")
-    return say(o, skipped ? 0 : 1)
+    return say(o, result.quotaRefused ? 0 : 1)
   }
 
   if (!task?.files?.answer) return say({ exit: 1, message: 'agy finished without an answer.' }, 1)
@@ -171,8 +173,7 @@ async function review(
   const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   // A closer look approves instead when removing the request would bring the bot's earlier "Changes required" back.
   const rejectionStands = await api.rejectionStands(ev).catch(error => {
-    process.stderr.write(`agy-review: earlier verdicts not read (${error instanceof Error ? error.message : String(error)}); a closer look stays a comment
-`)
+    process.stderr.write(`agy-review: earlier verdicts not read (${error instanceof Error ? error.message : String(error)}); a closer look stays a comment\n`)
     return false
   })
   const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, rejectionStands, range, model: task.executedModel ?? task.model })

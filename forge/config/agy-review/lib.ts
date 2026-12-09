@@ -60,6 +60,27 @@ const RETRY = 'Re-request agy-reviewer to try again.'
 /** The bot's own login. */
 export const REVIEWER = 'agy-reviewer'
 
+/**
+ * The model a review falls back to when the delegate's quota gate refuses agy's default (Gemini 4 Neon High). agy's
+ * third-party models draw on their own weekly and 5-hour quota, apart from Gemini's, and the gate checks the model's
+ * own pool. A review on it is no second opinion from another model family; its footer names the model.
+ */
+export const FALLBACK_MODEL = 'claude-sonnet-5-5-high'
+
+const QUOTA_REFUSED = "Not started: agy's quota"
+
+/** The delegate's answer to `run --json`: the task it printed, else the error text, and whether its quota gate refused. */
+export function delegateResultOf(r: { code: number; stdout: string; stderr: string }): { task: any; message?: string; quotaRefused: boolean } {
+  let task: any
+  try {
+    task = JSON.parse(r.stdout)
+  } catch {
+    task = undefined
+  }
+  const message: string | undefined = task?.error ?? (r.stderr.trim() || r.stdout.trim() || undefined)
+  return { task, message, quotaRefused: r.code === 1 && String(message ?? '').startsWith(QUOTA_REFUSED) }
+}
+
 export interface Args {
   mode: 'review' | 'job-failed' | 'drop-request'
   owner: string
@@ -409,7 +430,7 @@ export function reviewOf(findings: Finding[], lines: Map<string, Set<number>>, m
 export function outcomeComment(o: Outcome, range: string): string {
   if (o.exit === 0) return `agy-reviewer found no problems in ${range}.`
   const message = (o.message ?? o.reason ?? o.status ?? 'no reason given').trim()
-  if (o.exit === 1 && message.startsWith("Not started: agy's quota")) return `agy-reviewer skipped this review: ${message}\n\n${RETRY}`
+  if (o.exit === 1 && message.startsWith(QUOTA_REFUSED)) return `agy-reviewer skipped this review: ${message}\n\n${RETRY}`
   if (o.exit === 3) return `agy-reviewer could not run: agy is missing or signed out on the runner (${message}).\n\n${RETRY}`
   if (o.exit === 4) {
     const refused = (o.refused ?? []).map(r => `- ${r.kind}: ${r.title}`).join('\n')

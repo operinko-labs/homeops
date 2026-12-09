@@ -37,6 +37,11 @@ a PR can't rewrite it) on the `agy` runner (LXC 133). The job only names the PR:
   fetch URLs, and edits and commands are refused. agy's CLI has no search tools of its own, so `repo-tools.ts` (an
   MCP server the delegate starts for the session) gives it `grep` (git grep -P), `find_files` and `list_dir`, each
   confined to the review worktree.
+- The model is agy's default, Gemini 4 Neon High. When the delegate's quota gate refuses it (10% or less left of a
+  Gemini window), the review runs on Claude Sonnet 5.5 (High) instead (`FALLBACK_MODEL` in `lib.ts`). agy's
+  third-party models have their own weekly and 5-hour quota, apart from Gemini's. That review is Claude checking code
+  Claude sessions often wrote, so not a second opinion from another model family; its footer names the model. Only
+  when both quotas are low does the review skip. `antigravity-delegate quota` (as `agy`) shows both.
 - As `agy-reviewer`, it posts one review (see the verdict table below) with code comments that carry ```diff
   suggestions. A quota skip or a failure is a plain PR comment instead.
 
