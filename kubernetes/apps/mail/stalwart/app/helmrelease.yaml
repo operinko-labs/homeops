@@ -72,6 +72,15 @@ spec:
               limits:
                 memory: 1Gi
     defaultPodOptions:
+      # Only on a node whose WireGuard tunnel to the VPS works (stalwart-wg-health
+      # keeps the label; see wg-health.yaml). When Stalwart's node loses it,
+      # the descheduler's RemovePodsViolatingNodeAffinity moves the pod.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: vaderrp.com/wg-healthy, operator: In, values: ["true"]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
