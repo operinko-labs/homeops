@@ -5,8 +5,10 @@
 # masquerades it out of the node's wg0.
 import json
 import os
+import signal
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +63,11 @@ def next_annotations(prev, ok, now):
     return ann
 
 
+def exit_on_sigterm():
+    """Exit on SIGTERM: as a container's PID 1, Python would ignore it."""
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(0))
+
+
 def run_once(read, write, check, log, now):
     """One probe cycle; API errors are logged, never raised."""
     try:
@@ -78,6 +85,7 @@ def run_once(read, write, check, log, now):
 
 
 def main():
+    exit_on_sigterm()
     node = os.environ["NODE_NAME"]
     name = f"wg-probe-{node}"
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"

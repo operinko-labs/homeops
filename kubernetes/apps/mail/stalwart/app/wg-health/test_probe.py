@@ -1,10 +1,11 @@
 # Tests for probe.py; run with `python3 -m unittest` in this directory.
+import signal
 import socket
 import threading
 import unittest
 from datetime import datetime, timezone
 
-from probe import next_annotations, probe, run_once
+from probe import exit_on_sigterm, next_annotations, probe, run_once
 
 NOW = datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc)
 LAST, STREAK = "vaderrp.com/last-pass", "vaderrp.com/pass-streak"
@@ -107,6 +108,18 @@ class RunOnce(unittest.TestCase):
         written = []
         run_once(lambda: {STREAK: "2"}, written.append, lambda: False, lambda _l: None, lambda: NOW)
         self.assertEqual(written, [{STREAK: "0"}])
+
+
+class Sigterm(unittest.TestCase):
+    # As PID 1 the probe would ignore SIGTERM and wait out the grace period.
+    def test_sigterm_exits(self):
+        old = signal.getsignal(signal.SIGTERM)
+        try:
+            exit_on_sigterm()
+            with self.assertRaises(SystemExit):
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        finally:
+            signal.signal(signal.SIGTERM, old)
 
 
 if __name__ == "__main__":
