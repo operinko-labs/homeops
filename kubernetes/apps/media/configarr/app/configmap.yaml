@@ -43,6 +43,16 @@ data:
               - name: Ultra-HD
                 score: -20000
 
+          # "WiTH AD" releases carry only the audio-description track, not the
+          # normal mix, and score the same as the plain release otherwise.
+          - trash_ids:
+              - 44ccbcbc74506f208973e1463b11705f # WiTH AD
+            assign_scores_to:
+              - name: WEB-1080p
+                score: -10000
+              - name: Ultra-HD
+                score: -10000
+
     # Radarr Configuration
     radarr:
       instance1:
@@ -81,3 +91,18 @@ data:
                 score: -20000
               - name: Ultra-HD
                 score: -20000
+
+          # "WiTH AD" releases carry only the audio-description track, not the
+          # normal mix, and score the same as the plain release otherwise
+          # (The Mosquito Bowl, 2026-11-27).
+          - trash_ids:
+              - 127bdbadcf3e4463a8c707759fbaad75 # WiTH AD
+            assign_scores_to:
+              - name: HD Bluray + WEB
+                score: -10000
+              - name: HD Bluray + WEB - Nordic
+                score: -10000
+              - name: Any
+                score: -10000
+              - name: Ultra-HD
+                score: -10000
