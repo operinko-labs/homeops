@@ -121,6 +121,22 @@ test('the read-only policy allows only the repo tools, and only when they are on
   assert.equal(decide('read-only', { ...scope, repoTools: true }, { kind: 'execute', name: 'mcp_repo_grep' }).allow, false)
 })
 
+test('the read-only policy allows agy’s call_mcp_tool for the repo tools, and nothing else through it', () => {
+  // As agy asked for it on 2026-12-10 (Gemini 4 Neon and Claude Sonnet 5.5 alike): MCP tools are lazy-loaded and
+  // called through call_mcp_tool, as an "execute" action, with the server and tool in rawInput.
+  const scope = { cwd: root, readRoots: [root], writeRoots: [] }
+  const lazy = (server: unknown, tool: unknown) => ({ sessionUpdate: 'tool_call', toolCallId: 't1', name: 'call_mcp_tool', args: { Arguments: { pattern: 'x' }, ServerName: server, ToolName: tool }, status: 'pending', kind: 'execute', title: `MCP Tool ${tool}`, rawInput: { Arguments: { pattern: 'x' }, ServerName: server, ToolName: tool } })
+  for (const tool of ['grep', 'find_files', 'list_dir']) {
+    assert.equal(decide('read-only', { ...scope, repoTools: true }, lazy('repo', tool)).allow, true, tool)
+    assert.equal(decide('read-only', scope, lazy('repo', tool)).allow, false, `${tool} without repo tools`)
+  }
+  for (const [server, tool] of [['repo', 'run'], ['other', 'grep'], ['repo', undefined], [undefined, 'grep']]) {
+    assert.equal(decide('read-only', { ...scope, repoTools: true }, lazy(server, tool)).allow, false, `${server}/${tool}`)
+  }
+  assert.equal(decide('read-only', { ...scope, repoTools: true }, { kind: 'execute', name: 'call_mcp_tool', title: 'MCP Tool grep' }).allow, false, 'no rawInput')
+  assert.equal(decide('read-only', { ...scope, repoTools: true }, { ...lazy('repo', 'grep'), name: 'run_command' }).allow, false, 'not call_mcp_tool')
+})
+
 test('the read-only rules name the repo tools only when they are on', () => {
   assert.match(rulesOf('read-only', '/w', true), /use the mcp_repo_grep, mcp_repo_find_files and mcp_repo_list_dir tools/)
   assert.doesNotMatch(rulesOf('read-only', '/w'), /mcp_repo/)
