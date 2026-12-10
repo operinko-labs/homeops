@@ -56,13 +56,19 @@ spec:
             summary: "{{ $labels.site }}: {{ $value }} fixable {{ $labels.severity }} CVE(s) in the {{ $labels.container }} image"
             description: "The {{ $labels.container }} image on {{ $labels.site }} has {{ $value }} fixable {{ $labels.severity }} CVE(s); rebuilding or re-pulling it usually clears them. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
 
+        # Counted per site, container and severity like SiteImageCVE: one alert
+        # per CVE reached 2,295 in a single group on 2026-12-09, and ntfy
+        # rejected the webhook body with 413.
         - alert: SiteRuntimeCVE
-          expr: label_replace(site_overview_finding{source="nvd"}, "namespace", "$1", "site", "(.*)")
+          expr: |
+            label_replace(
+              count by (site, component, severity) (site_overview_finding{source="nvd"}),
+              "namespace", "$1", "site", "(.*)")
           labels:
             app: site-overview
           annotations:
-            summary: "{{ $labels.site }}: {{ $labels.id }} in {{ $labels.component }}"
-            description: "NVD lists {{ $labels.id }} for the {{ $labels.component }} version running on {{ $labels.site }}. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
+            summary: "{{ $labels.site }}: {{ $value }} {{ $labels.severity }} NVD CVE(s) in {{ $labels.component }}"
+            description: "NVD lists {{ $value }} {{ $labels.severity }} CVE(s) for the {{ $labels.component }} version running on {{ $labels.site }}. The list is on https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
 
         # No alert for merely trailing the latest patch release
         # (site_overview_runtime_behind_patch_seconds): the sites only take
