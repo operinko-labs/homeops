@@ -149,21 +149,21 @@ async function review(
       { cwd: dir },
     )
   let r = delegateRun()
-  let result = delegateResultOf(r)
+  let ran = delegateResultOf(r)
   // Gemini's quota spent: the third-party models have their own, so review with one of them rather than skip.
-  if (result.quotaRefused) {
-    process.stdout.write(`agy-review: ${result.message}\nagy-review: reviewing with ${FALLBACK_MODEL} instead, on agy's quota for third-party models.\n`)
+  if (ran.quotaRefused) {
+    process.stdout.write(`agy-review: ${ran.message}\nagy-review: reviewing with ${FALLBACK_MODEL} instead, on agy's quota for third-party models.\n`)
     r = delegateRun(FALLBACK_MODEL)
-    result = delegateResultOf(r)
+    ran = delegateResultOf(r)
   }
   // Let the watcher print the transcript's last lines (it polls once a second) before stopping it.
   await new Promise(resolve => setTimeout(resolve, 2500))
   stopWatcher()
 
-  const { task, message } = result
+  const { task, message } = ran
   if (r.code !== 0) {
     const o: Outcome = { exit: r.code, status: task?.status, reason: task?.reason, message, refused: task?.refused }
-    return say(o, result.quotaRefused ? 0 : 1)
+    return say(o, ran.quotaRefused ? 0 : 1)
   }
 
   if (!task?.files?.answer) return say({ exit: 1, message: 'agy finished without an answer.' }, 1)
