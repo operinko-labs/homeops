@@ -66,7 +66,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: probe
-          image: docker.io/library/python:3.15-alpine@sha256:054632d15e82d6f4a4e032f48dae000b34c13c813c2b21aae99ec9238301b709
+          image: docker.io/library/python:3.15-alpine@sha256:b46dfd4fb463bacd6f036b9d3aa7022cd407eefcee67e238ae25d8ce5817b4e3
           command: ["python", "/scripts/probe.py"]
           env:
             - name: NODE_NAME
@@ -173,7 +173,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: labeler
-              image: docker.io/library/python:3.15-alpine@sha256:054632d15e82d6f4a4e032f48dae000b34c13c813c2b21aae99ec9238301b709
+              image: docker.io/library/python:3.15-alpine@sha256:b46dfd4fb463bacd6f036b9d3aa7022cd407eefcee67e238ae25d8ce5817b4e3
               command: ["python", "/scripts/labeler.py"]
               env:
                 - name: PYTHONDONTWRITEBYTECODE
