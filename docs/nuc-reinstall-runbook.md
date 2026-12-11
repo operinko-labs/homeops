@@ -1,0 +1,230 @@
+# NUC reinstall runbook: fresh Proxmox on the PM981a
+
+Goal: the NUC (Proxmox node `proxmox`, 192.168.3.90) runs a fresh Proxmox VE install on a Samsung PM981a 1 TB in its
+internal M.2 slot. The EFI system partition sits on the same internal disk, so the NUC no longer boots from the USB
+enclosure. The node leaves the cluster before the reinstall and joins it again afterwards, under the same name and IP.
+
+Commands run as root on the host named in each phase. "WSL" means the homeops checkout in WSL. The facts below come
+from 2026-12-12; re-check them in P0.
+
+## Facts this runbook relies on
+
+- **Hardware:** Intel NUC11ATBPE (Pentium Silver N6005, 4 cores, 24 GB). One internal M.2 2280 slot, PCIe Gen3.
+- **Disks today:**
+  - The internal **Samsung 980 1 TB** (`S649NL0T979794K`) holds all of `rpool` (part1, 928G, 81G allocated).
+    SMART: 77% used, 549 TB written, no media errors, long throttled time.
+  - A **WD Black SN750 250 GB** (`WDS250G3X0C-00SJG0`) in a StarTech USB-C enclosure (JMicron JMS583) holds the ESP
+    (`sda2`, `0F48-374E`, the only entry in `/etc/kernel/proxmox-boot-uuids`) and an empty old rpool partition
+    (`sda3`). The enclosure's cable disconnects at the slightest touch; SMART counts 762 unsafe shutdowns.
+- **New disk:** a **PM981a 1 TB**, Dell OEM (`MZVLB1T0HBLR-000D1`, SN `S4GXNF0MB12325`, made 2019-11, FW 15302129).
+  Its PSID is on the label: the photo is the only copy needed for a PSID revert.
+- **Write load:** about 150 GB/day since the last boot (2026-10-03), so 600 TBW lasts about ten years.
+- **Proxmox:** pve-manager 9.2.26 on both nodes, kernel 7.0.14-20. Same apt sources on both: `debian`, `proxmox`,
+  `pve-test`, `pve-enterprise`, `ceph`.
+- **Cluster:** `Home` = meanie (nodeid 2, 192.168.3.91) + proxmox (nodeid 1, 192.168.3.90) + a QDevice on the Pi
+  (`192.168.0.215`, ffsplit). No HA resources, so losing quorum fences nothing.
+- **Guests on the NUC**, all on storage `local-data` (pool `rpool`, limited to node `proxmox`):
+  - CT 100 `ns2` (privileged, bridge `dns`, 192.168.5.9, pool `critical`, snapshot `predns20260914`)
+  - CT 102 `vaultwarden` (pool `network`, plus the every-other-day `backblaze` offsite job by VMID)
+  - CT 112 `myspeed` (pool `network`): to be deleted
+  - VM 103 `talos2` (control plane, 2 cores pinned to CPUs 0–1, 10 GB, 64G disk, SeaBIOS, MAC `BC:24:11:3B:AC:DE`,
+    smbios uuid `f9c1d653-71b3-4c77-8e63-837844386c48`, pool `kube`)
+- **meanie headroom:** 28 GB memory available, 331G free on `rpool-zfs`. ns2 and Vaultwarden add 8 GB; talos2 is not
+  moved (it is rebuilt in P7).
+- **Network:** OVS. `vmbr0` has ports `eno1` and the USB 2.5G NIC `enxfc34972d20b8` (MTU 9000) and the `inband`
+  management port (VLAN 3, 192.168.3.90/24, gw 192.168.3.1). The SDN zone `home` puts the vnets `guest` (4),
+  `dns` (5), `node` (7), `camera` (10) and `iot` (55) on `vmbr0`.
+- **The inband MAC pin** (`ovs_extra set Interface inband mac='"42:11:5a:5e:5c:39"'`) is in the NUC's config but has
+  never been booted there: the NUC last booted 2026-10-03, before the pin was fixed. The same form survived a reboot
+  on meanie. Never put a backslash in `ovs_extra`.
+- **Host extras:**
+  - `nut-client` against `ups@192.168.0.221`;
+  - `prometheus-node-exporter` on :9100 (scraped by `scrapeconfig-proxmox-hosts.yaml`);
+  - `/etc/cron.d/healthchecks-heartbeat` (a ping every 5 min);
+  - `smartmontools`;
+  - `zfs_arc_max=2487222272` and two blacklists in `/etc/modprobe.d`;
+  - nginx proxying :80/:443 to the web UI. The edge routes `proxmox.vaderrp.com` straight to :8006, so nginx is
+    optional.
+- **etcd** has three members: talos1 (192.168.7.21), talos2 (.22), talos3 (.23). Talos is pinned to `v1.14.7` in
+  `talos/talenv.yaml`.
+- **References elsewhere:** the edge route `myspeed` in `forge/config/edge/routes.yaml`; Homepage and the edge keep
+  pointing at `proxmox.vaderrp.com` / 192.168.3.90, which do not change.
+
+## P0. Before the day
+
+1. **Check the PM981a in the NUC's enclosure.** The ESP drive is read only at boot and written only by kernel updates,
+   so the running NUC does not need it for a few minutes. Don't run `apt` on the NUC until the SN750 is back.
+   1. Unplug the enclosure, take the SN750 out, put the PM981a in, and plug the enclosure back into the NUC (mind
+      the cable).
+   2. `smartctl -a -d sntjmicron /dev/sdX`: Media Errors 0, Available Spare 100%, and a Percentage Used you can
+      live with.
+   3. `dd if=/dev/sdX of=/dev/null bs=1M count=200`. If it fails with I/O errors, the drive is Opal-locked; do a PSID
+      revert on another machine with `sedutil-cli`.
+   4. Put the SN750 back in the enclosure and plug it in again.
+   5. `proxmox-boot-tool status` lists `0F48-374E` again.
+2. **Write a Proxmox VE 9.x installer ISO to a USB stick**, the version meanie runs or newer.
+3. **Download the Talos ISO for talos2** (WSL, in the homeops checkout):
+   `just talos gen-schematic-id`, then `just talos download-image v1.14.7 <schematic>`. Check that
+   `talosctl -n 192.168.7.21 version` shows the same Talos version.
+4. **Have a monitor and keyboard on the NUC.** Every network step in P4–P5 runs at its console.
+
+## P1. Move the guests off (the NUC is still in the cluster)
+
+1. **Silence alerts** for the window in Alertmanager: talos2 (`node="talos2"`, `instance=~"192.168.7.22.*"`), etcd
+   member alerts, and the NUC's exporter (`instance="192.168.3.90:9100"`). Pause the NUC's check in healthchecks.
+2. **Snapshot etcd** (WSL): `talosctl -n 192.168.7.21 etcd snapshot ./etcd-$(date +%F).db`.
+3. **Take talos2 out of the cluster** (WSL):
+   1. `kubectl drain talos2 --ignore-daemonsets --delete-emptydir-data`
+   2. `talosctl -n 192.168.7.22 etcd leave`
+   3. `talosctl -n 192.168.7.21 etcd members` shows two members.
+   4. On the NUC: `qm shutdown 103`
+   5. `kubectl delete node talos2`
+4. **Move ns2 and Vaultwarden to meanie** (on the NUC). Each restarts once; keepalived moves the DNS VIP to ns1
+   meanwhile.
+   ```sh
+   pct migrate 100 meanie --target-storage rpool-zfs --restart
+   pct migrate 102 meanie --target-storage rpool-zfs --restart
+   ```
+   Check that ns2 answers on 192.168.5.9 and that an ExternalSecret syncs (`just kube sync-es`).
+5. **Delete myspeed:** `pct destroy 112 --purge 1`.
+6. `pct list` and `qm list` on the NUC show only the stopped VM 103.
+
+## P2. Save the NUC's own configuration
+
+On the NUC, copy everything to meanie (the 980 also keeps the whole old system until it is wiped):
+
+```sh
+qm config 103 > /root/vm-103.conf
+tar czf - /root/vm-103.conf /etc/network/interfaces /etc/hosts /etc/nut /etc/cron.d/healthchecks-heartbeat \
+    /etc/nginx /etc/modprobe.d /etc/default/prometheus-node-exporter /etc/apt/sources.list.d /etc/pve/nodes/proxmox \
+  | ssh root@192.168.3.91 "cat > /root/nuc-backup-$(date +%F).tgz"
+```
+
+On meanie: `tar tzf /root/nuc-backup-*.tgz` lists all of it.
+
+## P3. Remove the node from the cluster
+
+Past this point there is no going back to the 980's install: it would boot believing it is still a cluster member.
+If the new install fails, the guests stay on meanie and talos2 can be rebuilt on meanie instead.
+
+1. On meanie: `pvecm status` shows 2 nodes and the QDevice, quorate.
+2. On meanie: `pvecm qdevice remove`. Proxmox wants the QDevice gone before nodes are removed or added.
+3. On the NUC: `shutdown -h now`.
+4. On meanie: `pvecm expected 1`. meanie now holds 1 of 2 votes; without this `/etc/pve` stays read-only. Its guests
+   keep running either way.
+5. On meanie:
+   ```sh
+   pvecm delnode proxmox
+   cp -a /etc/pve/nodes/proxmox /root/nuc-pve-node-$(date +%F)
+   rm -rf /etc/pve/nodes/proxmox
+   for h in proxmox proxmox.vaderrp.com 192.168.3.90; do ssh-keygen -f /etc/pve/priv/known_hosts -R "$h"; done
+   pvecm status   # 1 node, quorate
+   ```
+
+## P4. Swap the disk and install
+
+1. Unplug the USB enclosure, so the installer and the firmware see only the PM981a.
+2. Take out the 980; label it and keep it. Fit the PM981a, with a thermal pad to the bottom lid.
+3. Boot the installer stick in UEFI mode (F10 boot menu) and install:
+   - **Target:** ZFS (RAID0) on the PM981a only, ashift 12, compression on.
+   - **Hostname:** `proxmox.vaderrp.com`. **Address:** 192.168.3.90/24, gateway 192.168.3.1, DNS 192.168.5.7.
+   - **Management NIC:** `eno1`. The installer can't tag VLAN 3, so the next step fixes it at the console.
+4. After the first boot, at the console, replace `/etc/network/interfaces` with a temporary VLAN-aware Linux bridge
+   on `eno1` only (no OVS yet, and only one port, so no loop):
+   ```
+   auto lo
+   iface lo inet loopback
+
+   auto eno1
+   iface eno1 inet manual
+
+   auto vmbr0
+   iface vmbr0 inet manual
+       bridge-ports eno1
+       bridge-stp off
+       bridge-fd 0
+       bridge-vlan-aware yes
+       bridge-vids 2-4094
+
+   auto vmbr0.3
+   iface vmbr0.3 inet static
+       address 192.168.3.90/24
+       gateway 192.168.3.1
+   ```
+   Then `ifreload -a` and `ping -c3 192.168.3.91`.
+
+## P5. Base configuration
+
+1. **SSH from WSL:** `ssh-keygen -R 192.168.3.90 -R proxmox.vaderrp.com`, then `ssh-copy-id root@192.168.3.90`
+   (the install password). After the join, the cluster's `authorized_keys` takes over.
+2. **Fetch the backup** (WSL):
+   `ssh root@192.168.3.91 'cat /root/nuc-backup-*.tgz' | ssh root@192.168.3.90 'cat > /root/nuc-backup.tgz'`, then on
+   the NUC `mkdir /root/old && tar xzf /root/nuc-backup.tgz -C /root/old`.
+3. **Packages:**
+   1. `rm /etc/apt/sources.list.d/*`, then copy back the old `*.sources` (not the `.bak`/`.dpkg-old` files) from
+      `/root/old/etc/apt/sources.list.d/`.
+   2. `apt update && apt full-upgrade`, so the NUC matches meanie's `pveversion`.
+   3. `apt install openvswitch-switch corosync-qdevice nut-client prometheus-node-exporter smartmontools`
+4. **Restore the files:**
+   - `/etc/nut/{nut.conf,upsmon.conf,upssched.conf}`, then `systemctl restart nut-monitor`;
+   - `/etc/cron.d/healthchecks-heartbeat`;
+   - `/etc/default/prometheus-node-exporter`;
+   - `/etc/modprobe.d/*`, then `update-initramfs -u -k all`;
+   - `/etc/hosts` without the stale `pqd` line;
+   - nginx only if you still want :80/:443 on the host.
+5. **Restore the OVS network** at the console:
+   1. Check that `ip -br link` still shows `eno1` and `enxfc34972d20b8`.
+   2. Copy `/root/old/etc/network/interfaces` into place. Keep its `source /etc/network/interfaces.d/*` line; the SDN
+      file returns after the join.
+   3. `ifreload -a`. `ip -br addr show inband` has 192.168.3.90 and MAC `42:11:5a:5e:5c:39`.
+6. **Reboot once at the console** and check that `inband` comes up with its address and MAC. This is the first boot of
+   the MAC pin on the NUC. If it fails, comment out the `ovs_extra` line and `ifreload -a`.
+7. `proxmox-boot-tool status` lists one ESP, on the PM981a.
+
+## P6. Join the cluster
+
+1. On the NUC: `pvecm add 192.168.3.91 --link0 192.168.3.90`. It asks for meanie's root password; check the
+   fingerprint.
+2. On meanie: `pvecm status` shows 2 nodes, quorate.
+3. **SDN:** `pvesh set /cluster/sdn` applies it. The NUC then has `/etc/network/interfaces.d/sdn`, and
+   `ip -br link show node` exists.
+4. **Storage:** on the NUC `pvesm status` shows `local-data` (pool `rpool`) and `local` active. The installer's own
+   `local-zfs` entry is gone, replaced by the cluster's `storage.cfg`.
+5. **QDevice:** on meanie `pvecm qdevice setup 192.168.0.215 --force`. Then `pvecm status` shows 3 expected votes and
+   the flags `Quorate Qdevice`.
+6. **SSH:** `ssh root@192.168.3.90 true` from WSL, and `ssh proxmox true` from meanie (migrations use it).
+
+## P7. Guests back
+
+1. **Rebuild talos2:**
+   1. Copy the Talos ISO from P0.3 to `/var/lib/vz/template/iso/` on the NUC.
+   2. Create the VM:
+      ```sh
+      qm create 103 --name talos2 --machine q35 --cpu host --sockets 1 --cores 2 --affinity 0,1 \
+        --memory 10240 --agent 1 --ostype l26 --onboot 1 \
+        --scsihw virtio-scsi-single --scsi0 local-data:64,iothread=1 \
+        --net0 virtio=BC:24:11:3B:AC:DE,bridge=node \
+        --ide2 local:iso/<talos iso>,media=cdrom --boot 'order=scsi0;ide2;net0' \
+        --smbios1 uuid=f9c1d653-71b3-4c77-8e63-837844386c48
+      ```
+      The MAC must stay the same: talos2's config selects its interface by it.
+   3. `pvesh get /pools --poolid kube` lists 103. If not, `pvesh set /pools --poolid kube --vms 103`.
+   4. `qm start 103`. Talos boots into maintenance mode with a DHCP address on the node VLAN, shown on its console.
+   5. WSL: `just talos render-config talos2 | talosctl apply-config --insecure -n <maintenance IP> -f /dev/stdin`
+   6. It installs, reboots onto its disk as 192.168.7.22 and joins etcd. Check:
+      - `talosctl -n 192.168.7.21 etcd members` shows three members;
+      - `kubectl get node talos2 --show-labels` is Ready and has `vaderrp.com/hypervisor=nuc`.
+2. **ns2 and Vaultwarden back** (on meanie):
+   ```sh
+   pct migrate 100 proxmox --target-storage local-data --restart
+   pct migrate 102 proxmox --target-storage local-data --restart
+   ```
+3. Expire the silences and resume the healthchecks check. The NUC's exporter target comes back on :9100.
+
+## P8. Afterwards
+
+- **myspeed:** remove its edge route from `forge/config/edge/routes.yaml` in a PR, then `just forge apply-edge`.
+- **Backups:** the next runs of the `critical`, `network` and `kube` jobs, and the Vaultwarden offsite job, include
+  100, 102 and 103.
+- **Old disks:** the SN750 and its enclosure are free (replace the cable before reusing them). Keep the 980 until
+  nothing is missing, then wipe it.
