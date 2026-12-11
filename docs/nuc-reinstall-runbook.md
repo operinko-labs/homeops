@@ -70,6 +70,13 @@ from 2026-12-12; re-check them in P0.
 
 ## P1. Move the guests off (the NUC is still in the cluster)
 
+From P1.3 to P7.1, etcd has only talos1 and talos3, so it tolerates no failure: a reboot of either one stops the
+control plane until it is back. During that window:
+
+- don't merge Talos or Kubernetes version PRs (tuppr upgrades nodes when one lands);
+- don't reboot, drain or change talos1, talos3, meanie or TrueNAS;
+- keep the window short, starting P1.3 only when the rest of the day is clear.
+
 1. **Silence alerts** for the window in Alertmanager: talos2 (`node="talos2"`, `instance=~"192.168.7.22.*"`), etcd
    member alerts, and the NUC's exporter (`instance="192.168.3.90:9100"`). Pause the NUC's check in healthchecks.
 2. **Snapshot etcd** (WSL): `talosctl -n 192.168.7.21 etcd snapshot ./etcd-$(date +%F).db`.
@@ -176,7 +183,9 @@ If the new install fails, the guests stay on meanie and talos2 can be rebuilt on
    1. Check that `ip -br link` still shows `eno1` and `enxfc34972d20b8`.
    2. Copy `/root/old/etc/network/interfaces` into place. Keep its `source /etc/network/interfaces.d/*` line; the SDN
       file returns after the join.
-   3. `ifreload -a`. `ip -br addr show inband` has 192.168.3.90 and MAC `42:11:5a:5e:5c:39`.
+   3. Delete the temporary Linux bridge first: ifupdown2 can't turn a live Linux bridge into an OVS bridge of the
+      same name. `ip link del vmbr0.3; ip link del vmbr0; ifreload -a`
+   4. `ip -br addr show inband` has 192.168.3.90 and MAC `42:11:5a:5e:5c:39`.
 6. **Reboot once at the console** and check that `inband` comes up with its address and MAC. This is the first boot of
    the MAC pin on the NUC. If it fails, comment out the `ovs_extra` line and `ifreload -a`.
 7. `proxmox-boot-tool status` lists one ESP, on the PM981a.
@@ -208,10 +217,12 @@ If the new install fails, the guests stay on meanie and talos2 can be rebuilt on
         --smbios1 uuid=f9c1d653-71b3-4c77-8e63-837844386c48
       ```
       The MAC must stay the same: talos2's config selects its interface by it.
-   3. `pvesh get /pools --poolid kube` lists 103. If not, `pvesh set /pools --poolid kube --vms 103`.
-   4. `qm start 103`. Talos boots into maintenance mode with a DHCP address on the node VLAN, shown on its console.
-   5. WSL: `just talos render-config talos2 | talosctl apply-config --insecure -n <maintenance IP> -f /dev/stdin`
-   6. It installs, reboots onto its disk as 192.168.7.22 and joins etcd. Check:
+   3. Compare with the old VM: `diff <(qm config 103) /root/old/root/vm-103.conf`. Only the disk, the ISO, `vmgenid`
+      and `meta` should differ.
+   4. `pvesh get /pools --poolid kube` lists 103. If not, `pvesh set /pools --poolid kube --vms 103`.
+   5. `qm start 103`. Talos boots into maintenance mode with a DHCP address on the node VLAN, shown on its console.
+   6. WSL: `just talos render-config talos2 | talosctl apply-config --insecure -n <maintenance IP> -f /dev/stdin`
+   7. It installs, reboots onto its disk as 192.168.7.22 and joins etcd. Check:
       - `talosctl -n 192.168.7.21 etcd members` shows three members;
       - `kubectl get node talos2 --show-labels` is Ready and has `vaderrp.com/hypervisor=nuc`.
 2. **ns2 and Vaultwarden back** (on meanie):
