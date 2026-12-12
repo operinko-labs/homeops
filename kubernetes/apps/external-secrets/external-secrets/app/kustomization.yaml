@@ -8,3 +8,4 @@ resources:
   - grafanadashboard.yaml
   - prometheusrule.yaml
   - openbao-auth-delegator.yaml
+  - clustersecretstore-openbao.yaml

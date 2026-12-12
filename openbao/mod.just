@@ -207,3 +207,7 @@ seed-inventory:
 [doc('Seed OpenBao from openbao/seed/map.yaml: just openbao seed --lint|--check|--write')]
 seed mode:
     bash {{ openbao_dir }}/seed/seed.sh {{ mode }}
+
+[doc('Hash ExternalSecret target Secrets around a flip: just openbao secret-hash snapshot|compare|refreshed <ns>')]
+secret-hash mode ns:
+    bash {{ openbao_dir }}/secret-hash.sh {{ mode }} {{ ns }}
