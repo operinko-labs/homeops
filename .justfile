@@ -8,6 +8,7 @@ mod kube "kubernetes"
 mod talos "talos"
 mod vps "vps"
 mod forge "forge"
+mod openbao "openbao"
 
 [private]
 default:
