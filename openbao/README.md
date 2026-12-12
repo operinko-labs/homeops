@@ -79,7 +79,7 @@ Check: `BAO_SNAPSHOT_CHECK=1 just openbao smoke` reads the newest `hourly/` obje
 
 `just openbao snapshot` runs `bao-snapshot` on every node now; only the active node uploads.
 
-Last passed: not yet.
+Last passed: 2026-12-12, `hourly/20261212T2025Z.snap`.
 
 ## Runbooks
 
