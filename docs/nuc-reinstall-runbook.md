@@ -21,7 +21,7 @@ from 2026-12-12; re-check them in P0.
 - **New disk:** a **PM981a 1 TB**, Dell OEM (`MZVLB1T0HBLR-000D1`, SN `S4GXNF0MB12325`, made 2019-11, FW 15302129).
   Its PSID is on the label: the photo is the only copy needed for a PSID revert.
 - **Write load:** about 150 GB/day since the last boot (2026-10-03), so 600 TBW lasts about ten years.
-- **Proxmox:** pve-manager 9.2.26 on both nodes, kernel 7.0.14-20. Same apt sources on both: `debian`, `proxmox`,
+- **Proxmox:** pve-manager 9.3.1 on meanie since its 2026-12-12 upgrade (9.2.26 on the NUC), so the 9.3-1 ISO matches. Same apt sources on both: `debian`, `proxmox`,
   `pve-test`, `pve-enterprise`, `ceph`.
 - **Cluster:** `Home` = meanie (nodeid 2, 192.168.3.91) + proxmox (nodeid 1, 192.168.3.90) + a QDevice on the Pi
   (`192.168.0.215`, ffsplit). No HA resources, so losing quorum fences nothing.
