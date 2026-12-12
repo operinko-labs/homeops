@@ -38,7 +38,9 @@ spec:
       - --rfc2136-host=192.168.5.8
       - --rfc2136-port=53
       - --rfc2136-zone=cluster.local
-      - --rfc2136-batch-change-size=50
+      # Headless Services carry up to ~130 stale pod IPs per name; 50 such
+      # changes in one UPDATE overflow a DNS message ("dns: message too large").
+      - --rfc2136-batch-change-size=10
       # Read the zone by TSIG-signed AXFR. Technitium allows it for the
       # talos-cluster key from the node addresses 192.168.7.21-27, set on the
       # catalog zone that cluster.local inherits from.
