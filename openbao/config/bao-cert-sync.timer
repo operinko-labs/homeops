@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily OpenBao API certificate sync from the edge LXC
+
+[Timer]
+OnBootSec=2min
+OnCalendar=daily
+# lego renews about 30 days before expiry, so daily is plenty. The jitter keeps
+# the three nodes from hitting the edge together.
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

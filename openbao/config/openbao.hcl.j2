@@ -1,0 +1,46 @@
+# Rendered by `just openbao apply-node` for {{ node_name }}; holds no secrets.
+# Design: docs/superpowers/specs/2026-12-12-openbao-secrets-design.md
+
+ui = true
+
+# Direct-access mode: every node advertises its own name, so redirects (when a
+# client opts out of forwarding) always land on a real node.
+api_addr     = "https://{{ node_name }}.vaderrp.com:8200"
+cluster_addr = "https://{{ node_ip }}:8201"
+
+listener "tcp" {
+  address         = "{{ node_ip }}:8200"
+  # Per-node cluster listener: Raft and request forwarding between the three
+  # nodes, mutual TLS managed by OpenBao itself. nftables admits only the peers.
+  cluster_address = "{{ node_ip }}:8201"
+
+  tls_cert_file   = "/etc/openbao/tls/fullchain.pem"
+  tls_key_file    = "/etc/openbao/tls/privkey.pem"
+  tls_auto_reload = true
+
+  telemetry {
+    unauthenticated_metrics_access = true
+  }
+}
+
+storage "raft" {
+  path    = "/var/lib/openbao/raft"
+  node_id = "{{ node_name }}"
+{% for peer in nodes %}
+
+  retry_join {
+    leader_api_addr       = "https://{{ peer.name }}.vaderrp.com:8200"
+    leader_tls_servername = "{{ peer.name }}.vaderrp.com"
+  }
+{% endfor %}
+}
+
+seal "static" {
+  current_key_id = "{{ seal_key_id }}"
+  current_key    = "file:///etc/openbao/unseal/{{ seal_key_id }}.key"
+}
+
+telemetry {
+  prometheus_retention_time = "24h"
+  disable_hostname          = true
+}

@@ -23,3 +23,71 @@ smoke:
 [doc('SSH into an OpenBao node: just openbao ssh 1|2|3')]
 ssh n:
     ssh root@$(just openbao node-ip {{ n }})
+
+# Admin workstation (OlliPC, fixed in UniFi): the only SSH source, and an API source.
+admin_ip := '192.168.0.84'
+# Static seal key id: the key file is /etc/openbao/unseal/<id>.key on every node.
+seal_key_id := '20261212-1'
+
+[private]
+render-vars n:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source {{ openbao_dir }}/versions.env
+    printf 'node_name: bao%s\nnode_ip: "%s"\nadmin_ip: "%s"\nseal_key_id: "%s"\nopenbao_version: "%s"\nnodes:\n' \
+        "{{ n }}" "$(just openbao node-ip {{ n }})" "{{ admin_ip }}" "{{ seal_key_id }}" "${OPENBAO_VERSION#v}"
+    for m in 1 2 3; do printf '  - { name: bao%s, ip: "%s" }\n' "$m" "$(just openbao node-ip $m)"; done
+
+[private]
+render n template:
+    just openbao render-vars {{ n }} | minijinja-cli --config-file {{ openbao_dir }}/../.minijinja.toml --strict {{ openbao_dir }}/config/{{ template }} --format yaml -
+
+[doc('Render every node template and check the result')]
+render-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fails=0
+    want() { if grep -qF -- "$2" <<<"$1"; then echo "OK   $3"; else echo "FAIL $3: missing $2"; fails=$((fails + 1)); fi; }
+    for n in 1 2 3; do
+        ip=$(just openbao node-ip $n)
+        hcl=$(just openbao render $n openbao.hcl.j2) || { echo "FAIL bao$n openbao.hcl.j2 did not render"; fails=$((fails + 1)); continue; }
+        want "$hcl" "node_id = \"bao$n\"" "bao$n node_id"
+        want "$hcl" "api_addr     = \"https://bao$n.vaderrp.com:8200\"" "bao$n api_addr"
+        want "$hcl" "cluster_addr = \"https://$ip:8201\"" "bao$n cluster_addr"
+        want "$hcl" "cluster_address = \"$ip:8201\"" "bao$n cluster_address"
+        want "$hcl" 'seal "static"' "bao$n static seal"
+        [[ $(grep -c 'retry_join {' <<<"$hcl") == 3 ]] && echo "OK   bao$n retry_join x3" || { echo "FAIL bao$n retry_join count"; fails=$((fails + 1)); }
+        nft=$(just openbao render $n nftables.conf.j2) || { echo "FAIL bao$n nftables.conf.j2 did not render"; fails=$((fails + 1)); continue; }
+        want "$nft" "tcp dport 8201" "bao$n nft 8201 rule"
+        want "$nft" "policy drop" "bao$n nft default drop"
+    done
+    [[ $fails -eq 0 ]] && echo "render-check OK" || { echo "render-check FAILED: $fails"; exit 1; }
+
+[doc('Apply config to an OpenBao node: just openbao apply-node 1|2|3')]
+apply-node n:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source {{ openbao_dir }}/versions.env
+    ip=$(just openbao node-ip {{ n }})
+    ssh root@$ip 'rm -rf /root/.homeops-staging; mkdir -p -m 700 /root/.homeops-staging'
+    for t in openbao.hcl nftables.conf; do
+        just openbao render {{ n }} $t.j2 | ssh root@$ip "umask 077; cat > /root/.homeops-staging/$t"
+    done
+    cd {{ openbao_dir }} && scp -q config/bao-cert-sync.sh config/bao-cert-sync.service config/bao-cert-sync.timer apply-node.sh root@$ip:/root/.homeops-staging/
+    ssh root@$ip "OPENBAO_VERSION='${OPENBAO_VERSION#v}' NODE_NAME='bao{{ n }}' SEAL_KEY_ID='{{ seal_key_id }}' bash /root/.homeops-staging/apply-node.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
+
+[doc('Write a secret from stdin to a node, never echoed: just openbao place-secret 1|2|3 seal-key|snapshot-role-id|snapshot-secret-id|snapshot-s3.env')]
+place-secret n name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ name }}" in
+        seal-key) dest="/etc/openbao/unseal/{{ seal_key_id }}.key"; owner=openbao:openbao ;;
+        snapshot-role-id|snapshot-secret-id|snapshot-s3.env) dest="/etc/openbao/secrets/{{ name }}"; owner=root:root ;;
+        *) echo "unknown secret name: {{ name }}" >&2; exit 1 ;;
+    esac
+    [[ -t 0 ]] && { echo "pipe the secret into stdin" >&2; exit 1; }
+    ip=$(just openbao node-ip {{ n }})
+    ssh root@$ip "set -e; getent group openbao >/dev/null || { echo 'openbao is not installed yet: run just openbao apply-node {{ n }} first' >&2; exit 1; }
+        umask 077; tmp=\$(mktemp $(dirname $dest)/.place.XXXXXX); cat > \"\$tmp\"
+        [ -s \"\$tmp\" ] || { rm -f \"\$tmp\"; echo 'empty secret refused' >&2; exit 1; }
+        chown $owner \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" $dest; echo 'placed $dest'"

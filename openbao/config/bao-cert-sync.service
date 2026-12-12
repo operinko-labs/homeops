@@ -1,0 +1,15 @@
+[Unit]
+Description=Sync the OpenBao API certificate from the edge LXC
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bao-cert-sync
+ProtectSystem=strict
+ReadWritePaths=/etc/openbao/tls
+StateDirectory=bao-cert-sync
+# read-only, not yes: yes would hide the SSH key and known_hosts under /root.
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

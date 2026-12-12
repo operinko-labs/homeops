@@ -1,0 +1,28 @@
+#!/usr/sbin/nft -f
+# Rendered by `just openbao apply-node` for {{ node_name }}.
+# 8200 (API): Node VLAN (Talos nodes, pods masqueraded to node IPs) and the admin
+# workstation. 8201 (cluster listener): the three OpenBao nodes only.
+flush ruleset
+
+table inet filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    meta l4proto { icmp, ipv6-icmp } accept
+
+    ip saddr {{ admin_ip }} tcp dport 22 accept
+    ip saddr { 192.168.7.0/24, {{ admin_ip }} } tcp dport 8200 accept
+    ip saddr { {% for peer in nodes %}{{ peer.ip }}{% if not loop.last %}, {% endif %}{% endfor %} } tcp dport 8201 accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}
