@@ -10,7 +10,8 @@
 #   auth:     oidc = reachable from outside only through the Authentik login
 #             (LAN clients skip it); replaces lan-only for that route.
 #   dns:      false = edge-dns-sync leaves the name alone, because its
-#             Technitium A record points straight at the host on purpose.
+#             Technitium A record points straight at the host on purpose,
+#             or the name is a Technitium zone of its own (plex).
 #             Every other host gets an A record to the edge from edge-dns-sync.
 #
 # Not carried over from NPMplus, so do not re-add without a reason:
@@ -102,6 +103,7 @@ edge_routes:
     expect: 302
   - name: plex
     host: plex.vaderrp.com
+    dns: false
     url: "http://192.168.0.7:32400"
     public: true
     expect: 401
