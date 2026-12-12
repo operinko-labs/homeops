@@ -1,5 +1,14 @@
 machine:
   type: controlplane
+  kubelet:
+    extraConfig:
+      # etcd runs outside Kubernetes on Talos, so the scheduler can't see its memory.
+      # Reserve room for it now that pods schedule here too.
+      systemReserved:
+        cpu: 250m
+        memory: 1536Mi
+        ephemeral-storage: 256Mi
+        pid: "100"
   nodeLabels:
     # Physical host of this VM, for spreading replicas across hosts.
     vaderrp.com/hypervisor: nuc
@@ -20,6 +29,9 @@ machine:
             gateway: 192.168.7.1
         vip:
           ip: 192.168.7.2
+cluster:
+  # talos2 is a control plane that also runs workloads; talos1 and talos3 stay tainted.
+  allowSchedulingOnControlPlanes: true
 ---
 apiVersion: v1alpha1
 kind: HostnameConfig
