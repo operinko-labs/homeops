@@ -39,6 +39,7 @@ from 2026-12-12; re-check them in P0.
 - **Network:** OVS. `vmbr0` has ports `eno1` and the USB 2.5G NIC `enxfc34972d20b8` (MTU 9000) and the `inband`
   management port (VLAN 3, 192.168.3.90/24, gw 192.168.3.1). The SDN zone `home` puts the vnets `guest` (4),
   `dns` (5), `node` (7), `camera` (10) and `iot` (55) on `vmbr0`.
+  Only `enxfc34972d20b8` is cabled (2.5G, `r8152`); `eno1` (`r8169`) has no link.
 - **The inband MAC pin** (`ovs_extra set Interface inband mac='"42:11:5a:5e:5c:39"'`) is in the NUC's config but has
   never been booted there: the NUC last booted 2026-10-03, before the pin was fixed. The same form survived a reboot
   on meanie. Never put a backslash in `ovs_extra`.
@@ -67,7 +68,51 @@ from 2026-12-12; re-check them in P0.
       revert on another machine with `sedutil-cli`.
    4. Put the SN750 back in the enclosure and plug it in again.
    5. `proxmox-boot-tool status` lists `0F48-374E` again.
-2. **Write a Proxmox VE 9.x installer ISO to a USB stick**, the version meanie runs or newer.
+2. **Build the unattended installer ISO** (WSL, in `~/nuc-iso`) and write it to a USB stick with Rufus in DD image
+   mode, or Etcher. It needs Proxmox VE 9.3-1 or newer, which can tag the management VLAN.
+   1. Download `proxmox-ve_9.3-1.iso` and `SHA256SUMS` from `https://enterprise.proxmox.com/iso/`, then
+      `sha256sum -c --ignore-missing SHA256SUMS`.
+   2. Write `answer.toml` (mode 600). `root-password-hashed` is the NUC's current root hash
+      (`ssh root@192.168.3.90 'getent shadow root | cut -d: -f2'`, piped straight into the file), and
+      `root-ssh-keys` is the WSL `~/.ssh/id_rsa.pub`, which the NUC trusts today:
+      ```toml
+      [global]
+      keyboard = "fi"
+      country = "fi"
+      fqdn = "proxmox.vaderrp.com"
+      mailto = "<root's email from /etc/pve/user.cfg>"
+      timezone = "Europe/Helsinki"
+      root-password-hashed = "<hash>"
+      root-ssh-keys = ["<id_rsa.pub>"]
+
+      [network]
+      source = "from-answer"
+      cidr = "192.168.3.90/24"
+      gateway = "192.168.3.1"
+      dns = "192.168.5.7"
+      filter.ID_NET_NAME_MAC = "enxfc34972d20b8"
+
+      [network.vlan]
+      vid = 3
+
+      [network.interface-name-pinning]
+      enabled = false
+
+      [disk-setup]
+      filesystem = "zfs"
+      zfs.raid = "raid0"
+      zfs.ashift = 12
+      zfs.compress = "on"
+      filter.ID_SERIAL = "*S4GXNF0MB12325*"
+      ```
+      Pinning stays off so that the restored OVS config's `eno1` and `enx…` names still match. The disk filter
+      matches only the PM981a's serial: with any other disk the installer stops at a shell instead of wiping it.
+   3. In a `debian:trixie` container with `/work` mounted on `~/nuc-iso`, add the `pve-no-subscription` repo and
+      install `proxmox-auto-install-assistant xorriso`. Then run
+      `proxmox-auto-install-assistant validate-answer answer.toml` and
+      `proxmox-auto-install-assistant prepare-iso proxmox-ve_9.3-1.iso --fetch-from iso --answer-file answer.toml`,
+      which writes `proxmox-ve_9.3-1-auto-from-iso.iso`.
+   4. The prepared ISO holds the root hash: keep it mode 600 and wipe the stick after P4.
 3. **Have a monitor and keyboard on the NUC.** Every network step in P4–P5 runs at its console.
 
 ## P1. Move the guests off (the NUC is still in the cluster)
@@ -137,24 +182,25 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
 
 ## P4. Swap the disk and install
 
-1. Unplug the USB enclosure, so the installer and the firmware see only the PM981a.
+1. Unplug the USB enclosure, so the installer and the firmware see only the PM981a. Leave the USB NIC plugged in:
+   the installer uses it.
 2. Take out the 980; label it and keep it. Fit the PM981a, with a thermal pad to the bottom lid.
-3. Boot the installer stick in UEFI mode (F10 boot menu) and install:
-   - **Target:** ZFS (RAID0) on the PM981a only, ashift 12, compression on.
-   - **Hostname:** `proxmox.vaderrp.com`. **Address:** 192.168.3.90/24, gateway 192.168.3.1, DNS 192.168.5.7.
-   - **Management NIC:** `eno1`. The installer can't tag VLAN 3, so the next step fixes it at the console.
-4. After the first boot, at the console, replace `/etc/network/interfaces` with a temporary VLAN-aware Linux bridge
-   on `eno1` only (no OVS yet, and only one port, so no loop):
+3. Boot the installer stick in UEFI mode (F10 boot menu). "Automated Installation" starts by itself after 10 seconds
+   and installs from the answer file (P0.2): ZFS RAID0 on the PM981a, `proxmox.vaderrp.com` at 192.168.3.90/24 on
+   VLAN 3 through `enxfc34972d20b8`. It writes a VLAN-aware `vmbr0` on that NIC with the address on `vmbr0.3`.
+   If it stops at a shell, the logs are `/tmp/auto_installer.log` and `/tmp/fetch_answer.log`.
+4. After the first boot, `ping -c3 192.168.3.91` at the console. The installer's bridge is roughly this
+   (no OVS yet, and only one port, so no loop); write it by hand only if the network didn't come up:
    ```
    auto lo
    iface lo inet loopback
 
-   auto eno1
-   iface eno1 inet manual
+   auto enxfc34972d20b8
+   iface enxfc34972d20b8 inet manual
 
    auto vmbr0
    iface vmbr0 inet manual
-       bridge-ports eno1
+       bridge-ports enxfc34972d20b8
        bridge-stp off
        bridge-fd 0
        bridge-vlan-aware yes
@@ -169,8 +215,8 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
 
 ## P5. Base configuration
 
-1. **SSH from WSL:** `ssh-keygen -R 192.168.3.90 -R proxmox.vaderrp.com`, then `ssh-copy-id root@192.168.3.90`
-   (the install password). After the join, the cluster's `authorized_keys` takes over.
+1. **SSH from WSL:** `ssh-keygen -R 192.168.3.90 -R proxmox.vaderrp.com`, then `ssh root@192.168.3.90`. The answer
+   file already installed the key. After the join, the cluster's `authorized_keys` takes over.
 2. **Fetch the backup** (WSL):
    `ssh root@192.168.3.91 'cat /root/nuc-backup-*.tgz' | ssh root@192.168.3.90 'cat > /root/nuc-backup.tgz'`, then on
    the NUC `mkdir /root/old && tar xzf /root/nuc-backup.tgz -C /root/old`.
