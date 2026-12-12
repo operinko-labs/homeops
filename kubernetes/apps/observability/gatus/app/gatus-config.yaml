@@ -191,6 +191,19 @@ endpoints:
         send-on-resolved: true
         failure-threshold: 3
         success-threshold: 5
+  - name: openbao bao2
+    group: Secrets
+    url: "https://bao2.vaderrp.com:8200/v1/sys/health?standbyok=true"
+    interval: 2m
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY].sealed == false"
+      - "[CERTIFICATE_EXPIRATION] > 240h"
+    alerts:
+      - type: ntfy
+        send-on-resolved: true
+        failure-threshold: 3
+        success-threshold: 5
   - name: openbao bao3
     group: Secrets
     url: "https://bao3.vaderrp.com:8200/v1/sys/health?standbyok=true"
