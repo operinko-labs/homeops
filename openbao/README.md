@@ -52,7 +52,7 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   4. `just openbao apply-node <n>` again: OpenBao starts.
 - **DNS:** edge-dns-sync owns the records (`dns_records` in `forge/config/edge/routes.yaml`, applied by
   `just forge apply-edge`): A `bao1/2/3` → the node IPs, and three A records for `bao` → all three.
-- **UniFi:** a fixed-IP reservation for each node's MAC (bao1 `BC:24:11:9A:8C:43`, bao3 `bc:24:11:89:99:56`).
+- **UniFi:** a fixed-IP reservation for each node's MAC (bao1 `BC:24:11:9A:8C:43`, bao2 `BC:24:11:28:DA:23`, bao3 `bc:24:11:89:99:56`).
 
 ## Snapshots
 
