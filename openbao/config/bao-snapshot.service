@@ -1,0 +1,14 @@
+[Unit]
+Description=Hourly OpenBao Raft snapshot to S3 (active node only)
+Wants=network-online.target
+After=network-online.target openbao.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bao-snapshot
+# rclone runs on environment-only remotes; an empty config keeps it from looking under /root.
+Environment=RCLONE_CONFIG=/dev/null
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

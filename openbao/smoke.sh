@@ -108,7 +108,16 @@ check_auth() {
 
 check_snapshot() {
     [[ "${BAO_SNAPSHOT_CHECK:-}" == 1 ]] || { echo "SKIP snapshot check (BAO_SNAPSHOT_CHECK unset)"; return; }
-    echo "SKIP snapshot check (added in Task 7)"
+    # Read through bao1, whose snapshot-s3.env holds the bucket credential, so it never lands here.
+    local newest age
+    newest="$(ssh -o BatchMode=yes "root@${ip[1]}" 'set -a; . /etc/openbao/secrets/snapshot-s3.env; rclone lsjson snap:openbao-snapshots/hourly/' 2>/dev/null \
+        | jq -r 'map(.ModTime) | max // empty')"
+    if [[ -z "$newest" ]]; then
+        check "snapshot hourly newest" "none" "under 2h old"
+        return
+    fi
+    age=$(( $(date +%s) - $(date -d "$newest" +%s) ))
+    check "snapshot hourly newest" "$([[ "$age" -lt 7200 ]] && echo "under 2h old" || echo "${age}s old")" "under 2h old"
 }
 
 check_dns

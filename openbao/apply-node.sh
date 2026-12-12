@@ -86,6 +86,22 @@ if [[ ! -s /etc/openbao/tls/fullchain.pem ]]; then
     fi
 fi
 
+# --- hourly snapshots (all nodes; the script exits unless this node is active)
+install_file "$S/bao-snapshot.sh" /usr/local/bin/bao-snapshot 0755 root:root
+install_file "$S/bao-snapshot.service" /etc/systemd/system/bao-snapshot.service 0644 root:root
+install_file "$S/bao-snapshot.timer" /etc/systemd/system/bao-snapshot.timer 0644 root:root
+systemctl daemon-reload
+snap_missing=()
+for f in snapshot-s3.env snapshot-role-id snapshot-secret-id; do
+    [[ -s "/etc/openbao/secrets/$f" ]] || snap_missing+=("$f")
+done
+if [[ ${#snap_missing[@]} -eq 0 ]]; then
+    systemctl enable -q --now bao-snapshot.timer
+else
+    systemctl disable -q --now bao-snapshot.timer 2>/dev/null || true
+    echo "apply-node: snapshot timer off, missing in /etc/openbao/secrets: ${snap_missing[*]} (see openbao/README.md)"
+fi
+
 # --- start OpenBao only when it can come up
 missing=()
 [[ -s "/etc/openbao/unseal/${SEAL_KEY_ID}.key" ]] || missing+=("seal key: just openbao place-secret <n> seal-key")

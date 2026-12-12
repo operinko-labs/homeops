@@ -53,3 +53,22 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
 - **DNS:** edge-dns-sync owns the records (`dns_records` in `forge/config/edge/routes.yaml`, applied by
   `just forge apply-edge`): A `bao1/2/3` → the node IPs, and three A records for `bao` → all three.
 - **UniFi:** a fixed-IP reservation for each node's MAC (bao1 `BC:24:11:9A:8C:43`, bao3 `bc:24:11:89:99:56`).
+
+## Snapshots
+
+`bao-snapshot.timer` runs at :15 every hour on every node. `bao-snapshot` exits unless its own node answers `/v1/sys/health` with 200, which only the active node does. The active node logs in with the AppRole `snapshot`, saves a Raft snapshot and uploads it to the bucket `openbao-snapshots` on `s3.vaderrp.com:9000`:
+
+- `hourly/<yyyymmddThhmmZ>.snap`, kept 7 days
+- `daily/<yyyy-mm-dd>.snap`, the first one each UTC day, kept 30 days
+
+`minio-gdrive-sync` copies the bucket offsite. Each run pings the Healthchecks check "OpenBao snapshots" (cron `15 * * * *` UTC, 2 h grace, Local ntfy); a standby node never pings.
+
+The bucket lives on TrueNAS native S3: owner `s3-openbao` (uid from `user.query`), with `s3-gdrive` granted `READONLY`. Its key is in `/mnt/Nakkiallas/s3/ops/creds.env` (root 600) as `OPENBAO_SNAPSHOT_AK`/`OPENBAO_SNAPSHOT_SK`. Each node holds three root 0400 files in `/etc/openbao/secrets/`:
+
+- `snapshot-s3.env`: rclone `RCLONE_CONFIG_SNAP_*` variables plus `PING_URL`
+- `snapshot-role-id`
+- `snapshot-secret-id`: one per node, from `bao write -f auth/approle/role/snapshot/secret-id`
+
+Write them with `just openbao place-secret <n> <file>`, streaming each value from its source (the TrueNAS creds file, the Healthchecks check URL, `bao`) so none is printed. Then run `just openbao apply-node <n>`, which enables the timer once all three exist. The AppRole only accepts logins from the three node addresses.
+
+Check: `BAO_SNAPSHOT_CHECK=1 just openbao smoke` reads the newest `hourly/` object through bao1.

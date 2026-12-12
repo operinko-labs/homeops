@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly OpenBao Raft snapshot
+
+[Timer]
+# :15, clear of the kopiur backups on the hour.
+OnCalendar=*-*-* *:15:00
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

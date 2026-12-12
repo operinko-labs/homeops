@@ -73,7 +73,7 @@ apply-node n:
     for t in openbao.hcl nftables.conf; do
         just openbao render {{ n }} $t.j2 | ssh root@$ip "umask 077; cat > /root/.homeops-staging/$t"
     done
-    cd {{ openbao_dir }} && scp -q config/bao-cert-sync.sh config/bao-cert-sync.service config/bao-cert-sync.timer apply-node.sh root@$ip:/root/.homeops-staging/
+    cd {{ openbao_dir }} && scp -q config/bao-cert-sync.sh config/bao-cert-sync.service config/bao-cert-sync.timer config/bao-snapshot.sh config/bao-snapshot.service config/bao-snapshot.timer apply-node.sh root@$ip:/root/.homeops-staging/
     ssh root@$ip "OPENBAO_VERSION='${OPENBAO_VERSION#v}' NODE_NAME='bao{{ n }}' SEAL_KEY_ID='{{ seal_key_id }}' bash /root/.homeops-staging/apply-node.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
 
 [doc('Write a secret from stdin to a node, never echoed: just openbao place-secret 1|2|3 seal-key|snapshot-role-id|snapshot-secret-id|snapshot-s3.env')]
