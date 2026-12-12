@@ -40,11 +40,6 @@ spec:
       # talos-cluster key from the node addresses 192.168.7.21-27, set on the
       # catalog zone that vaderrp.com inherits from.
       - --rfc2136-tsig-axfr
-      # The edge LXC's own edge-dns-sync manages these now; they still carry
-      # this instance's ownership TXT from when they were cluster routes, and
-      # with the zone visible it would delete their A records.
-      - --exclude-domains=technitium.vaderrp.com
-      - --exclude-domains=vaultwarden.vaderrp.com
       # external-dns sends TTL 0 when unset, which Technitium stores
       # faithfully — so every lookup of these names bypasses every
       # cache. This floor makes them cacheable (gateway VIPs, effectively static).
