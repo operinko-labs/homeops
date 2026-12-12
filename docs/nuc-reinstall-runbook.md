@@ -175,9 +175,15 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    `ssh root@192.168.3.91 'cat /root/nuc-backup-*.tgz' | ssh root@192.168.3.90 'cat > /root/nuc-backup.tgz'`, then on
    the NUC `mkdir /root/old && tar xzf /root/nuc-backup.tgz -C /root/old`.
 3. **Packages:**
-   1. `rm /etc/apt/sources.list.d/*`, then copy back the old `*.sources` (not the `.bak`/`.dpkg-old` files) from
-      `/root/old/etc/apt/sources.list.d/`.
-   2. `apt update && apt full-upgrade`, so the NUC matches meanie's `pveversion`.
+   1. Run the community-scripts post-install helper:
+      `bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/tools/pve/post-pve-install.sh)"`
+      - **Yes:** correct the PVE sources, disable the enterprise repo, enable no-subscription, add the test repo
+        (`pve-test`, as before), disable the subscription nag, and update.
+      - **No to disabling HA or Corosync.** The node joins a cluster in P6, and HA comes later.
+      - **No reboot yet.** Step 6 reboots anyway.
+   2. Compare with the old sources: `ls /etc/apt/sources.list.d/ /root/old/etc/apt/sources.list.d/`. Both should
+      have `debian`, `proxmox`, `pve-test`, `ceph` and a disabled `pve-enterprise` (ignore the old
+      `.bak`/`.dpkg-old` files). `pveversion` matches meanie's.
    3. `apt install openvswitch-switch corosync-qdevice nut-client prometheus-node-exporter smartmontools`
 4. **Restore the files:**
    - `/etc/nut/{nut.conf,upsmon.conf,upssched.conf}`, then `systemctl restart nut-monitor`;
