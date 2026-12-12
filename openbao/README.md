@@ -9,7 +9,7 @@ Three OpenBao nodes outside Kubernetes form one Raft cluster. Clients use
 | Host | Where | VMID | IP | Role |
 |---|---|---|---|---|
 | bao1 | meanie (LXC) | 140 | 192.168.7.40 | OpenBao Raft voter |
-| bao2 | NUC (LXC) | tbd | 192.168.7.41 | OpenBao Raft voter |
+| bao2 | NUC (LXC) | 107 | 192.168.7.41 | OpenBao Raft voter |
 | bao3 | TrueNAS (VM) | 8 | 192.168.7.42 | OpenBao Raft voter |
 
 The addresses sit inside the Node VLAN's DHCP pool (.6-.191), like the forge
@@ -28,7 +28,7 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   --nameserver "192.168.5.8 192.168.5.9" --searchdomain vaderrp.com --rootfs rpool-zfs:8 --cores 1 --memory 1024
   --swap 512 --onboot 1 --ssh-public-keys <root keys of LXC 133, `ssh-` lines only>`, then
   `apt-get install openssh-server` inside. nftables works in the unprivileged container.
-- **bao2 (NUC LXC):** the same, on the NUC's storage. `update-lxcs` covers meanie only, so bao2's OS updates
+- **bao2 (NUC LXC 107):** the same command with `107`, `--hostname bao2`, `ip=192.168.7.41/24` and `--tags 7.41` (the NUC has the same `node` vnet and `rpool-zfs` storage; download the template first with `pveam download local debian-13-standard_13.6-1_amd64.tar.zst`). `update-lxcs` covers meanie only, so bao2's OS updates
   are manual.
 - **bao3 (TrueNAS VM id 8):** Debian 13 generic cloud image on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3`,
   1 vCPU, 1024 MiB, UEFI, autostart, VirtIO NIC on `br7` (Node VLAN) with MAC `bc:24:11:89:99:56`.
