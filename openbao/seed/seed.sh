@@ -92,7 +92,8 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" '
     }' "$shm/map.json" >"$shm/want.json"
 rm -f "$shm/bw.json" "$shm/sops.json"
 
-# --- what KV holds now
+# --- what KV holds now (list errors are ignored below, so check the token first)
+bao token lookup >/dev/null
 list() {
     { bao list -format=json "$kv/metadata/$1" 2>/dev/null || true; } | jq -r '.[]?' | while read -r k; do
         if [[ $k == */ ]]; then list "$1$k"; else echo "$1$k"; fi

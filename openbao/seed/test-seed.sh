@@ -104,5 +104,9 @@ expect "check reports ALSO-DIFF" "$out" '^ALSO-DIFF shapes/app#plain .*shapes\.s
 expect "check reports EXTRA" "$out" '^EXTRA stray#x$' 1
 expect "check prints no values" "$out" 'tampered|just-a-line|something-else' 0
 
+set +e; out=$(BAO_TOKEN=not-a-token "$seed" --check "$shm/map.yaml" 2>&1); rc=$?; set -e
+[[ $rc != 0 ]] && pass "check fails on a bad token" || fail "check fails on a bad token"
+expect "a bad token is not reported as MISSING fields" "$out" '^MISSING ' 0
+
 echo "---"
 if [[ $fails -eq 0 ]]; then echo "test-seed: all passed"; else echo "test-seed: $fails failed"; exit 1; fi

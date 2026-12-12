@@ -104,6 +104,9 @@ check_auth() {
     check "eso login" "$([[ -n "$etok" ]] && echo ok || echo failed)" ok
     check "eso reads canary" "$(BAO_TOKEN="$etok" bao kv get -mount=kv -field=value infra/canary >/dev/null 2>&1 && echo ok || echo failed)" ok
     check "eso cannot write" "$(BAO_TOKEN="$etok" bao kv put -mount=kv infra/canary-write x=1 >/dev/null 2>&1 && echo allowed || echo denied)" denied
+    # Off-cluster secrets and the deploy key are for operators' recipes, never External Secrets.
+    check "eso cannot read infra" "$(BAO_TOKEN="$etok" bao kv get -mount=kv infra/talos >/dev/null 2>&1 && echo allowed || echo denied)" denied
+    check "eso cannot read cluster" "$(BAO_TOKEN="$etok" bao kv get -mount=kv cluster/flux-deploy-key >/dev/null 2>&1 && echo allowed || echo denied)" denied
 }
 
 check_snapshot() {

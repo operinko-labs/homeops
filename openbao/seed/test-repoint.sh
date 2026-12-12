@@ -35,5 +35,12 @@ else
 fi
 diff -r "$data/unmapped" "$tmp/unmapped" >/dev/null && pass "unmapped run changes no file" || fail "unmapped run changes no file"
 
+cp -r "$data/noprop" "$tmp/noprop"
+if out=$("$here/repoint.sh" "$tmp/noprop" 2>&1); then fail "a ref without property exits 1"; else pass "a ref without property exits 1"; fi
+diff -r "$data/noprop" "$tmp/noprop" >/dev/null && pass "a ref without property changes no file" || fail "a ref without property changes no file"
+
+set +e; out=$("$here/repoint.sh" "$tmp/does-not-exist" 2>&1); rc=$?; set -e
+[[ $rc == 2 ]] && grep -q 'not found' <<<"$out" && pass "a missing path exits 2" || fail "a missing path exits 2 (exit $rc): $out"
+
 echo "---"
 if [[ $fails -eq 0 ]]; then echo "test-repoint: all passed"; else echo "test-repoint: $fails failed"; exit 1; fi

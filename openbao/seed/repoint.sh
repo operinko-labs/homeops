@@ -20,6 +20,9 @@ yq -o json "$map" | jq '
      | {key: "\(.bw)/\(.property)", value: {path: $e.path, field: $e.field}}] | from_entries' >"$tmp/lookup.json"
 
 for p in "$@"; do
+    [[ -e $p ]] || { echo "repoint: not found: $p" >&2; exit 2; }
+done
+for p in "$@"; do
     if [[ -d $p ]]; then find "$p" -type f -name '*.yaml'; else echo "$p"; fi
 done | sort -u >"$tmp/files"
 
@@ -44,8 +47,10 @@ jq -s --slurpfile lookup "$tmp/lookup.json" '
                            elif .store == "bitwarden-notes" then "note" else .prop end)"
         | .to = $lookup[0][.ref])' "$tmp/refs.jsonl" >"$tmp/refs.json"
 
-if jq -e 'map(select(.to == null)) | length > 0' "$tmp/refs.json" >/dev/null; then
+# OpenBao needs a property to pick one field; a ref without one would read the whole path.
+if jq -e 'map(select(.to == null or .pline == 0)) | length > 0' "$tmp/refs.json" >/dev/null; then
     jq -r '.[] | select(.to == null) | "repoint: unmapped \(.file): \(.ref)"' "$tmp/refs.json" >&2
+    jq -r '.[] | select(.to != null and .pline == 0) | "repoint: no remoteRef.property (add it first) \(.file): \(.key)"' "$tmp/refs.json" >&2
     echo "repoint: nothing changed" >&2
     exit 1
 fi
@@ -65,15 +70,17 @@ while read -r f; do
         my %e;
         open(my $fh, "<", $ENV{EDITS}) or die "$!\n";
         while (<$fh>) { chomp; my ($l, $k, $o, $n) = split /\t/; push @{ $e{$l} }, [$k, $o, $n]; }
+        my $file = $ARGV[0];
         while (<>) {
-            for my $x (@{ $e{$.} // [] }) {
+            for my $x (@{ delete $e{$.} // [] }) {
                 my ($k, $o, $n) = @$x;
                 s/(\b\Q$k\E:\s*(?:&[\w-]+\s+)?)(["\x27]?)\Q$o\E\2(?=[\s,}]|$)/$1$n/
-                    or die "repoint: no $k \"$o\" on line $. of $ARGV\n";
+                    or die "repoint: no $k \"$o\" on line $. of $file\n";
             }
             s/(\bname:\s*)(["\x27]?)bitwarden-(?:fields|login|notes)\2(?=[\s,}]|$)/$1openbao/g;
             print;
-        }' "$f" >"$tmp/out.$n"
+        }
+        die "repoint: edits left over on lines " . join(",", sort { $a <=> $b } keys %e) . " of $file\n" if %e;' "$f" >"$tmp/out.$n"
     echo "$f" >"$tmp/target.$n"
 done <"$tmp/files"
 

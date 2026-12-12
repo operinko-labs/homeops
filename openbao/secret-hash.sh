@@ -18,9 +18,10 @@ file="$dir/$ns.sha256"
 targets() {
     kubectl -n "$ns" get externalsecrets -o json | jq -r '.items[] | .spec.target.name // .metadata.name' | sort -u
 }
-hash_of() { # the sha256 of one Secret's sorted data, or "absent"
+hash_of() { # the sha256 of one Secret's sorted data, or "absent"; a kubectl error fails
     local json
-    if json=$(kubectl -n "$ns" get secret "$1" -o json 2>/dev/null); then
+    json=$(kubectl -n "$ns" get secret "$1" --ignore-not-found -o json) || return 1
+    if [[ -n $json ]]; then
         jq -S '.data // {}' <<<"$json" | sha256sum | cut -d' ' -f1
     else
         echo absent
@@ -31,7 +32,7 @@ case $mode in
     snapshot)
         umask 077
         mkdir -p "$dir"
-        targets | while read -r s; do echo "$s $(hash_of "$s")"; done >"$file.tmp"
+        targets | while read -r s; do h=$(hash_of "$s"); echo "$s $h"; done >"$file.tmp"
         mv "$file.tmp" "$file"
         echo "snapshot: $(wc -l <"$file") Secrets in $ns"
         ;;
@@ -40,8 +41,8 @@ case $mode in
         bad=0
         while read -r s h; do
             now=$(hash_of "$s")
-            if [[ $now == "$h" ]]; then echo "SAME $s"
-            elif [[ $now == absent ]]; then echo "GONE $s"; bad=1
+            if [[ $now == absent ]]; then echo "GONE $s"; bad=1
+            elif [[ $now == "$h" ]]; then echo "SAME $s"
             else echo "CHANGED $s"; bad=1; fi
         done <"$file"
         exit "$bad"
