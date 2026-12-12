@@ -81,6 +81,17 @@ Check: `BAO_SNAPSHOT_CHECK=1 just openbao smoke` reads the newest `hourly/` obje
 
 Last passed: 2026-12-12, `hourly/20261212T2025Z.snap`.
 
+## High availability
+
+Tested 2026-12-12 with all three nodes in:
+
+- **Leader stopped** (`systemctl stop openbao` on bao3): bao1 took over in 2 s, and reads through `bao.vaderrp.com` kept working. `OpenBaoDown` fired for bao3 alone after 5.5 min and cleared 48 s after it started again.
+- **Node rebooted**, each coming back unsealed from its key file with no one touching it: bao1 (meanie host reboot); bao3 (VM) unsealed after 21 s and was back in step after 38 s; bao2 (the leader) unsealed after 12 s and was back after 29 s, with bao1 taking over. No canary read failed during either reboot.
+- **Certificate renewed** (`edge-cert-renew bao --renew-force`, then `bao-cert-sync`): all three served the new serial within 40 s, with no OpenBao restart (`tls_auto_reload`).
+- **No-op `just openbao upgrade`**: standbys, then step-down, then the old leader; 57 of 57 canary reads succeeded during the run.
+
+The nodes are deliberately in no PBS backup job, and bao3's zvol has no snapshot task: a backup of the whole disk would hold the seal key next to the Raft data. The Raft snapshots are the backup, and a lost node is rebuilt (Runbooks).
+
 ## Runbooks
 
 `just openbao status` shows each node's health and the Raft peers. Every `bao` command below needs an admin login in WSL (`bao login -method=oidc`, or `-method=userpass username=breakglass` if Authentik is down).
@@ -110,7 +121,7 @@ The survivor is up but unsealed with no leader, and every request fails.
 
 ### Rebuild from nothing
 
-1. Provision three nodes and run `apply-node` on each (Provisioning). Place the seal key from Vaultwarden on every node: `printf %s '<base64>' | base64 -d | just openbao place-secret <n> seal-key`, or pipe it from `bw`. Then run `apply-node` again. bao1 starts uninitialised, and the others wait in `retry_join`.
+1. Provision three nodes and run `apply-node` on each (Provisioning). Place the seal key from Vaultwarden on every node: `read -rs k; printf %s "$k" | base64 -d | just openbao place-secret <n> seal-key; unset k` (paste at the silent prompt, so the key stays out of shell history), or pipe it from `bw`. Then run `apply-node` again. bao1 starts uninitialised, and the others wait in `retry_join`.
 2. On bao1: `bao operator init -recovery-shares=5 -recovery-threshold=3`. Use its throwaway root token for the next step only.
 3. `bao operator raft snapshot restore -force <newest.snap>`. Fetch the snapshot with `rclone` from `openbao-snapshots`, or from the Google Drive copy if TrueNAS is gone. The restore brings back the old data, recovery keys and auth config, so the new init's keys and root token become meaningless.
 4. bao2 and bao3 join and unseal. Log in with the old credentials (OIDC or breakglass), then `just openbao status`, `just openbao repoint-k8s` if the cluster changed, `just openbao configure` (idempotent) and `BAO_TOKEN=… just openbao smoke`.
