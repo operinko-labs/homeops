@@ -212,6 +212,20 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
        gateway 192.168.3.1
    ```
    Then `ifreload -a` and `ping -c3 192.168.3.91`.
+5. **Update the PM981a's firmware** from Dell 1530.2129 to 1530.5129 ("improved SSD data management to prevent data
+   integrity problems"), while the disk holds nothing but the fresh install. It has to happen now: over the USB
+   enclosure the JMS583 bridge passes SMART reads but not a firmware download.
+   1. The image is `~/pm981a-fw/15305129.bin` in WSL (1,310,720 bytes, SHA-256 `2558b20a4b18824846dcde7ef025795824951f5791385c2ec0d5db0071ba318d`).
+      It was cut from Dell's package G4GWG
+      (`downloads.dell.com/FOLDER08616185M/2/Samsung-PM981a-512GB-and-1TB-Solid-State-Drive-Firmware_G4GWG_WIN64_1530.5129_A00_01.EXE`,
+      SHA-256 `009a9414…3716` as Dell publishes it): it sits inside `MUP_PM981a_15305129.exe`, 512 bytes before its
+      `FW_IMAGE_META_SIGNATURE` header. Copy it over: `scp ~/pm981a-fw/15305129.bin root@192.168.3.90:/root/`.
+   2. On the NUC: `nvme fw-log /dev/nvme0` shows the active slot and `15302129`. `nvme-cli` comes with Proxmox.
+   3. `nvme fw-download /dev/nvme0 --fw=/root/15305129.bin`
+   4. `nvme fw-commit /dev/nvme0 --slot=2 --action=1` writes slot 2 and activates it at the next reset, so slot 1
+      keeps 15302129. If the drive rejects the image, it says so here and the old firmware stays active: skip the
+      rest of this step.
+   5. `reboot`, then `smartctl -i /dev/nvme0` shows firmware `15305129` and `zpool status rpool` is clean.
 
 ## P5. Base configuration
 
