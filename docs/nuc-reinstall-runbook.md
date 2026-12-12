@@ -49,8 +49,8 @@ from 2026-12-12; re-check them in P0.
   - `/etc/cron.d/healthchecks-heartbeat` (a ping every 5 min);
   - `smartmontools`;
   - `zfs_arc_max=2487222272` and two blacklists in `/etc/modprobe.d`;
-  - nginx proxying :80/:443 to the web UI. The edge routes `proxmox.vaderrp.com` straight to :8006, so nginx is
-    optional.
+  - nginx proxying :80/:443 to the web UI with the node's Let's Encrypt certificate (ACME through the `vaderrp`
+    plugin). `https://proxmox.vaderrp.com/` depends on it; P6.7 restores it.
 - **etcd** has three members: talos1 (192.168.7.21), talos2 (.22), talos3 (.23). Talos is pinned to `v1.14.7` in
   `talos/talenv.yaml`.
 - **References elsewhere:** Homepage and the edge keep pointing at `proxmox.vaderrp.com` / 192.168.3.90, which do not
@@ -263,17 +263,6 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    - `/etc/default/prometheus-node-exporter`;
    - `/etc/modprobe.d/*`, then `update-initramfs -u -k all`;
    - `/etc/hosts` without the stale `pqd` line;
-   - **nginx and the certificate**, which `https://proxmox.vaderrp.com/` depends on (its A record points at the NUC,
-     not the edge). nginx proxies :80/:443 to pveproxy on :8006 with the node's Let's Encrypt certificate, and ACME
-     renews it through the cluster's `vaderrp` plugin:
-     ```sh
-     pvenode config set --acme account=default --acmedomain0 proxmox.vaderrp.com,plugin=vaderrp
-     pvenode cert set /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.pem /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.key --force 1
-     systemctl restart pveproxy   # cert set --restart didn't take on 2026-12-12
-     apt install nginx && install -m 644 /root/old/etc/nginx/sites-available/default /etc/nginx/sites-available/default
-     nginx -t && systemctl restart nginx
-     ```
-     If the old certificate has expired, `pvenode acme cert order` instead of `cert set`.
 5. **Restore the OVS network.** On 2026-12-12 this ran remotely as a `systemd-run` script that did steps 2 and 3,
    pinged the gateway and meanie, and on failure put `/root/interfaces.installer` back, ran
    `ovs-vsctl --if-exists del-br vmbr0; ifreload -a`, and rebooted if even that left it offline. By hand, at the
@@ -316,6 +305,18 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
 6. **SSH:** `ssh root@192.168.3.90 true` from WSL, and `ssh proxmox true` from meanie. Migrations check the host key
    against `/etc/pve/nodes/proxmox/ssh_known_hosts`, which the join fills in; a plain `ssh proxmox` on meanie reads
    `/root/.ssh/known_hosts`, so add the NUC's new key there after checking its fingerprint.
+7. **nginx and the certificate**, which `https://proxmox.vaderrp.com/` depends on (its A record points at the NUC,
+   not the edge). This comes after the join: `pvecm add` replaces the node's `/etc/pve`, so a certificate or ACME
+   setting written before it is lost. The old files are still in `/root/old`. nginx proxies :80/:443 to pveproxy on
+   :8006 with the node's Let's Encrypt certificate, and ACME renews it through the cluster's `vaderrp` plugin:
+   ```sh
+   pvenode config set --acme account=default --acmedomain0 proxmox.vaderrp.com,plugin=vaderrp
+   pvenode cert set /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.pem /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.key --force 1
+   systemctl restart pveproxy   # cert set --restart didn't take on 2026-12-12
+   apt install nginx && install -m 644 /root/old/etc/nginx/sites-available/default /etc/nginx/sites-available/default
+   nginx -t && systemctl restart nginx
+   ```
+   If the old certificate has expired, `pvenode acme cert order` instead of `cert set`.
 
 ## P7. Guests back
 
