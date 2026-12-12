@@ -199,3 +199,7 @@ upgrade:
     just openbao apply-node $leader
     wait_ready $leader
     just openbao status
+
+[doc('Draft the OpenBao seed map from live ExternalSecrets and SOPS key names (prints YAML)')]
+seed-inventory:
+    bash {{ openbao_dir }}/seed/inventory.sh
