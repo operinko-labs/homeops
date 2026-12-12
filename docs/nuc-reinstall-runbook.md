@@ -9,6 +9,9 @@ HA with ZFS replication becomes possible.
 Commands run as root on the host named in each phase. "WSL" means the homeops checkout in WSL. The facts below come
 from 2026-12-12; re-check them in P0.
 
+For the next disk swap, the reinstall is no longer needed: [Next time: mirror the pool onto the new disk](#next-time-mirror-the-pool-onto-the-new-disk)
+moves the running system to a new NVMe without leaving the cluster.
+
 ## Facts this runbook relies on
 
 - **Hardware:** Intel NUC11ATBPE (Pentium Silver N6005, 4 cores, 24 GB). One internal M.2 2280 slot, PCIe Gen3.
@@ -352,3 +355,63 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
   writes.
 - **Old disks:** the SN750 and its enclosure are free (replace the cable before reusing them). Keep the 980 until
   nothing is missing, then wipe it.
+
+## Next time: mirror the pool onto the new disk
+
+Since 2026-12-12 the NUC's root is a single-disk ZFS pool with its ESP on the same disk, so it can move to a new
+NVMe while Proxmox keeps running. ZFS mirrors the pool onto the new disk, `proxmox-boot-tool` makes it bootable, and
+the disks swap during one short shutdown. Node name, IP, cluster membership, certificates, nginx and guests all stay
+as they are, so P2–P7 don't apply. The layout on 2026-12-13:
+
+- `nvme0n1`, the PM981a, 953.9 GB: p1 BIOS boot (1007 KiB), p2 ESP (1 GiB, `6306-C621`, the only entry in
+  `/etc/kernel/proxmox-boot-uuids`), p3 ZFS (952.9 GiB, sectors 2099200–2000409230).
+- `rpool` on `/dev/disk/by-id/nvme-eui.344758304db123250025384600000001-part3`, 13.6 GB allocated, `ashift=12`,
+  `autoexpand=off`.
+- systemd-boot: UEFI entries `Linux Boot Manager` and `UEFI OS` (the fallback `\EFI\BOOT\BOOTX64.EFI`).
+
+Needs:
+
+- A new NVMe **at least as large as the PM981a**: `zpool attach` refuses a smaller device. For a smaller disk, use
+  the reinstall above or `zfs send | zfs receive`.
+- A USB enclosure for the new disk while it mirrors. The StarTech one holds the Ventoy rescue drive, and its cable
+  drops at a touch; a dropped link mid-resilver only restarts the resilver, but a second enclosure is simpler.
+- The new disk's firmware and SMART checked first, as in P0 and P4.5.
+
+Steps, on the NUC unless noted:
+
+1. **Find the new disk:** `lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN` shows it as `sdX` with `TRAN` `usb`. Use its
+   `/dev/disk/by-id/usb-…` names below, and double-check the serial: every later step writes to it.
+2. **Copy the partition table, then give the copy new GUIDs:**
+   ```sh
+   sgdisk /dev/nvme0n1 -R /dev/sdX   # replicate nvme0n1's table onto sdX
+   sgdisk -G /dev/sdX
+   ```
+   For a larger disk, stretch p3 to the end before the attach:
+   `sgdisk -d 3 -n 3:2099200:0 -t 3:BF01 /dev/sdX`.
+3. **Mirror the pool:**
+   ```sh
+   zpool attach rpool /dev/disk/by-id/nvme-eui.344758304db123250025384600000001-part3 /dev/disk/by-id/usb-<new>-part3
+   ```
+   `zpool status rpool` shows the resilver; it copies only allocated data, minutes for ~14 GB. Wait for `mirror-0`
+   with both members `ONLINE` and `resilvered … with 0 errors`.
+4. **Make the new disk bootable:** `proxmox-boot-tool format /dev/sdX2`, then `proxmox-boot-tool init /dev/sdX2`.
+   `proxmox-boot-tool status` lists both ESPs with the current kernels.
+5. **Scrub:** `zpool scrub rpool`, then `zpool status rpool` shows 0 errors.
+6. **Prepare the shutdown.** talos2 goes down with the NUC, the same exposure as P1 for a much shorter window:
+   silence alerts (P1.1), snapshot etcd (P1.2), drain talos2 (P1.3.1) and `qm shutdown 103`. Move ns2 and Vaultwarden
+   to meanie (P1.4), or accept them being down for the swap: ns1 holds the DNS VIP meanwhile. No vzdump is needed;
+   the pool moves with the disk.
+7. **Swap the disks:** `shutdown -h now`, put the new disk in the M.2 slot and keep the old one aside, then power on.
+   The pool stays mirrored through the swap, so the old disk is a working fallback until step 8. If the NUC doesn't
+   boot on its own, pick the NVMe in the F10 boot menu, then tidy the entries with `efibootmgr`.
+8. **Drop the old disk from the pool and the boot list:**
+   ```sh
+   zpool status rpool            # DEGRADED, the old member UNAVAIL; note its name or GUID
+   zpool detach rpool <old member>
+   proxmox-boot-tool clean       # forgets the missing ESP
+   proxmox-boot-tool status      # one ESP, the new disk's
+   ```
+   For a larger disk: `zpool online -e rpool /dev/disk/by-id/nvme-<new>-part3`. The new disk's by-id name is now
+   `nvme-…`; ZFS finds pool members by label, so the change of path needs nothing.
+9. **Bring talos2 back:** `qm start 103` if it isn't running, `kubectl uncordon talos2`, check etcd as in P7, move
+   ns2 and Vaultwarden back if they moved, and expire the silences.
