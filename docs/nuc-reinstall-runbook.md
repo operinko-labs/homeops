@@ -21,8 +21,8 @@ from 2026-12-12; re-check them in P0.
 - **New disk:** a **PM981a 1 TB**, Dell OEM (`MZVLB1T0HBLR-000D1`, SN `S4GXNF0MB12325`, made 2019-11, FW 15302129).
   Its PSID is on the label: the photo is the only copy needed for a PSID revert.
 - **Write load:** about 150 GB/day since the last boot (2026-10-03), so 600 TBW lasts about ten years.
-- **Proxmox:** pve-manager 9.3.1 on meanie since its 2026-12-12 upgrade (9.2.26 on the NUC), so the 9.3-1 ISO matches. Same apt sources on both: `debian`, `proxmox`,
-  `pve-test`, `pve-enterprise`, `ceph`.
+- **Proxmox:** pve-manager 9.3.1 on meanie since its 2026-12-12 upgrade (9.2.26 on the NUC), so the 9.3-1 ISO matches. Same apt sources on both: `debian` and `proxmox`
+  (no-subscription) enabled; `pve-test`, `pve-enterprise` and `ceph` present but disabled.
 - **Cluster:** `Home` = meanie (nodeid 2, 192.168.3.91) + proxmox (nodeid 1, 192.168.3.90) + a QDevice on the Pi
   (`192.168.0.215`, ffsplit). No HA resources, so losing quorum fences nothing.
 - **Guests on the NUC**, all on storage `local-data` (pool `rpool`, limited to node `proxmox`):
@@ -242,24 +242,18 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    `ssh root@192.168.3.91 'cat /root/nuc-backup-*.tgz' | ssh root@192.168.3.90 'cat > /root/nuc-backup.tgz'`, then on
    the NUC `mkdir /root/old && tar xzf /root/nuc-backup.tgz -C /root/old`.
 3. **Packages:**
-   1. Run the community-scripts post-install helper, pinned to the commit whose prompts this list was checked against
-      (`be59785`, 2026-11-28). Download it first and skim it, then run it:
+   1. Copy meanie's repo setup and nag patch (WSL). The community-scripts post-install helper does the same but is
+      interactive, so it can't run over a plain SSH command:
       ```sh
-      curl -fsSLo /root/post-pve-install.sh \
-        https://raw.githubusercontent.com/community-scripts/ProxmoxVE/be59785953c72b5f9bafd7aba24504f7be4aeaef/tools/pve/post-pve-install.sh
-      bash /root/post-pve-install.sh
+      ssh root@192.168.3.91 'tar czf - -C / etc/apt/sources.list.d/{ceph,debian,proxmox,pve-enterprise,pve-test}.sources \
+          etc/apt/apt.conf.d/no-nag-script usr/local/bin/pve-remove-nag.sh' \
+        | ssh root@192.168.3.90 'tar xzf - -C / && apt-get update && apt-get -y full-upgrade'
       ```
-      The prompts, by title:
-      - `SOURCES`, `PVE-ENTERPRISE` (disable), `PVE-NO-SUBSCRIPTION` (enable), `CEPH PACKAGE REPOSITORIES`, `PVETEST`
-        (enable, as before), `SUBSCRIPTION NAG` (disable), `UPDATE` (yes).
-      - `HIGH AVAILABILITY`: if it asks "Disable high availability?", answer **no**. Yes would stop `pve-ha-lrm` and
-        `pve-ha-crm` and then offer to disable Corosync, which the join in P6 needs. If it asks "Enable high
-        availability?" instead, yes is fine.
-      - `REBOOT`: **no**. Step 6 reboots anyway.
+      The nag hook calls `/usr/local/bin/pve-remove-nag.sh`; without it every apt run fails in `DPkg::Post-Invoke`.
    2. Compare with the old sources:
       `grep -H -E '^(Types|URIs|Suites|Components|Enabled):' /etc/apt/sources.list.d/*.sources` and the same on
       `/root/old/etc/apt/sources.list.d/*.sources` (ignore the old `.bak`/`.dpkg-old` files). The same repos should be
-      enabled, with `pve-enterprise` disabled. Then `apt update` runs cleanly, and `pveversion` on the NUC equals
+      enabled: `debian` and `proxmox` (no-subscription); `pve-test`, `pve-enterprise` and `ceph` disabled. Then `apt update` runs cleanly, and `pveversion` on the NUC equals
       `pveversion` on meanie.
    3. `apt install openvswitch-switch corosync-qdevice nut-client prometheus-node-exporter smartmontools`
 4. **Restore the files:**
@@ -269,21 +263,32 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    - `/etc/modprobe.d/*`, then `update-initramfs -u -k all`;
    - `/etc/hosts` without the stale `pqd` line;
    - nginx only if you still want :80/:443 on the host.
-5. **Restore the OVS network** at the console:
+5. **Restore the OVS network.** On 2026-12-12 this ran remotely as a `systemd-run` script that did steps 2 and 3,
+   pinged the gateway and meanie, and on failure put `/root/interfaces.installer` back, ran
+   `ovs-vsctl --if-exists del-br vmbr0; ifreload -a`, and rebooted if even that left it offline. By hand, at the
+   console:
    1. Check that `ip -br link` still shows `eno1` and `enxfc34972d20b8`.
    2. Copy `/root/old/etc/network/interfaces` into place. Keep its `source /etc/network/interfaces.d/*` line; the SDN
       file returns after the join.
    3. Delete the temporary Linux bridge first: ifupdown2 can't turn a live Linux bridge into an OVS bridge of the
       same name. `ip link del vmbr0.3; ip link del vmbr0; ifreload -a`
    4. `ip -br addr show inband` has 192.168.3.90 and MAC `42:11:5a:5e:5c:39`.
-6. **Reboot once at the console** and check that `inband` comes up with its address and MAC. This is the first boot of
+6. **Reboot once** and check that `inband` comes up with its address and MAC. This is the first boot of
    the MAC pin on the NUC. If it fails, comment out the `ovs_extra` line and `ifreload -a`.
 7. `proxmox-boot-tool status` lists one ESP, on the PM981a.
 
 ## P6. Join the cluster
 
-1. On the NUC: `pvecm add 192.168.3.91 --link0 192.168.3.90`. It asks for meanie's root password; check the
-   fingerprint.
+1. Join over SSH, so no password is needed (WSL):
+   ```sh
+   pub=$(ssh root@192.168.3.90 cat /root/.ssh/id_rsa.pub)
+   ssh root@192.168.3.91 "echo '$pub' >> /etc/pve/priv/authorized_keys"
+   ssh root@192.168.3.91 'cat /etc/ssh/ssh_host_*_key.pub' | sed 's/^/192.168.3.91,meanie /' \
+     | ssh root@192.168.3.90 'cat >> /root/.ssh/known_hosts'
+   ssh root@192.168.3.90 'pvecm add 192.168.3.91 --link0 192.168.3.90 --use_ssh 1'
+   ```
+   Then remove the old NUC's `root@proxmox` key from `/etc/pve/priv/authorized_keys` (back the file up first).
+   Without `--use_ssh`, `pvecm add` asks for meanie's root password and its fingerprint instead.
 2. On meanie: `pvecm status` shows 2 nodes, quorate.
 3. **SDN:** `pvesh set /cluster/sdn` applies it. The NUC then has `/etc/network/interfaces.d/sdn`, and
    `ip -br link show node` exists.
@@ -297,7 +302,9 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    On the NUC, `pvesm status` shows `rpool-zfs` and `local` active.
 5. **QDevice:** on meanie `pvecm qdevice setup 192.168.0.215 --force`. Then `pvecm status` shows 3 expected votes and
    the flags `Quorate Qdevice`.
-6. **SSH:** `ssh root@192.168.3.90 true` from WSL, and `ssh proxmox true` from meanie (migrations use it).
+6. **SSH:** `ssh root@192.168.3.90 true` from WSL, and `ssh proxmox true` from meanie. Migrations check the host key
+   against `/etc/pve/nodes/proxmox/ssh_known_hosts`, which the join fills in; a plain `ssh proxmox` on meanie reads
+   `/root/.ssh/known_hosts`, so add the NUC's new key there after checking its fingerprint.
 
 ## P7. Guests back
 
@@ -310,15 +317,17 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    4. `qm start 103`.
    5. WSL: `talosctl -n 192.168.7.21 etcd members` lists three members, and `talosctl -n 192.168.7.22 service etcd`
       is Running. talos2 catches up from the leader by itself.
-   6. WSL: `kubectl uncordon talos2`, then `just talos apply-node talos2` in case its config in git changed since the
-      backup.
+   6. WSL, from a fresh-`main` worktree (`mise trust` it first, or `just` waits on a prompt):
+      `just talos apply-node 192.168.7.22 --dry-run`. The name `talos2` doesn't resolve from WSL. Apply without
+      `--dry-run` only if it shows changes. Then `kubectl uncordon talos2`.
    7. `kubectl get node talos2 --show-labels` is Ready and has `vaderrp.com/hypervisor=nuc`.
 2. **ns2 and Vaultwarden back** (on meanie):
    ```sh
    pct migrate 100 proxmox --restart
    pct migrate 102 proxmox --restart
    ```
-3. Expire the silences and resume the healthchecks check. The NUC's exporter target comes back on :9100.
+3. Expire the silences and resume the healthchecks check. The NUC's exporter target comes back on :9100
+   (Prometheus job `proxmox-hosts`, `instance="nuc"`).
 
 ## P8. Afterwards
 
