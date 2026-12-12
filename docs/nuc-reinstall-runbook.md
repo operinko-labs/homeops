@@ -149,12 +149,14 @@ no failure: a reboot of either one stops the control plane until it is back. Dur
 
 ## P2. Save the NUC's own configuration
 
-On the NUC, copy everything to meanie (the 980 also keeps the whole old system until it is wiped):
+Copy everything to meanie (the 980 also keeps the whole old system until it is wiped). Run it from WSL: the NUC's own
+root can't SSH to meanie by IP ("Host key verification failed"), because its known_hosts entry is under the alias
+`meanie`.
 
 ```sh
-qm config 103 > /root/vm-103.conf
-tar czf - /root/vm-103.conf /etc/network/interfaces /etc/hosts /etc/nut /etc/cron.d/healthchecks-heartbeat \
-    /etc/nginx /etc/modprobe.d /etc/default/prometheus-node-exporter /etc/apt/sources.list.d /etc/pve/nodes/proxmox \
+ssh root@192.168.3.90 'qm config 103 > /root/vm-103.conf && tar czf - /root/vm-103.conf /etc/network/interfaces \
+    /etc/hosts /etc/nut /etc/cron.d/healthchecks-heartbeat /etc/nginx /etc/modprobe.d \
+    /etc/default/prometheus-node-exporter /etc/apt/sources.list.d /etc/pve/nodes/proxmox' \
   | ssh root@192.168.3.91 "cat > /root/nuc-backup-$(date +%F).tgz"
 ```
 
@@ -220,12 +222,17 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
       (`downloads.dell.com/FOLDER08616185M/2/Samsung-PM981a-512GB-and-1TB-Solid-State-Drive-Firmware_G4GWG_WIN64_1530.5129_A00_01.EXE`,
       SHA-256 `009a9414…3716` as Dell publishes it): it sits inside `MUP_PM981a_15305129.exe`, 512 bytes before its
       `FW_IMAGE_META_SIGNATURE` header. Copy it over: `scp ~/pm981a-fw/15305129.bin root@192.168.3.90:/root/`.
-   2. On the NUC: `nvme fw-log /dev/nvme0` shows the active slot and `15302129`. `nvme-cli` comes with Proxmox.
-   3. `nvme fw-download /dev/nvme0 --fw=/root/15305129.bin`
-   4. `nvme fw-commit /dev/nvme0 --slot=2 --action=1` writes slot 2 and activates it at the next reset, so slot 1
-      keeps 15302129. If the drive rejects the image, it says so here and the old firmware stays active: skip the
-      rest of this step.
-   5. `reboot`, then `smartctl -i /dev/nvme0` shows firmware `15305129` and `zpool status rpool` is clean.
+   2. On the NUC: `sha256sum /root/15305129.bin` matches the hash above. `dpkg -l nvme-cli` shows it installed: it
+      comes with Proxmox as a dependency of `libpve-storage-perl` (otherwise `apt install nvme-cli`).
+   3. `nvme fw-log /dev/nvme0` shows the active slot (`afi`) and `15302129`.
+   4. `nvme fw-download /dev/nvme0 --fw=/root/15305129.bin`
+   5. `nvme fw-commit /dev/nvme0 --slot=2 --action=1` writes slot 2 and activates it at the next controller reset, so
+      slot 1 keeps 15302129. If the drive rejects the image, it says so here and the old firmware stays active: skip
+      the rest of this step.
+   6. `poweroff`, then power on: a warm reboot may not reset the NVMe controller. Then `nvme fw-log /dev/nvme0` shows
+      `afi : 0x2` and `15305129`, `smartctl -i /dev/nvme0` shows the same, and `zpool status rpool` is clean.
+      If it still runs 15302129, `nvme fw-commit /dev/nvme0 --slot=2 --action=2` and power-cycle once more. If even
+      that leaves it on the old firmware, carry on with it: nothing on the disk depends on the update.
 
 ## P5. Base configuration
 
