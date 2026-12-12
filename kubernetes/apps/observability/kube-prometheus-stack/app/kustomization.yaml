@@ -14,6 +14,8 @@ resources:
   - alertrules-storage.yaml
   - alertrules-talos-etcd.yaml
   - alertrules-workload-health.yaml
+  - prometheusrule-openbao.yaml
   - externalsecret-alertmanager-ntfy.yaml
   - grafanadashboard.yaml
+  - scrapeconfig-openbao.yaml
   - scrapeconfig-proxmox-hosts.yaml

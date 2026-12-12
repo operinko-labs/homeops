@@ -1,0 +1,59 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+# The OpenBao nodes outside the cluster (openbao/, scrapeconfig-openbao.yaml).
+# OpenBao keeps Vault's vault_ metric prefix. Its gauges carry a cluster label
+# that is "" until the node first unseals, and the sink keeps a gauge for 24h
+# after its last update, so each rule takes the max per instance rather than
+# trusting any single series.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: openbao-rules
+  namespace: observability
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: openbao
+      rules:
+        - alert: OpenBaoDown
+          expr: up{job="openbao"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao on {{ $labels.instance }} is down"
+            description: "Prometheus has not scraped {{ $labels.instance }} for 5 minutes. The other nodes keep serving if two of three are up; just openbao status shows which."
+
+        - alert: OpenBaoSealed
+          expr: max by (instance) (vault_core_unsealed{job="openbao"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "OpenBao on {{ $labels.instance }} is sealed"
+            description: "{{ $labels.instance }} is running but sealed. It unseals itself from /etc/openbao/unseal/; a sealed node means that key file is missing, unreadable or wrong."
+
+        - alert: OpenBaoNoLeader
+          expr: (sum(max by (instance) (vault_core_active{job="openbao"})) or vector(0)) < 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "OpenBao has no active node"
+            description: "No OpenBao node reports itself active, so nothing can write and External Secrets cannot log in. Raft needs two of three nodes up to elect a leader."
+
+        # The active node's peer count against the nodes Prometheus is told to
+        # scrape, so adding a node to scrapeconfig-openbao.yaml raises the bar.
+        - alert: OpenBaoRaftPeersMissing
+          expr: |-
+            max(
+              vault_raft_peers{job="openbao"}
+                and on (instance) (max by (instance) (vault_core_active{job="openbao"}) == 1)
+            ) < count(up{job="openbao"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao Raft has {{ $value }} peers, fewer than its nodes"
+            description: "A node is missing from the Raft configuration. bao operator raft list-peers shows which; a node that is back up rejoins through retry_join."

@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/scrapeconfig_v1alpha1.json
+# The OpenBao nodes (openbao/). Their listener serves /v1/sys/metrics without a
+# token (telemetry.unauthenticated_metrics_access) and 8200 is open to the Node
+# VLAN, where pod traffic leaves from. bao2 joins after the NUC reinstall.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: openbao
+spec:
+  jobName: openbao
+  scheme: HTTPS
+  metricsPath: /v1/sys/metrics
+  params:
+    format: ["prometheus"]
+  scrapeInterval: 60s
+  staticConfigs:
+    - targets: ["bao1.vaderrp.com:8200"]
+      labels:
+        instance: bao1
+    - targets: ["bao3.vaderrp.com:8200"]
+      labels:
+        instance: bao3
