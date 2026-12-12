@@ -124,3 +124,15 @@ status:
     export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
     for n in 1 2 3; do printf 'bao%s ' $n; curl -s -m 5 https://bao$n.vaderrp.com:8200/v1/sys/health?standbyok=true | jq -c '{initialized,sealed,standby,version}' || echo unreachable; done
     bao operator raft list-peers 2>/dev/null || echo "(log in to see Raft peers)"
+
+[doc('Create/update the Authentik OIDC client and give it to OpenBao (secret never printed)')]
+oidc-client:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    line=$(kubectl -n security exec -i deploy/authentik -- ak shell < {{ openbao_dir }}/authentik-oidc.py 2>/dev/null | grep '^OIDC ')
+    read -r _ id secret <<<"$line"
+    [[ -n "$id" && -n "$secret" ]] || { echo "oidc-client: Authentik did not return a client" >&2; exit 1; }
+    printf '%s' "$secret" | bao write auth/oidc/config oidc_client_secret=- oidc_client_id="$id" \
+        oidc_discovery_url=https://auth.vaderrp.com/application/o/openbao/ default_role=admin >/dev/null
+    echo "oidc-client: OpenBao uses Authentik client $id"
