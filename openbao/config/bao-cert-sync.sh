@@ -23,8 +23,9 @@ main() {
     rm -rf "${WORK}/new"
     mkdir -p "${WORK}/new" "${OUT}"
 
-    # BatchMode so an unknown edge host key fails outright instead of hanging.
-    if ! ssh -T -o BatchMode=yes -p "${SRC_PORT}" -i "${SSH_KEY}" "${SRC_HOST}" \
+    # BatchMode so an unknown edge host key fails outright instead of hanging;
+    # UpdateHostKeys=no because ProtectHome makes known_hosts read-only.
+    if ! ssh -T -o BatchMode=yes -o UpdateHostKeys=no -p "${SRC_PORT}" -i "${SSH_KEY}" "${SRC_HOST}" \
         | tar -xzf - -C "${WORK}/new"; then
         log "ERROR: could not fetch bundle from ${SRC_HOST}; leaving ${OUT} untouched"
         exit 1
