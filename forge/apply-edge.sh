@@ -296,5 +296,23 @@ done
 	exit 1
 }
 
+# A records in Technitium for every route host (edge-dns-sync); needs the
+# edge_dns_tsig_* keys in SOPS. Runs last so a DNS problem never blocks the
+# Traefik side; a failure still makes the apply exit non-zero.
+dns_rc=0
+install_file "$S/edge-dns-sync" /usr/local/bin/edge-dns-sync 0755 root:root
+install_file "$S/dns-sync.env" /etc/edge/dns-sync.env 0600 root:root
+install_file "$S/dns-sync.key" /etc/edge/dns-sync.key 0600 root:root
+if grep -q 'secret "' /etc/edge/dns-sync.key; then
+	apk info -e bind-tools >/dev/null 2>&1 || apk add -q --no-cache bind-tools
+	/usr/local/bin/edge-dns-sync || dns_rc=$?
+else
+	echo "edge-dns-sync: no edge_dns_tsig_secret in forge/secrets.sops.yaml; DNS sync off"
+fi
+
 if [ -n "$CHANGED" ]; then echo "changed:$CHANGED"; else echo "no changes"; fi
 rc-service traefik status
+[ "$dns_rc" = 0 ] || {
+	echo "apply-edge: edge-dns-sync failed (exit $dns_rc); Traefik is applied, DNS is not" >&2
+	exit "$dns_rc"
+}

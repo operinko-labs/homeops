@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Keep an A record in Technitium for every edge route host.
+
+Each host in /etc/edge/dns-sync.env's HOSTS gets `<host> A TARGET` in ZONE on
+DNS_SERVER, sent with nsupdate (RFC2136) and the TSIG key in
+/etc/edge/dns-sync.key. Ownership works like external-dns's TXT registry: a
+`_edge.<host> TXT "managed-by=edge"` record beside each A record marks it as
+ours.
+- A host with no record gets one.
+- A hand-made record already pointing at TARGET is adopted.
+- A record pointing anywhere else, or a CNAME, is left alone and reported.
+- An owned record whose route is gone is deleted.
+Deleting more than three at once needs --force. The current state comes from a
+TSIG-signed zone transfer. Run by apply-edge.sh after every apply; --dry-run
+prints the nsupdate script instead of sending it. Exits non-zero on any
+failure or conflict.
+"""
+import subprocess
+import sys
+from dataclasses import dataclass, field
+
+ENV = "/etc/edge/dns-sync.env"
+KEY = "/etc/edge/dns-sync.key"
+OWNER = "managed-by=edge"
+TTL = 3600
+MAX_DELETES = 3
+
+
+@dataclass
+class Plan:
+    create: list = field(default_factory=list)
+    adopt: list = field(default_factory=list)
+    fix: list = field(default_factory=list)
+    delete: list = field(default_factory=list)
+    conflicts: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+
+
+def parse_axfr(text):
+    """dig AXFR answer lines -> {name: {type: {rdata}}}; names lowercased, no trailing dot."""
+    if "Transfer failed" in text or "SOA" not in text:
+        sys.exit("edge-dns-sync: zone transfer failed (is the TSIG key allowed to transfer the zone?)")
+    recs = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith(";"):
+            continue
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        name, _ttl, _cls, rtype, rdata = parts
+        if rtype == "TXT":
+            rdata = rdata.strip().strip('"')
+        recs.setdefault(name.rstrip(".").lower(), {}).setdefault(rtype, set()).add(rdata.strip())
+    return recs
+
+
+def plan(hosts, recs, target, zone="vaderrp.com", force=False):
+    if not hosts:
+        sys.exit("edge-dns-sync: no hosts; refusing to treat that as 'delete everything'")
+    p = Plan()
+    owned = {n[len("_edge."):] for n, r in recs.items() if n.startswith("_edge.") and OWNER in r.get("TXT", ())}
+    wanted = []
+    for host in hosts:
+        host = host.lower()
+        if host != zone and not host.endswith("." + zone):
+            p.skipped.append(host)
+        else:
+            wanted.append(host)
+    for host in wanted:
+        r = recs.get(host, {})
+        others = set(r) - {"A"}
+        if host in owned:
+            if r.get("A") != {target}:
+                p.fix.append(host)
+        elif not r:
+            p.create.append(host)
+        elif r.get("A") == {target} and not others:
+            p.adopt.append(host)
+        else:
+            p.conflicts.append(host)
+    p.delete = sorted(owned - set(wanted))
+    if len(p.delete) > MAX_DELETES and not force:
+        sys.exit(f"edge-dns-sync: would delete {len(p.delete)} records ({', '.join(p.delete)}); rerun with --force")
+    return p
+
+
+def nsupdate_script(p, server, target, zone="vaderrp.com"):
+    lines = []
+    for h in p.create:
+        lines += [f"update add {h} {TTL} A {target}", f'update add _edge.{h} {TTL} TXT "{OWNER}"']
+    for h in p.adopt:
+        lines.append(f'update add _edge.{h} {TTL} TXT "{OWNER}"')
+    for h in p.fix:
+        lines += [f"update delete {h} A", f"update add {h} {TTL} A {target}"]
+    for h in p.delete:
+        lines += [f"update delete {h} A", f"update delete _edge.{h} TXT"]
+    if not lines:
+        return None
+    return "\n".join([f"server {server}", f"zone {zone}", *lines, "send"]) + "\n"
+
+
+def read_env(path):
+    vals = {}
+    with open(path) as f:
+        for line in f:
+            k, _, v = line.strip().partition("=")
+            if k and not k.startswith("#"):
+                vals[k] = v.strip('"')
+    return vals
+
+
+def main(argv):
+    cfg = read_env(ENV)
+    server, zone, target = cfg["DNS_SERVER"], cfg["ZONE"], cfg["TARGET"]
+    axfr = subprocess.run(["dig", "-k", KEY, f"@{server}", zone, "AXFR", "+noall", "+answer", "+time=10", "+tries=2"],
+                          capture_output=True, text=True)
+    p = plan(cfg["HOSTS"].split(), parse_axfr(axfr.stdout + axfr.stderr), target, zone, force="--force" in argv)
+    for h in p.skipped:
+        print(f"skipped {h}: not in {zone}")
+    for h in p.conflicts:
+        print(f"conflict {h}: has records edge does not own; left alone")
+    script = nsupdate_script(p, server, target, zone)
+    summary = " ".join(f"{k}={','.join(v)}" for k, v in
+                       (("created", p.create), ("adopted", p.adopt), ("fixed", p.fix), ("deleted", p.delete)) if v)
+    if script is None:
+        print("dns in sync")
+    elif "--dry-run" in argv:
+        print(script, end="")
+    else:
+        r = subprocess.run(["nsupdate", "-k", KEY], input=script, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"edge-dns-sync: nsupdate failed: {(r.stdout + r.stderr).strip()}")
+        print(f"dns {summary}")
+    return 1 if p.conflicts else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
