@@ -9,6 +9,9 @@
 #             allowlist (403 from outside).
 #   auth:     oidc = reachable from outside only through the Authentik login
 #             (LAN clients skip it); replaces lan-only for that route.
+#   dns:      false = edge-dns-sync leaves the name alone, because its
+#             Technitium A record points straight at the host on purpose.
+#             Every other host gets an A record to the edge from edge-dns-sync.
 #
 # Not carried over from NPMplus, so do not re-add without a reason:
 #   ilo, minio                           LAN DNS resolves straight to the host
@@ -104,18 +107,21 @@ edge_routes:
     expect: 401
   - name: proxmox
     host: proxmox.vaderrp.com
+    dns: false
     url: "https://192.168.3.90:8006"
     insecure: true
     auth: oidc
     expect: 200
   - name: truenas
     host: truenas.vaderrp.com
+    dns: false
     url: "https://192.168.0.221"
     insecure: true
     auth: oidc
     expect: 302
   - name: unifi
     host: unifi.vaderrp.com
+    dns: false
     url: "https://192.168.0.1"
     insecure: true
     auth: oidc

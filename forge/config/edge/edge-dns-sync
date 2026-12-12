@@ -8,7 +8,8 @@ DNS_SERVER, sent with nsupdate (RFC2136) and the TSIG key in
 ours.
 - A host with no record gets one.
 - A hand-made record already pointing at TARGET is adopted.
-- A record pointing anywhere else, or a CNAME, is left alone and reported.
+- A record pointing anywhere else, or a CNAME, is left alone and reported;
+  other types on the name (TXT, Technitium APP records) don't get in the way.
 - An owned record whose route is gone is deleted.
 Deleting more than three at once needs --force. The current state comes from a
 TSIG-signed zone transfer. Run by apply-edge.sh after every apply; --dry-run
@@ -74,15 +75,17 @@ def plan(hosts, recs, target, zone="vaderrp.com", force=False):
             wanted.append(host)
     for host in wanted:
         r = recs.get(host, {})
-        others = set(r) - {"A"}
-        if host in owned:
-            if others:
-                p.conflicts.append(host)
-            elif r.get("A") != {target}:
+        a = r.get("A", set())
+        # Only a CNAME (which can't share a name) or an A record of someone
+        # else's clashes; TXT, AAAA or Technitium APP records can sit beside ours.
+        if "CNAME" in r:
+            p.conflicts.append(host)
+        elif host in owned:
+            if a != {target}:
                 p.fix.append(host)
-        elif not r:
+        elif not a:
             p.create.append(host)
-        elif r.get("A") == {target} and not others:
+        elif a == {target}:
             p.adopt.append(host)
         else:
             p.conflicts.append(host)

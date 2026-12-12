@@ -70,6 +70,16 @@ class Plan(unittest.TestCase):
         p = plan(["cups.vaderrp.com", "tdarr.vaderrp.com", "myspeed.vaderrp.com"])
         self.assertEqual(p.adopt, ["cups.vaderrp.com"])
 
+    def test_other_record_types_beside_the_a_record_do_not_block_adoption(self):
+        axfr = with_records("cups.vaderrp.com. 3600 IN TYPE65282 \\# 4 01020304\n")
+        p = plan(["cups.vaderrp.com", "tdarr.vaderrp.com", "myspeed.vaderrp.com"], axfr)
+        self.assertEqual((p.adopt, p.conflicts), (["cups.vaderrp.com"], []))
+
+    def test_name_with_only_other_record_types_gets_an_a_record(self):
+        axfr = with_records("new.vaderrp.com. 3600 IN TXT \"hello\"\n")
+        p = plan(["new.vaderrp.com", "tdarr.vaderrp.com", "myspeed.vaderrp.com"], axfr)
+        self.assertEqual((p.create, p.conflicts), (["new.vaderrp.com"], []))
+
     def test_record_pointing_elsewhere_is_a_conflict_and_left_alone(self):
         p = plan(["grafana.vaderrp.com", "tdarr.vaderrp.com", "myspeed.vaderrp.com"])
         self.assertEqual(p.conflicts, ["grafana.vaderrp.com"])
