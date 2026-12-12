@@ -177,7 +177,7 @@ endpoints:
         send-on-resolved: true
         failure-threshold: 3
         success-threshold: 5
-  # OpenBao nodes (openbao/); standbyok makes a healthy standby answer 200. bao2 joins after the NUC reinstall.
+  # OpenBao nodes (openbao/); standbyok makes a healthy standby answer 200.
   - name: openbao bao1
     group: Secrets
     url: "https://bao1.vaderrp.com:8200/v1/sys/health?standbyok=true"
