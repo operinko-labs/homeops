@@ -91,3 +91,36 @@ place-secret n name:
         umask 077; tmp=\$(mktemp $(dirname $dest)/.place.XXXXXX); cat > \"\$tmp\"
         [ -s \"\$tmp\" ] || { rm -f \"\$tmp\"; echo 'empty secret refused' >&2; exit 1; }
         chown $owner \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" $dest; echo 'placed $dest'"
+
+[doc('Apply mounts, policies and auth methods (needs an admin login in WSL)')]
+configure:
+    bash {{ openbao_dir }}/configure.sh
+
+[doc('Point Kubernetes auth at the current cluster (after a rebuild or talosctl rotate-ca)')]
+repoint-k8s:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    host=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    [[ "$host" == "https://cluster.vaderrp.com:6443" ]] || { echo "kubectl points at $host, not the homeops cluster" >&2; exit 1; }
+    kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d \
+        | bao write auth/kubernetes/config kubernetes_host="$host" kubernetes_ca_cert=- disable_local_ca_jwt=true >/dev/null
+    echo "repoint-k8s: auth/kubernetes now trusts $host"
+
+[doc('Set the breakglass password (prompts; paste it from Vaultwarden)')]
+breakglass-password:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    read -rsp "breakglass password: " pw; echo
+    read -rsp "again: " pw2; echo
+    [[ -n "$pw" && "$pw" == "$pw2" ]] || { echo "empty or mismatched" >&2; exit 1; }
+    printf '%s' "$pw" | bao write auth/userpass/users/breakglass password=- token_policies=admin token_ttl=1h token_max_ttl=4h >/dev/null
+    echo "breakglass password set"
+
+[doc('Show OpenBao node health and Raft peers')]
+status:
+    #!/usr/bin/env bash
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    for n in 1 2 3; do printf 'bao%s ' $n; curl -s -m 5 https://bao$n.vaderrp.com:8200/v1/sys/health?standbyok=true | jq -c '{initialized,sealed,standby,version}' || echo unreachable; done
+    bao operator raft list-peers 2>/dev/null || echo "(log in to see Raft peers)"

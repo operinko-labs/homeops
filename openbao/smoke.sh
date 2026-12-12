@@ -88,8 +88,22 @@ check_firewall() {
 }
 
 check_auth() {
-    [[ -n "${BAO_TOKEN:-}" ]] || { echo "SKIP auth checks (BAO_TOKEN unset)"; return; }
-    echo "SKIP auth checks (added in Task 5)"
+    [[ -n "${BAO_TOKEN:-}" || -s "$HOME/.vault-token" ]] || { echo "SKIP auth checks (no BAO_TOKEN or ~/.vault-token)"; return; }
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    local peers jwt etok
+    peers="$(bao operator raft list-peers -format=json 2>/dev/null)"
+    check "raft voters" "$(jq -r '[.data.config.servers[] | select(.voter) | .node_id] | sort | join(",")' <<<"$peers" 2>/dev/null)" "bao1,bao2,bao3"
+    check "raft leaders" "$(jq '[.data.config.servers[] | select(.leader)] | length' <<<"$peers" 2>/dev/null)" 1
+    check "kv mount" "$(bao secrets list -format=json 2>/dev/null | jq -r '."kv/" | "\(.type) v\(.options.version)"')" "kv v2"
+    check "policies" "$(bao policy list -format=json 2>/dev/null | jq -r '[.[] | select(. == "admin" or . == "eso-read" or . == "snapshot")] | sort | join(",")')" "admin,eso-read,snapshot"
+    check "auth methods" "$(bao auth list -format=json 2>/dev/null | jq -r '[keys[]] | map(select(. != "token/")) | sort | join(",")')" "approle/,kubernetes/,oidc/,userpass/"
+    check "eso role ttl" "$(bao read -format=json auth/kubernetes/role/external-secrets 2>/dev/null | jq -r .data.token_ttl)" 600
+    # A real External Secrets login: its service-account JWT, through TokenReview, reading the canary.
+    jwt="$(kubectl create token external-secrets -n external-secrets --duration=10m 2>/dev/null)"
+    etok="$(bao write -field=token auth/kubernetes/login role=external-secrets jwt="$jwt" 2>/dev/null)"
+    check "eso login" "$([[ -n "$etok" ]] && echo ok || echo failed)" ok
+    check "eso reads canary" "$(BAO_TOKEN="$etok" bao kv get -mount=kv -field=value infra/canary >/dev/null 2>&1 && echo ok || echo failed)" ok
+    check "eso cannot write" "$(BAO_TOKEN="$etok" bao kv put -mount=kv infra/canary-write x=1 >/dev/null 2>&1 && echo allowed || echo denied)" denied
 }
 
 check_snapshot() {
