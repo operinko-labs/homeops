@@ -53,8 +53,9 @@ from 2026-12-12; re-check them in P0.
     optional.
 - **etcd** has three members: talos1 (192.168.7.21), talos2 (.22), talos3 (.23). Talos is pinned to `v1.14.7` in
   `talos/talenv.yaml`.
-- **References elsewhere:** the edge route `myspeed` in `forge/config/edge/routes.yaml`; Homepage and the edge keep
-  pointing at `proxmox.vaderrp.com` / 192.168.3.90, which do not change.
+- **References elsewhere:** Homepage and the edge keep pointing at `proxmox.vaderrp.com` / 192.168.3.90, which do not
+  change. That name resolves straight to the NUC (`dns: false` in the edge routes), so browsers reach it on :443
+  through the NUC's own nginx.
 
 ## P0. Before the day
 
@@ -262,7 +263,17 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    - `/etc/default/prometheus-node-exporter`;
    - `/etc/modprobe.d/*`, then `update-initramfs -u -k all`;
    - `/etc/hosts` without the stale `pqd` line;
-   - nginx only if you still want :80/:443 on the host.
+   - **nginx and the certificate**, which `https://proxmox.vaderrp.com/` depends on (its A record points at the NUC,
+     not the edge). nginx proxies :80/:443 to pveproxy on :8006 with the node's Let's Encrypt certificate, and ACME
+     renews it through the cluster's `vaderrp` plugin:
+     ```sh
+     pvenode config set --acme account=default --acmedomain0 proxmox.vaderrp.com,plugin=vaderrp
+     pvenode cert set /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.pem /root/old/etc/pve/nodes/proxmox/pveproxy-ssl.key --force 1
+     systemctl restart pveproxy   # cert set --restart didn't take on 2026-12-12
+     apt install nginx && install -m 644 /root/old/etc/nginx/sites-available/default /etc/nginx/sites-available/default
+     nginx -t && systemctl restart nginx
+     ```
+     If the old certificate has expired, `pvenode acme cert order` instead of `cert set`.
 5. **Restore the OVS network.** On 2026-12-12 this ran remotely as a `systemd-run` script that did steps 2 and 3,
    pinged the gateway and meanie, and on failure put `/root/interfaces.installer` back, ran
    `ovs-vsctl --if-exists del-br vmbr0; ifreload -a`, and rebooted if even that left it offline. By hand, at the
@@ -331,7 +342,8 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
 
 ## P8. Afterwards
 
-- **myspeed:** remove its edge route from `forge/config/edge/routes.yaml` in a PR, then `just forge apply-edge`.
+- **myspeed:** its edge route is gone from git (#2254). `just forge apply-edge` then has edge-dns-sync delete the
+  record.
 - **Backups:** the next runs of the `critical`, `network` and `kube` jobs, and the Vaultwarden offsite job, include
   100, 102 and 103.
 - **HA (later):** with `rpool-zfs` on both nodes, add replication jobs (`pvesr`, every 15 minutes say) for the guests
