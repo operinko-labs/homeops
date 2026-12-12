@@ -10,6 +10,9 @@ spec:
     kind: OCIRepository
     name: cluster-dns
   maxHistory: 2
+  # The first pass after zone transfers start deletes ~1,400 stale records in
+  # batches of 50; Helm's default 5m wait rolled the upgrade back three times.
+  timeout: 15m
   install:
     createNamespace: true
     remediation:
