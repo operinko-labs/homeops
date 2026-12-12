@@ -1,0 +1,3 @@
+---
+- path: ns/app
+  field: token

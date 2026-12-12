@@ -203,3 +203,7 @@ upgrade:
 [doc('Draft the OpenBao seed map from live ExternalSecrets and SOPS key names (prints YAML)')]
 seed-inventory:
     bash {{ openbao_dir }}/seed/inventory.sh
+
+[doc('Seed OpenBao from openbao/seed/map.yaml: just openbao seed --lint|--check|--write')]
+seed mode:
+    bash {{ openbao_dir }}/seed/seed.sh {{ mode }}

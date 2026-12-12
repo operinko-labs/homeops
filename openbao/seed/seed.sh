@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Seed OpenBao's KV from the sources openbao/seed/map.yaml names, or check
+# that it matches them. Values move through pipes and a private /dev/shm
+# directory and are never printed; output names paths and fields only.
+#
+#   seed.sh --lint  [map]   check the map's shape
+#   seed.sh --check [map]   compare every KV field with its source
+#   seed.sh --write [map]   write the paths that differ
+#
+# Env: KV_MOUNT (default kv), BAO_ADDR, SOPS_AGE_KEY_FILE.
+set -euo pipefail
+
+mode=${1:-}
+[[ $mode =~ ^--(lint|check|write)$ ]] || { echo "usage: seed.sh --lint|--check|--write [map.yaml]" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel)
+map=$(realpath "${2:-$here/map.yaml}")
+kv=${KV_MOUNT:-kv}
+export BAO_ADDR=${BAO_ADDR:-https://bao.vaderrp.com:8200}
+
+umask 077
+shm=$(mktemp -d /dev/shm/seed.XXXXXX)
+trap 'rm -rf "$shm"' EXIT
+yq -o json "$map" >"$shm/map.json"
+
+# --- lint
+jq -r '
+    def src: if .bw then "\(.bw)/\(.property)" elif .sops and .secret then "\(.sops)/\(.secret)/\(.key)" elif .sops then "whole:\(.sops)" else null end;
+    (.[] | select(.whole == null and (.field == null or .from == null)) | "no source: \(.path)#\(.field // "?")"),
+    (.[] | select(.whole != null and (.field != null or .from != null)) | "whole and field together: \(.path)"),
+    (.[] | (.from // empty), (.also // [])[] | select(src == null) | "bad source: \(tojson)"),
+    ([.[] | select(.field) | "\(.path)#\(.field)"] | group_by(.)[] | select(length > 1) | "repeated path#field: \(.[0])"),
+    ([.[] | (.from // empty), (.also // [])[], (.whole // empty) | src] | group_by(.)[] | select(length > 1) | "source used twice: \(.[0])"),
+    ([.[] | select(.whole) | .path] as $w | .[] | select(.field and (.path as $p | $w | index($p))) | "field on a whole path: \(.path)#\(.field)")
+' "$shm/map.json" >"$shm/lint"
+if [[ -s $shm/lint ]]; then
+    cat "$shm/lint" >&2
+    exit 1
+fi
+if [[ $mode == --lint ]]; then
+    echo "map OK"
+    exit 0
+fi
+
+# --- read every source once
+jq -r '[.[] | (.from // empty), (.also // [])[] | .bw // empty] | unique[]' "$shm/map.json" >"$shm/ids"
+if [[ -s $shm/ids ]]; then
+    # shellcheck disable=SC2016 # $id expands in the pod's shell
+    kubectl -n external-secrets exec -i deploy/bitwarden-eso-provider -c sync-trigger -- \
+        sh -c 'while read -r id; do curl -fsS "http://localhost:8087/object/item/$id"; echo; done' <"$shm/ids" \
+        | jq -c 'select(.success) | .data | {(.id): .}' | jq -s 'add // {}' >"$shm/bw.json"
+    found=$(jq length "$shm/bw.json")
+    [[ $found -eq $(wc -l <"$shm/ids") ]] || { echo "seed: bw serve returned $found of $(wc -l <"$shm/ids") items" >&2; exit 1; }
+else
+    echo '{}' >"$shm/bw.json"
+fi
+echo '{}' >"$shm/sops.json"
+jq -r '[.[] | (.from // empty), (.also // [])[], (.whole // empty) | .sops // empty] | unique[]' "$shm/map.json" \
+    | while read -r f; do
+        (cd "$root" && sops decrypt --output-type json "$f") >"$shm/doc.json"
+        jq --arg f "$f" --slurpfile d "$shm/doc.json" '. + {($f): $d[0]}' "$shm/sops.json" >"$shm/sops.next"
+        mv "$shm/sops.next" "$shm/sops.json"
+    done
+rm -f "$shm/doc.json"
+
+# --- what KV should hold, and the also refs that disagree with their entry
+jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" '
+    def ref: if .bw then "\(.bw)/\(.property)" else "\(.sops)/\(.secret)/\(.key)" end;
+    def val:
+        . as $s
+        | (if $s.bw then
+            ($bw[0][$s.bw] // error("seed: no item \($s.bw)")) as $i
+            | if $s.property == "note" then $i.notes
+              elif ($s.property | startswith("login:")) then $i.login[$s.property | ltrimstr("login:")]
+              else [$i.fields[]? | select(.name == $s.property) | .value]
+                   | if length == 1 then .[0] else error("seed: \($s | ref) matches \(length) fields") end
+              end
+           else
+            ($sops[0][$s.sops] // error("seed: no document \($s.sops)")) as $d
+            | if ($d.stringData // {} | has($s.key)) then $d.stringData[$s.key]
+              elif ($d.data // {} | has($s.key)) then $d.data[$s.key] | @base64d
+              else error("seed: no key \($s | ref)") end
+           end)
+        | if . == null then error("seed: \($s | ref) is empty") else . end;
+    {
+        want: (reduce .[] as $e ({};
+            if $e.whole then .[$e.path] = $sops[0][$e.whole.sops]
+            else .[$e.path][$e.field] = ($e.from | val) end)),
+        refs: [.[] | select(.field) | {key: "\(.path)#\(.field)", ref: (.from | ref)}],
+        also_diff: [.[] | select(.also) | . as $e | .also[] | select(val != ($e.from | val))
+                    | "ALSO-DIFF \($e.path)#\($e.field) \(ref)"]
+    }' "$shm/map.json" >"$shm/want.json"
+rm -f "$shm/bw.json" "$shm/sops.json"
+
+# --- what KV holds now
+list() {
+    { bao list -format=json "$kv/metadata/$1" 2>/dev/null || true; } | jq -r '.[]?' | while read -r k; do
+        if [[ $k == */ ]]; then list "$1$k"; else echo "$1$k"; fi
+    done
+}
+echo '{}' >"$shm/have.json"
+list "" | while read -r p; do
+    bao kv get -mount="$kv" -format=json "$p" 2>/dev/null | jq '.data.data // {}' >"$shm/one.json" || echo '{}' >"$shm/one.json"
+    jq --arg p "$p" --slurpfile d "$shm/one.json" '. + {($p): $d[0]}' "$shm/have.json" >"$shm/have.next"
+    mv "$shm/have.next" "$shm/have.json"
+done
+rm -f "$shm/one.json"
+
+same_values() { # values shared by two or more fields (8+ chars), named by reference
+    jq -r '
+        .refs as $refs | [.want | to_entries[] | .key as $p | .value | to_entries[]
+            | select((.value | type) == "string" and (.value | length) >= 8)
+            | {v: .value, k: "\($p)#\(.key)"}]
+        | group_by(.v)[] | select(length > 1)
+        | "SAME-VALUE " + (map(.k as $k | "\($k) (\(first($refs[] | select(.key == $k) | .ref) // "whole file"))") | join(", "))
+    ' "$shm/want.json"
+}
+
+if [[ $mode == --check ]]; then
+    jq -r --slurpfile have "$shm/have.json" '
+        $have[0] as $h
+        | (.want | to_entries[] | .key as $p | .value | to_entries[]
+            | . as $f | if ($h[$p] // {} | has($f.key)) | not then "MISSING \($p)#\(.key)"
+              elif $h[$p][.key] == .value then "OK \($p)#\(.key)"
+              else "DIFF \($p)#\(.key)" end),
+          .also_diff[],
+          (.want as $w | $h | to_entries[] | .key as $p | .value | keys[]
+            | . as $k | select(($w[$p] // {} | has($k)) | not) | "EXTRA \($p)#\($k)")
+    ' "$shm/want.json" >"$shm/result"
+    cat "$shm/result"
+    same_values
+    for s in OK MISSING DIFF ALSO-DIFF EXTRA; do printf '%s %s  ' "$s" "$(grep -c "^$s " "$shm/result" || true)"; done
+    echo
+    if grep -Eq '^(MISSING|DIFF|ALSO-DIFF) ' "$shm/result"; then exit 1; fi
+    exit
+fi
+
+# --- write
+if jq -e '.also_diff | length > 0' "$shm/want.json" >/dev/null; then
+    jq -r '.also_diff[]' "$shm/want.json"
+    echo "seed: refusing to write while an also ref disagrees with its entry" >&2
+    exit 1
+fi
+for p in $(jq -r '.want | keys[]' "$shm/want.json"); do
+    jq --arg p "$p" '.want[$p]' "$shm/want.json" >"$shm/put.json"
+    if jq -e --arg p "$p" --slurpfile w "$shm/put.json" '.[$p] == $w[0]' "$shm/have.json" >/dev/null; then
+        echo "SAME $p"
+    else
+        bao kv put -mount="$kv" "$p" @"$shm/put.json" >/dev/null
+        echo "WROTE $p ($(jq length "$shm/put.json") fields)"
+    fi
+    rm -f "$shm/put.json"
+done
+same_values

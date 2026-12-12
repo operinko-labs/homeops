@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Tests for seed.sh: --lint on fixture maps, and --write/--check against a
+# scratch KV mount on the live cluster with dummy values of awkward shapes.
+# Needs an admin `bao login`. Cleans up the scratch mount whatever happens.
+# shellcheck disable=SC2015 # pass and fail always return 0, so A && pass || fail is an if-else
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+seed="$here/seed.sh"
+data="$here/testdata"
+export BAO_ADDR=${BAO_ADDR:-https://bao.vaderrp.com:8200}
+export KV_MOUNT=kv-seedtest
+shm=$(mktemp -d /dev/shm/seedtest.XXXXXX)
+fails=0
+
+cleanup() {
+    bao secrets disable "$KV_MOUNT" >/dev/null 2>&1 || true
+    rm -rf "$shm"
+}
+trap cleanup EXIT
+
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; fails=$((fails + 1)); }
+expect() { # name, command-output, grep pattern (extended), want-match(1|0)
+    if grep -Eq -- "$3" <<<"$2"; then [[ $4 == 1 ]] && pass "$1" || fail "$1: unexpected /$3/"; else [[ $4 == 0 ]] && pass "$1" || fail "$1: missing /$3/"; fi
+}
+run() { # run seed.sh, capture output and exit status
+    set +e
+    out=$("$seed" "$@" 2>&1)
+    rc=$?
+    set -e
+}
+
+# --- lint
+run --lint "$data/lint-ok.yaml"
+[[ $rc == 0 ]] && expect "lint accepts a valid map" "$out" '^map OK$' 1 || fail "lint accepts a valid map (exit $rc: $out)"
+run --lint "$data/lint-dup-field.yaml"
+[[ $rc == 1 ]] && expect "lint refuses a repeated path#field" "$out" 'repeated.*ns/app#token' 1 || fail "lint refuses a repeated path#field (exit $rc)"
+run --lint "$data/lint-dup-source.yaml"
+[[ $rc == 1 ]] && expect "lint refuses a source used twice" "$out" 'twice.*00000000-0000-0000-0000-000000000001/token' 1 || fail "lint refuses a source used twice (exit $rc)"
+run --lint "$data/lint-no-source.yaml"
+[[ $rc == 1 ]] && expect "lint refuses an entry without a source" "$out" 'no source.*ns/app#token' 1 || fail "lint refuses an entry without a source (exit $rc)"
+
+# --- values: encrypt the dummy fixtures to a throwaway age key
+age-keygen -o "$shm/age.key" 2>/dev/null
+export SOPS_AGE_KEY_FILE="$shm/age.key"
+recipient=$(age-keygen -y "$shm/age.key")
+(cd "$shm" && sops encrypt --age "$recipient" --encrypted-regex '^(data|stringData)$' \
+    --input-type yaml --output-type yaml "$data/shapes.secret.yaml" >"$shm/shapes.sops.yaml")
+(cd "$shm" && sops encrypt --age "$recipient" --input-type yaml --output-type yaml \
+    "$data/shapes.whole.yaml" >"$shm/whole.sops.yaml")
+src() { printf '{sops: %s, secret: shapes, key: %s}' "$shm/shapes.sops.yaml" "$1"; }
+cat >"$shm/map.yaml" <<EOF
+---
+- {path: shapes/app, field: plain, from: $(src plain), also: [$(src plain_copy)]}
+- {path: shapes/app, field: pem, from: $(src pem)}
+- {path: shapes/app, field: json, from: $(src json)}
+- {path: shapes/app, field: trailing_newline, from: $(src trailing_newline)}
+- {path: shapes/app, field: dotted_key, from: $(src dotted.key)}
+- {path: shapes/app, field: b64, from: $(src b64)}
+- {path: shapes/whole, whole: {sops: $shm/whole.sops.yaml}}
+EOF
+bao secrets enable -path="$KV_MOUNT" kv-v2 >/dev/null
+
+# A new kv-v2 mount refuses requests for a moment on each node while it
+# upgrades itself; wait for five clean write+delete rounds in a row.
+ok=0
+for _ in $(seq 60); do
+    if bao kv put -mount="$KV_MOUNT" probe x=y >/dev/null 2>&1 && bao kv metadata delete -mount="$KV_MOUNT" probe >/dev/null 2>&1; then
+        ok=$((ok + 1)); [[ $ok -ge 5 ]] && break
+    else
+        ok=0; sleep 1
+    fi
+done
+
+run --write "$shm/map.yaml"
+expect "write creates the field path" "$out" '^WROTE shapes/app \(6 fields\)$' 1
+expect "write creates the whole path" "$out" '^WROTE shapes/whole \(3 fields\)$' 1
+expect "write prints no values" "$out" 'just-a-line|BEGIN PRIVATE|harbor.example|hello' 0
+
+run --check "$shm/map.yaml"
+[[ $rc == 0 ]] && pass "check exits 0 when everything matches" || fail "check exits 0 when everything matches (exit $rc: $out)"
+expect "check: every field OK" "$out" '^(MISSING|DIFF|ALSO-DIFF|EXTRA) ' 0
+expect "check: pem is byte-identical" "$out" '^OK shapes/app#pem$' 1
+expect "check: trailing newline kept" "$out" '^OK shapes/app#trailing_newline$' 1
+expect "check: data: key decoded" "$out" '^OK shapes/app#b64$' 1
+expect "check: whole path matches" "$out" '^OK shapes/whole#multi$' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=trailing_newline shapes/app | od -An -c | tr -d ' \n') == 'endswithanewline\n' ]] \
+    && pass "stored value keeps its trailing newline" || fail "stored value keeps its trailing newline"
+[[ $(bao kv get -mount="$KV_MOUNT" -field=b64 shapes/app) == 'hello, base64' ]] \
+    && pass "data: value stored decoded" || fail "data: value stored decoded"
+
+run --write "$shm/map.yaml"
+expect "second write changes nothing" "$out" '^WROTE ' 0
+expect "second write reports SAME" "$out" '^SAME shapes/app$' 1
+
+bao kv patch -mount="$KV_MOUNT" shapes/app plain=tampered >/dev/null
+bao kv put -mount="$KV_MOUNT" stray x=y >/dev/null
+sed -i 's/also: \[{sops: \([^,]*\), secret: shapes, key: plain_copy}\]/also: [{sops: \1, secret: shapes, key: other}]/' "$shm/map.yaml"
+run --check "$shm/map.yaml"
+[[ $rc == 1 ]] && pass "check exits 1 on a mismatch" || fail "check exits 1 on a mismatch (exit $rc)"
+expect "check reports DIFF" "$out" '^DIFF shapes/app#plain$' 1
+expect "check reports ALSO-DIFF" "$out" '^ALSO-DIFF shapes/app#plain .*shapes\.sops\.yaml/shapes/other$' 1
+expect "check reports EXTRA" "$out" '^EXTRA stray#x$' 1
+expect "check prints no values" "$out" 'tampered|just-a-line|something-else' 0
+
+echo "---"
+if [[ $fails -eq 0 ]]; then echo "test-seed: all passed"; else echo "test-seed: $fails failed"; exit 1; fi

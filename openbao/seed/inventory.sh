@@ -71,7 +71,8 @@ jq -n -r \
     # one row per (item, property) with every app that reads it
     | [$refs | split("\n")[] | select(length > 0) | split("\t")
         | {ns: .[0], app: .[1], store: .[2], id: .[3],
-           property: (if .[2] == "bitwarden-notes" then "note" else .[4] end)}]
+           property: (if .[2] == "bitwarden-notes" then "note"
+                      elif .[2] == "bitwarden-login" then "login:" + .[4] else .[4] end)}]
     | group_by([.id, .property])
     | map(. as $g
         | ($g | map(.ns) | unique) as $nss
@@ -80,7 +81,7 @@ jq -n -r \
         | {path: (if ($nss | length) > 1 or $nss[0] == "*" then "shared/" + ($name[$g[0].id] | itemslug)
                   elif ($apps | length) > 1 then $g[0].ns + "/" + ($name[$g[0].id] | itemslug)
                   else $g[0].ns + "/" + $g[0].app end),
-           field: ($g[0].property | field),
+           field: ($g[0].property | ltrimstr("login:") | field),
            prefix: ($name[$g[0].id] | itemslug),
            from: {bw: $g[0].id, property: $g[0].property, item: $name[$g[0].id]}})
     | . + ($sops | map(. as $s

@@ -1,0 +1,13 @@
+---
+- path: ns/app
+  field: token
+  from: {bw: 00000000-0000-0000-0000-000000000001, property: token}
+- path: ns/other
+  field: token
+  also: []
+  from: {bw: 00000000-0000-0000-0000-000000000003, property: token}
+  # the same source again, through also
+- path: ns/third
+  field: token
+  from: {bw: 00000000-0000-0000-0000-000000000004, property: token}
+  also: [{bw: 00000000-0000-0000-0000-000000000001, property: token}]

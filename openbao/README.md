@@ -21,6 +21,38 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   `BAO_SNAPSHOT_CHECK=1` adds the snapshot-age check.
 - `just openbao ssh <1|2|3>`
 
+## Secrets in OpenBao
+
+KV v2 is mounted at `kv/`, with one field per key:
+
+| Path | Holds |
+|---|---|
+| `kv/<namespace>/<app>` | one app's own values |
+| `kv/<namespace>/<item>` | values several apps in one namespace read (`gpro/gpro`) |
+| `kv/shared/<name>` | values read across namespaces (`shared/volsync`, `shared/postgres-superuser`, `shared/cloudflare-dns`, …) |
+| `kv/cluster/flux-deploy-key` | the Flux Forgejo deploy key |
+| `kv/infra/{talos,forge,vps}` | the off-cluster secrets files, whole |
+
+To add a value, write it from stdin so it stays out of shell history, then point an
+ExternalSecret at it with `ClusterSecretStore` `openbao`, `remoteRef.key: <path without kv/>`
+and `remoteRef.property: <field>`:
+
+```sh
+bao kv patch -mount=kv <path> <field>=-   # use `bao kv put` for a new path
+```
+
+Field names use `_`, not `.`, because the External Secrets Vault provider reads a dotted
+property as a nested path. Keep the dot in the ExternalSecret's `secretKey`.
+
+`openbao/seed/map.yaml` records where each value came from during the migration (plan 2:
+`docs/superpowers/plans/2026-12-13-openbao-migrate-cluster.md`). `just openbao seed --check`
+compares every field with its source byte for byte, and `--write` copies the ones that
+differ. Once plan 3 retires SOPS and the Bitwarden provider, the map is history, not a
+source of truth.
+
+App admin logins Olli signs in with keep a Vaultwarden copy so it can autofill them:
+Grafana, Harbor, Stalwart, Bulwark and torn-tracker. Rotating one means updating both.
+
 ## Provisioning
 
 - **bao1 (meanie LXC 140):** `pct create 140 local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst --hostname bao1

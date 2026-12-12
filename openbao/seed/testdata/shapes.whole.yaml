@@ -1,0 +1,7 @@
+---
+# Dummy whole-document fixture for test-seed.sh.
+machine_token: dummy.token
+cluster_id: "12345"
+multi: |
+  line one
+  line two

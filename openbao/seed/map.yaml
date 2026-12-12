@@ -4,9 +4,15 @@
 - path: actions-runner-system/forgejo-runner
   field: token
   from: {sops: kubernetes/apps/actions-runner-system/forgejo-runner/app/secret.sops.yaml, secret: forgejo-runner-secret, key: token}
-- path: cert-manager/cert-manager
-  field: apitoken
-  from: {sops: kubernetes/apps/cert-manager/cert-manager/app/secret.sops.yaml, secret: cert-manager-secret, key: apitoken}
+- path: cluster/flux-deploy-key
+  field: identity
+  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: identity}
+- path: cluster/flux-deploy-key
+  field: identity_pub
+  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: identity.pub}
+- path: cluster/flux-deploy-key
+  field: known_hosts
+  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: known_hosts}
 - path: database/cloudnative-pg
   field: aws-access-key-id
   from: {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: aws-access-key-id}
@@ -14,20 +20,11 @@
   field: aws-secret-access-key
   from: {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: aws-secret-access-key}
 - path: database/cloudnative-pg
-  field: cloudnative-pg_password
-  from: {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: password}
-- path: database/cloudnative-pg
-  field: cloudnative-pg_username
-  from: {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: username}
-- path: database/cloudnative-pg
   field: postgres18-autoposter-user_password
   from: {sops: kubernetes/apps/database/cloudnative-pg/app/cluster/secret-autoposter-user.sops.yaml, secret: postgres18-autoposter-user, key: password}
 - path: database/cloudnative-pg
   field: postgres18-autoposter-user_username
   from: {sops: kubernetes/apps/database/cloudnative-pg/app/cluster/secret-autoposter-user.sops.yaml, secret: postgres18-autoposter-user, key: username}
-- path: database/dragonfly
-  field: password
-  from: {sops: kubernetes/apps/database/dragonfly/cluster/secret.sops.yaml, secret: dragonfly-secret, key: password}
 - path: database/mariadb-cluster
   field: aws-access-key-id
   from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: aws-access-key-id, item: cloudnative-pg-secret}
@@ -56,17 +53,11 @@
   field: HOMEPAGE_AUTHENTIK_TOKEN
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_AUTHENTIK_TOKEN}
 - path: default/homepage
-  field: HOMEPAGE_VAR_BAZARR_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_BAZARR_API_KEY}
-- path: default/homepage
   field: HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID}
 - path: default/homepage
   field: HOMEPAGE_VAR_CLOUDFLARED_TUNNELID
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_CLOUDFLARED_TUNNELID}
-- path: default/homepage
-  field: HOMEPAGE_VAR_GRAFANA_PASSWORD
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_GRAFANA_PASSWORD}
 - path: default/homepage
   field: HOMEPAGE_VAR_GRAFANA_USERNAME
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_GRAFANA_USERNAME}
@@ -74,29 +65,11 @@
   field: HOMEPAGE_VAR_HASS_TOKEN
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_HASS_TOKEN}
 - path: default/homepage
-  field: HOMEPAGE_VAR_PLEX_TOKEN
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PLEX_TOKEN}
-- path: default/homepage
-  field: HOMEPAGE_VAR_PROWLARR_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PROWLARR_API_KEY}
-- path: default/homepage
   field: HOMEPAGE_VAR_PROXMOX_API_KEY
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PROXMOX_API_KEY}
 - path: default/homepage
   field: HOMEPAGE_VAR_PROXMOX_BACKUP_SERVER_API_KEY
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PROXMOX_BACKUP_SERVER_API_KEY}
-- path: default/homepage
-  field: HOMEPAGE_VAR_RADARR_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_RADARR_API_KEY}
-- path: default/homepage
-  field: HOMEPAGE_VAR_READARR_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_READARR_API_KEY}
-- path: default/homepage
-  field: HOMEPAGE_VAR_SONARR_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_SONARR_API_KEY}
-- path: default/homepage
-  field: HOMEPAGE_VAR_TAUTULLI_API_KEY
-  from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_TAUTULLI_API_KEY}
 - path: default/homepage
   field: HOMEPAGE_VAR_TRUENAS_API_KEY
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_TRUENAS_API_KEY}
@@ -159,10 +132,16 @@
   from: {bw: 115bd411-22e4-40d1-80be-638cfcd345e6, property: SMTP_USER, item: gpro-secret}
 - path: gpro/gpro
   field: password
-  from: {bw: 115bd411-22e4-40d1-80be-638cfcd345e6, property: password, item: gpro-secret}
+  from: {bw: 115bd411-22e4-40d1-80be-638cfcd345e6, property: 'login:password', item: gpro-secret}
 - path: gpro/gpro
   field: username
-  from: {bw: 115bd411-22e4-40d1-80be-638cfcd345e6, property: username, item: gpro-secret}
+  from: {bw: 115bd411-22e4-40d1-80be-638cfcd345e6, property: 'login:username', item: gpro-secret}
+- path: infra/forge
+  whole: {sops: forge/secrets.sops.yaml}
+- path: infra/talos
+  whole: {sops: talos/secrets.sops.yaml}
+- path: infra/vps
+  whole: {sops: vps/secrets.sops.yaml}
 - path: kyronautopalvelu/kyronautopalvelu
   field: kyronautopalvelu_hash_salt
   from: {bw: 0e8c3558-4e73-46f8-832a-fd3315d29064, property: kyronautopalvelu_hash_salt, item: kyron-autopalvelu-secret}
@@ -248,9 +227,6 @@
   field: mdblistapikey
   from: {bw: 82de75a5-08e1-4f8c-82a3-1b45d067e78e, property: mdblistapikey, item: kometa-secret}
 - path: media/autoposter
-  field: plextoken
-  from: {bw: 82de75a5-08e1-4f8c-82a3-1b45d067e78e, property: plextoken, item: kometa-secret}
-- path: media/autoposter
   field: tmdbtoken
   from: {bw: 82de75a5-08e1-4f8c-82a3-1b45d067e78e, property: tmdbtoken, item: kometa-secret}
 - path: media/autoposter
@@ -260,65 +236,47 @@
   field: tvdbapi
   from: {bw: 82de75a5-08e1-4f8c-82a3-1b45d067e78e, property: tvdbapi, item: kometa-secret}
 - path: media/bazarr
-  field: apikey
-  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: apikey, item: bazarr-secret}
-- path: media/bazarr
   field: password
-  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: password, item: bazarr-secret}
+  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: 'login:password', item: bazarr-secret}
 - path: media/bazarr
   field: username
-  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: username, item: bazarr-secret}
+  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: 'login:username', item: bazarr-secret}
 - path: media/configarr
   field: note
   from: {bw: 7935a784-5500-4067-bc90-bd5802312b89, property: note, item: configarr-secret}
 - path: media/maintainerr
   field: overseerr_apikey
   from: {bw: 7fc85fc5-a248-467c-9e6e-f991c7ad3685, property: apikey, item: overseerr-secret}
-- path: media/maintainerr
-  field: tautulli_apikey
-  from: {bw: eed8dbed-39bb-41d3-a2f3-21a7559d3eff, property: apikey, item: tautulli-secret}
 - path: media/plex
   field: password
-  from: {bw: 5647493e-c66e-47c2-b26b-3607d8b0e59c, property: password, item: plex-secret}
-- path: media/prowlarr
-  field: apikey
-  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: apikey, item: prowlarr-secret}
+  from: {bw: 5647493e-c66e-47c2-b26b-3607d8b0e59c, property: 'login:password', item: plex-secret}
 - path: media/prowlarr
   field: password
-  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: password, item: prowlarr-secret}
+  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: 'login:password', item: prowlarr-secret}
 - path: media/prowlarr
   field: username
-  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: username, item: prowlarr-secret}
-- path: media/radarr
-  field: apikey
-  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: apikey, item: radarr-secret}
+  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: 'login:username', item: prowlarr-secret}
 - path: media/radarr
   field: password
-  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: password, item: radarr-secret}
+  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: 'login:password', item: radarr-secret}
 - path: media/radarr
   field: username
-  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: username, item: radarr-secret}
-- path: media/readarr
-  field: apikey
-  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: apikey, item: readarr-secret}
+  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: 'login:username', item: radarr-secret}
 - path: media/readarr
   field: password
-  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: password, item: readarr-secret}
+  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: 'login:password', item: readarr-secret}
 - path: media/readarr
   field: username
-  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: username, item: readarr-secret}
-- path: media/sonarr
-  field: apikey
-  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: apikey, item: sonarr-secret}
+  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: 'login:username', item: readarr-secret}
 - path: media/sonarr
   field: password
-  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: password, item: sonarr-secret}
+  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: 'login:password', item: sonarr-secret}
 - path: media/sonarr
   field: username
-  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: username, item: sonarr-secret}
+  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: 'login:username', item: sonarr-secret}
 - path: media/spotarr
   field: password
-  from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: password, item: spotarr-secret}
+  from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: 'login:password', item: spotarr-secret}
 - path: media/spotarr
   field: postgres_db
   from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: postgres_db, item: spotarr-secret}
@@ -333,37 +291,16 @@
   from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: usenet_user, item: spotarr-secret}
 - path: media/spotarr
   field: username
-  from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: username, item: spotarr-secret}
+  from: {bw: 617327e1-f21d-4509-aa8e-2829513417e8, property: 'login:username', item: spotarr-secret}
 - path: medikabalans/medikabalans
   field: medikabalans_admin_hash_salt
   from: {bw: da9e8c72-9c23-4ec7-ad11-fd1316139555, property: medikabalans_admin_hash_salt, item: medikabalans-secret}
 - path: medikabalans/medikabalans
   field: medikabalans_smtp_password
   from: {bw: da9e8c72-9c23-4ec7-ad11-fd1316139555, property: medikabalans_smtp_password, item: medikabalans-secret}
-- path: network/cloudflare-dns
-  field: api-token
-  from: {sops: kubernetes/apps/network/cloudflare-dns/app/secret.sops.yaml, secret: external-dns-secret, key: api-token}
 - path: network/cloudflare-tunnel
   field: TUNNEL_TOKEN
   from: {sops: kubernetes/apps/network/cloudflare-tunnel/app/secret.sops.yaml, secret: cloudflared-secret, key: TUNNEL_TOKEN}
-- path: network/cluster-dns
-  field: tsig-algorithm
-  from: {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-algorithm}
-- path: network/cluster-dns
-  field: tsig-name
-  from: {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-name}
-- path: network/cluster-dns
-  field: tsig-secret
-  from: {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-secret}
-- path: network/internal-dns
-  field: tsig-algorithm
-  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-algorithm}
-- path: network/internal-dns
-  field: tsig-name
-  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-name}
-- path: network/internal-dns
-  field: tsig-secret
-  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-secret}
 - path: network/traefik
   field: OIDC_ENCRYPTION_SECRET
   from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: OIDC_ENCRYPTION_SECRET, item: traefik-oicd-secret}
@@ -372,10 +309,10 @@
   from: {sops: kubernetes/apps/network/traefik/app/secret.sops.yaml, secret: traefik-crowdsec-bouncer, key: lapi_key}
 - path: network/traefik
   field: password
-  from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: password, item: traefik-oicd-secret}
+  from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: 'login:password', item: traefik-oicd-secret}
 - path: network/traefik
   field: username
-  from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: username, item: traefik-oicd-secret}
+  from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: 'login:username', item: traefik-oicd-secret}
 - path: observability/gatus
   field: GATUS_EDGE_TOKEN
   from: {sops: kubernetes/apps/observability/gatus/app/secret.sops.yaml, secret: gatus-edge-secret, key: GATUS_EDGE_TOKEN}
@@ -383,23 +320,11 @@
   field: ntfy_token
   from: {bw: 3a7ed3e8-9158-491b-a0c1-25a7b95ef26a, property: ntfy_token, item: gatus-secret}
 - path: observability/grafana
-  field: password
-  from: {bw: 4f229cba-c2da-4422-bc2d-c662f6c6f305, property: password, item: grafana-admin-secret}
-- path: observability/grafana
   field: username
-  from: {bw: 4f229cba-c2da-4422-bc2d-c662f6c6f305, property: username, item: grafana-admin-secret}
+  from: {bw: 4f229cba-c2da-4422-bc2d-c662f6c6f305, property: 'login:username', item: grafana-admin-secret}
 - path: observability/healthchecks
   field: SECRET_KEY
   from: {sops: kubernetes/apps/observability/healthchecks/app/secret.sops.yaml, secret: healthchecks-secret, key: SECRET_KEY}
-- path: observability/kube-prometheus-stack
-  field: pushover_token
-  from: {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-pushover.sops.yaml, secret: alertmanager-pushover, key: pushover_token}
-- path: observability/kube-prometheus-stack
-  field: pushover_user
-  from: {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-pushover.sops.yaml, secret: alertmanager-pushover, key: pushover_user}
-- path: observability/kube-prometheus-stack
-  field: webhook
-  from: {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-discord.sops.yaml, secret: alertmanager-discord, key: webhook}
 - path: observability/unpoller
   field: apikey
   from: {sops: kubernetes/apps/observability/unpoller/app/secret.sops.yaml, secret: unpoller-secret, key: apikey}
@@ -408,10 +333,10 @@
   from: {bw: c3f7cf0c-8e1a-43a4-8758-9e82c66b9e20, property: APP_SECRET, item: paikky-secret}
 - path: paikky/paikky
   field: password
-  from: {bw: c3f7cf0c-8e1a-43a4-8758-9e82c66b9e20, property: password, item: paikky-secret}
+  from: {bw: c3f7cf0c-8e1a-43a4-8758-9e82c66b9e20, property: 'login:password', item: paikky-secret}
 - path: paikky/paikky
   field: username
-  from: {bw: c3f7cf0c-8e1a-43a4-8758-9e82c66b9e20, property: username, item: paikky-secret}
+  from: {bw: c3f7cf0c-8e1a-43a4-8758-9e82c66b9e20, property: 'login:username', item: paikky-secret}
 - path: ruoka/ruoka-admin
   field: ruoka_admin_hash_salt
   from: {bw: 9ffe2689-6458-49f2-8586-da6e2da10650, property: ruoka_admin_hash_salt, item: ruoka-secret}
@@ -447,7 +372,7 @@
   from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: email_user, item: authentik-secret}
 - path: security/authentik
   field: password
-  from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: password, item: authentik-secret}
+  from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: 'login:password', item: authentik-secret}
 - path: security/authentik
   field: redis_db
   from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: redis_db, item: authentik-secret}
@@ -456,28 +381,60 @@
   from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: secret_key, item: authentik-secret}
 - path: security/authentik
   field: username
-  from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: username, item: authentik-secret}
+  from: {bw: a6a7bfa8-d807-4737-8dd6-bd59f514771f, property: 'login:username', item: authentik-secret}
 - path: shared/alertmanager
   field: discord_webhook
   from: {bw: bc506d55-fb13-4a17-9506-593d6eaa87b7, property: discord_webhook, item: alertmanager}
+  also:
+    - {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-discord.sops.yaml, secret: alertmanager-discord, key: webhook}
 - path: shared/alertmanager
   field: pushover_token
   from: {bw: bc506d55-fb13-4a17-9506-593d6eaa87b7, property: pushover_token, item: alertmanager}
+  also:
+    - {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-pushover.sops.yaml, secret: alertmanager-pushover, key: pushover_token}
 - path: shared/alertmanager
   field: pushover_user
   from: {bw: bc506d55-fb13-4a17-9506-593d6eaa87b7, property: pushover_user, item: alertmanager}
-- path: shared/cloudnative-pg
-  field: init_postgres_host
-  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: init_postgres_host, item: cloudnative-pg-secret}
-- path: shared/cloudnative-pg
-  field: password
-  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: password, item: cloudnative-pg-secret}
-- path: shared/cloudnative-pg
-  field: username
-  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: username, item: cloudnative-pg-secret}
+  also:
+    - {sops: kubernetes/apps/observability/kube-prometheus-stack/app/secret-alertmanager-pushover.sops.yaml, secret: alertmanager-pushover, key: pushover_user}
+- path: shared/bazarr
+  field: apikey
+  from: {bw: 9fefd521-ab95-43cf-8a6b-fc6bf32a780b, property: apikey, item: bazarr-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_BAZARR_API_KEY}
+- path: shared/cloudflare-dns
+  field: api_token
+  from: {sops: kubernetes/apps/cert-manager/cert-manager/app/secret.sops.yaml, secret: cert-manager-secret, key: apitoken}
+  also:
+    - {sops: kubernetes/apps/network/cloudflare-dns/app/secret.sops.yaml, secret: external-dns-secret, key: api-token}
 - path: shared/dragonfly
   field: password
-  from: {bw: 00bfab9a-6bcf-4598-aaf6-2a65746691db, property: password, item: dragonfly-secret}
+  from: {bw: 00bfab9a-6bcf-4598-aaf6-2a65746691db, property: 'login:password', item: dragonfly-secret}
+  also:
+    - {sops: kubernetes/apps/database/dragonfly/cluster/secret.sops.yaml, secret: dragonfly-secret, key: password}
+- path: shared/drupal-backups
+  field: aws_access_key_id
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: aws_access_key_id, item: ruskonkesateatteri-secret}
+- path: shared/drupal-backups
+  field: aws_secret_access_key
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: aws_secret_access_key, item: ruskonkesateatteri-secret}
+- path: shared/drupal-backups
+  field: kopia_repository
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_repository, item: ruskonkesateatteri-secret}
+- path: shared/drupal-backups
+  field: kopia_s3_bucket
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_s3_bucket, item: ruskonkesateatteri-secret}
+- path: shared/drupal-backups
+  field: kopia_s3_endpoint
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_s3_endpoint, item: ruskonkesateatteri-secret}
+- path: shared/forgejo-dispatch
+  field: forgejo_dispatch_pat
+  from: {bw: f7f2ed36-37d2-438c-86b9-4e0d99c4b763, property: forgejo_dispatch_pat, item: talos-pat}
+- path: shared/grafana
+  field: password
+  from: {bw: 4f229cba-c2da-4422-bc2d-c662f6c6f305, property: 'login:password', item: grafana-admin-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_GRAFANA_PASSWORD}
 - path: shared/harbor
   field: robot_secret
   from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: robot_secret, item: harbor-secret}
@@ -502,33 +459,86 @@
 - path: shared/medikabalans
   field: medikabalans_db_password
   from: {bw: da9e8c72-9c23-4ec7-ad11-fd1316139555, property: medikabalans_db_password, item: medikabalans-secret}
-- path: shared/drupal-backups
-  field: aws_access_key_id
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: aws_access_key_id, item: ruskonkesateatteri-secret}
-- path: shared/drupal-backups
-  field: aws_secret_access_key
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: aws_secret_access_key, item: ruskonkesateatteri-secret}
-- path: shared/drupal-backups
-  field: kopia_password
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_password, item: ruskonkesateatteri-secret}
-- path: shared/drupal-backups
-  field: kopia_repository
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_repository, item: ruskonkesateatteri-secret}
-- path: shared/drupal-backups
-  field: kopia_s3_bucket
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_s3_bucket, item: ruskonkesateatteri-secret}
-- path: shared/drupal-backups
-  field: kopia_s3_endpoint
-  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_s3_endpoint, item: ruskonkesateatteri-secret}
+- path: shared/plex
+  field: token
+  from: {bw: 82de75a5-08e1-4f8c-82a3-1b45d067e78e, property: plextoken, item: kometa-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PLEX_TOKEN}
+- path: shared/postgres-superuser
+  field: init_postgres_host
+  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: init_postgres_host, item: cloudnative-pg-secret}
+- path: shared/postgres-superuser
+  field: password
+  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: 'login:password', item: cloudnative-pg-secret}
+  also:
+    - {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: password}
+- path: shared/postgres-superuser
+  field: username
+  from: {bw: ed32aa71-d74b-43bc-a467-aaa2569f532f, property: 'login:username', item: cloudnative-pg-secret}
+  also:
+    - {sops: kubernetes/apps/database/cloudnative-pg/app/operator/secret.sops.yaml, secret: cloudnative-pg-secret, key: username}
+- path: shared/prowlarr
+  field: apikey
+  from: {bw: 87648f69-5c2c-4ceb-90cb-6d84ebc7a355, property: apikey, item: prowlarr-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_PROWLARR_API_KEY}
+- path: shared/radarr
+  field: apikey
+  from: {bw: 4112e5d7-bf16-4391-ba39-787b32c9fb28, property: apikey, item: radarr-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_RADARR_API_KEY}
+- path: shared/readarr
+  field: apikey
+  from: {bw: a0bec694-1f72-462e-ad50-df8ba339aef5, property: apikey, item: readarr-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_READARR_API_KEY}
+- path: shared/sonarr
+  field: apikey
+  from: {bw: 3877177e-270a-4def-901b-9d0c12b23248, property: apikey, item: sonarr-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_SONARR_API_KEY}
 - path: shared/stalwart
   field: db_password
   from: {bw: afda7dff-e1ac-4c30-9ec9-1f81ad1e9971, property: db_password, item: stalwart-secret}
-- path: shared/forgejo-dispatch
-  field: forgejo_dispatch_pat
-  from: {bw: f7f2ed36-37d2-438c-86b9-4e0d99c4b763, property: forgejo_dispatch_pat, item: talos-pat}
+- path: shared/tautulli
+  field: apikey
+  from: {bw: eed8dbed-39bb-41d3-a2f3-21a7559d3eff, property: apikey, item: tautulli-secret}
+  also:
+    - {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_TAUTULLI_API_KEY}
+- path: shared/technitium-tsig
+  field: tsig_algorithm
+  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-algorithm}
+  also:
+    - {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-algorithm}
+- path: shared/technitium-tsig
+  field: tsig_name
+  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-name}
+  also:
+    - {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-name}
+- path: shared/technitium-tsig
+  field: tsig_secret
+  from: {sops: kubernetes/apps/network/internal-dns/app/secret.sops.yaml, secret: internal-dns-secret, key: tsig-secret}
+  also:
+    - {sops: kubernetes/apps/network/cluster-dns/app/secret.sops.yaml, secret: cluster-dns-secret, key: tsig-secret}
 - path: shared/torn-tracker
   field: psql_password
   from: {bw: 95dfbd26-4d1d-43c1-b1a5-aa811b6628ca, property: psql_password, item: torn-tracker-secret}
+- path: shared/volsync
+  field: access_key_id
+  from: {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: AWS_ACCESS_KEY_ID}
+  also:
+    - {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: accessKeyID}
+- path: shared/volsync
+  field: kopia_password
+  from: {bw: a03efec6-9300-4e4e-a1d9-8d57aa1753b5, property: kopia_password, item: ruskonkesateatteri-secret}
+  also:
+    - {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: KOPIA_PASSWORD}
+    - {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: KOPIA_PASSWORD}
+- path: shared/volsync
+  field: secret_access_key
+  from: {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: AWS_SECRET_ACCESS_KEY}
+  also:
+    - {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: secretAccessKey}
 - path: storage/harbor
   field: aws_access_key
   from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: aws_access_key, item: harbor-secret}
@@ -543,7 +553,7 @@
   from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: harbor_secret_key, item: harbor-secret}
 - path: storage/harbor
   field: password
-  from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: password, item: harbor-secret}
+  from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: 'login:password', item: harbor-secret}
 - path: storage/harbor
   field: postgres_password
   from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: postgres_password, item: harbor-secret}
@@ -554,26 +564,8 @@
   field: registry_http_secret
   from: {bw: 84fb75c3-a5fd-4c28-97d3-ca0a4d240ef5, property: registry_http_secret, item: harbor-secret}
 - path: storage/kopia
-  field: KOPIA_PASSWORD
-  from: {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: KOPIA_PASSWORD}
-- path: storage/kopia
-  field: accessKeyID
-  from: {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: accessKeyID}
-- path: storage/kopia
   field: repository_config
   from: {sops: kubernetes/apps/storage/kopia/app/config.sops.yaml, secret: kopia-config, key: repository.config}
-- path: storage/kopia
-  field: secretAccessKey
-  from: {sops: kubernetes/apps/storage/kopia/app/secret.sops.yaml, secret: kopia-secret, key: secretAccessKey}
-- path: storage/kopiur
-  field: AWS_ACCESS_KEY_ID
-  from: {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: AWS_ACCESS_KEY_ID}
-- path: storage/kopiur
-  field: AWS_SECRET_ACCESS_KEY
-  from: {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: AWS_SECRET_ACCESS_KEY}
-- path: storage/kopiur
-  field: KOPIA_PASSWORD
-  from: {sops: kubernetes/apps/storage/kopiur/repository/secret.sops.yaml, secret: kopiur-volsync-credentials, key: KOPIA_PASSWORD}
 - path: storage/minio-gdrive-sync
   field: encryption_password
   from: {bw: 980055b1-e67e-43b3-8634-87545f4cce16, property: encryption_password, item: TrueNAS Backup Encryption}
@@ -603,10 +595,10 @@
   from: {bw: 46a0bee4-d890-426c-98c9-11cfae50d5bf, property: db_password, item: birdnet-go-secret}
 - path: tools/log-aggregator
   field: password
-  from: {bw: 34e8db5e-f853-4a5c-8071-ac3888e3e0f3, property: password, item: log-aggregator-secret}
+  from: {bw: 34e8db5e-f853-4a5c-8071-ac3888e3e0f3, property: 'login:password', item: log-aggregator-secret}
 - path: tools/log-aggregator
   field: username
-  from: {bw: 34e8db5e-f853-4a5c-8071-ac3888e3e0f3, property: username, item: log-aggregator-secret}
+  from: {bw: 34e8db5e-f853-4a5c-8071-ac3888e3e0f3, property: 'login:username', item: log-aggregator-secret}
 - path: tools/n8n
   field: DB_POSTGRESDB_DATABASE
   from: {bw: 7f1eaab5-591b-47c5-bab0-a12cac833bc2, property: DB_POSTGRESDB_DATABASE, item: n8n-secret}
@@ -632,9 +624,6 @@
   field: INIT_POSTGRES_HOST
   from: {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: INIT_POSTGRES_HOST}
 - path: tools/paperless
-  field: INIT_POSTGRES_PASS
-  from: {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: INIT_POSTGRES_PASS}
-- path: tools/paperless
   field: INIT_POSTGRES_USER
   from: {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: INIT_POSTGRES_USER}
 - path: tools/paperless
@@ -646,6 +635,8 @@
 - path: tools/paperless
   field: PAPERLESS_DBPASS
   from: {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: PAPERLESS_DBPASS}
+  also:
+    - {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: INIT_POSTGRES_PASS}
 - path: tools/paperless
   field: PAPERLESS_DBUSER
   from: {sops: kubernetes/apps/tools/paperless/app/secret.sops.yaml, secret: paperless-secret, key: PAPERLESS_DBUSER}
@@ -666,7 +657,7 @@
   from: {bw: d0d98bdc-9ac6-4271-9bd3-44b709594f00, property: aws_secret_access_key, item: volsync-secret}
 - path: tools/parsedmarc
   field: password
-  from: {bw: f736bb43-232f-45c3-bc6e-f0a08e0d77c1, property: password, item: mail.erinko.fi}
+  from: {bw: f736bb43-232f-45c3-bc6e-f0a08e0d77c1, property: 'login:password', item: mail.erinko.fi}
 - path: tools/site-overview
   field: postgres_password
   from: {bw: 2d1a7479-495c-4fd5-9f73-ab0ac314788a, property: postgres_password, item: site-overview-secret}
@@ -712,18 +703,3 @@
 - path: torn-tracker/torn-tracker
   field: VAPID_SUBJECT
   from: {bw: 95dfbd26-4d1d-43c1-b1a5-aa811b6628ca, property: VAPID_SUBJECT, item: torn-tracker-secret}
-- path: cluster/flux-deploy-key
-  field: identity
-  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: identity}
-- path: cluster/flux-deploy-key
-  field: identity_pub
-  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: identity.pub}
-- path: cluster/flux-deploy-key
-  field: known_hosts
-  from: {sops: bootstrap/forgejo-deploy-key.sops.yaml, secret: flux-system, key: known_hosts}
-- path: infra/talos
-  whole: {sops: talos/secrets.sops.yaml}
-- path: infra/forge
-  whole: {sops: forge/secrets.sops.yaml}
-- path: infra/vps
-  whole: {sops: vps/secrets.sops.yaml}

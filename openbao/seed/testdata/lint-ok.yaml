@@ -1,0 +1,10 @@
+---
+- path: ns/app
+  field: token
+  from: {sops: kubernetes/apps/ns/app/secret.sops.yaml, secret: app-secret, key: token}
+  also: [{bw: 00000000-0000-0000-0000-000000000001, property: token}]
+- path: shared/thing
+  field: password
+  from: {bw: 00000000-0000-0000-0000-000000000002, property: password}
+- path: infra/thing
+  whole: {sops: thing/secrets.sops.yaml}

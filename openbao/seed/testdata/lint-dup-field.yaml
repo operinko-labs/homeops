@@ -1,0 +1,7 @@
+---
+- path: ns/app
+  field: token
+  from: {bw: 00000000-0000-0000-0000-000000000001, property: token}
+- path: ns/app
+  field: token
+  from: {bw: 00000000-0000-0000-0000-000000000002, property: token}
