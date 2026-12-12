@@ -22,6 +22,7 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
   - GitHub Actions disablement on each mirrored GitHub repo (per-repo UI toggle, so mirror pushes don't double-run CI).
   - Cloudflare + Technitium DNS records (Tasks 5–6).
   - The edge LXC's SSH host keys are NPMplus's old ones, and root's `authorized_keys` holds the two `cert-sync` forced-command keys for `scripts/technitium-cert-sync/`; both were copied from LXC 107 by hand at the 2026-11-18 cutover (`docs/superpowers/plans/2026-11-18-edge-traefik-replaces-npmplus.md`).
+  - root's `authorized_keys` on the edge also holds the three `bao-cert-sync` keys (one per OpenBao node, `command="/usr/local/bin/bao-cert-export",restrict`), added by hand when the nodes were provisioned (`openbao/README.md`).
 
 ## agy reviewer
 

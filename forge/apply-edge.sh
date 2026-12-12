@@ -123,6 +123,7 @@ install_file "$S/edge-cert-hook.sh" /usr/local/bin/edge-cert-hook 0755 root:root
 install_file "$S/edge-cert-renew.sh" /usr/local/bin/edge-cert-renew 0755 root:root
 install_file "$S/logrotate-traefik" /etc/logrotate.d/traefik 0644 root:root
 install_file "$S/cert-export" /usr/local/bin/cert-export 0755 root:root
+install_file "$S/bao-cert-export" /usr/local/bin/bao-cert-export 0755 root:root
 # busybox run-parts skips names containing a dot, so no .sh here
 [ -L /etc/periodic/daily/edge-cert-renew ] || {
 	ln -sf /usr/local/bin/edge-cert-renew /etc/periodic/daily/edge-cert-renew
@@ -144,12 +145,13 @@ chmod 0750 /etc/traefik/dynamic
 rc-update -q add crond default 2>/dev/null || true
 rc-service -q crond status >/dev/null 2>&1 || rc-service crond start
 
-# First run only: issue both certificates before Traefik needs them.
-if [ ! -s /etc/edge/certs/_.vaderrp.com/fullchain.pem ] || [ ! -s /etc/edge/certs/_.dns.vaderrp.com/fullchain.pem ]; then
+# First run only (or a new set): issue the certificates before anything needs them.
+if [ ! -s /etc/edge/certs/_.vaderrp.com/fullchain.pem ] || [ ! -s /etc/edge/certs/_.dns.vaderrp.com/fullchain.pem ] \
+	|| [ ! -s /etc/edge/certs/bao.vaderrp.com/fullchain.pem ]; then
 	/usr/local/bin/edge-cert-renew all
 	# lego only runs the deploy hook when it issues; if its state in
 	# /var/lib/lego survived but /etc/edge/certs did not, nothing gets copied.
-	for n in _.vaderrp.com _.dns.vaderrp.com; do
+	for n in _.vaderrp.com _.dns.vaderrp.com bao.vaderrp.com; do
 		[ -s "/etc/edge/certs/$n/fullchain.pem" ] || {
 			echo "apply-edge: /etc/edge/certs/$n missing after lego run; try: edge-cert-renew all --renew-force" >&2
 			exit 1

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Forced command for the bao-cert-sync keys in root's authorized_keys
+# (openbao/config/bao-cert-sync.sh on bao1-bao3): tar the OpenBao API
+# certificate to stdout. Traefik never serves this certificate.
+exec tar -C /etc/edge/certs/bao.vaderrp.com -czhf - fullchain.pem privkey.pem

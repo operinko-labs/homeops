@@ -62,6 +62,12 @@ dnscert=$(openssl s_client -connect "$ip:443" -servername ns1.dns.vaderrp.com </
   | openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -c 'DNS:technitium.vaderrp.com')
 check dns-cert-loaded "$dnscert" 1
 
+# The OpenBao API certificate (openbao/): issued here, never served by Traefik,
+# pulled by bao1-bao3 through the bao-cert-export forced command.
+baosans=$(ssh -p 2222 -o BatchMode=yes "root@$ip" cat /etc/edge/certs/bao.vaderrp.com/fullchain.pem 2>/dev/null \
+  | openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -oE 'DNS:[^,]+' | sed 's/DNS://' | sort | paste -sd' ')
+check bao-cert-sans "${baosans:-none}" "bao.vaderrp.com bao1.vaderrp.com bao2.vaderrp.com bao3.vaderrp.com"
+
 # --- real client IPs (docs/superpowers/specs/2026-11-19-edge-real-client-ip-design.md)
 # Each probe carries ?smoke=<token>; logged() reads that request's JSON
 # access-log line on the edge LXC and prints one field.

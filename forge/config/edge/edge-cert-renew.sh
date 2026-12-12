@@ -2,7 +2,7 @@
 # Obtain or renew the edge certificates (installed as /usr/local/bin/edge-cert-renew
 # and linked from /etc/periodic/daily). lego v5's `run` does both: it is a no-op
 # until a certificate is due.
-#   edge-cert-renew [all|vaderrp|dns] [extra `lego run` flags, e.g. --renew-force]
+#   edge-cert-renew [all|vaderrp|dns|bao] [extra `lego run` flags, e.g. --renew-force]
 #
 # LAN :53 is DNAT'd to Technitium, whose internal zones (dns.vaderrp.com is one)
 # hide the Cloudflare view lego needs to find the zone and check propagation.
@@ -36,5 +36,9 @@ case "$which" in
 esac
 case "$which" in
 	all | dns) run -d '*.dns.vaderrp.com' -d dns.vaderrp.com -d technitium.vaderrp.com "$@" || failed=1 ;;
+esac
+# OpenBao API certificate (openbao/), exported to bao1-bao3 by bao-cert-export.
+case "$which" in
+	all | bao) run -d bao.vaderrp.com -d bao1.vaderrp.com -d bao2.vaderrp.com -d bao3.vaderrp.com "$@" || failed=1 ;;
 esac
 exit "$failed"
