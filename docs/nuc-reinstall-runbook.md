@@ -3,6 +3,8 @@
 Goal: the NUC (Proxmox node `proxmox`, 192.168.3.90) runs a fresh Proxmox VE install on a Samsung PM981a 1 TB in its
 internal M.2 slot. The EFI system partition sits on the same internal disk, so the NUC no longer boots from the USB
 enclosure. The node leaves the cluster before the reinstall and joins it again afterwards, under the same name and IP.
+Afterwards both nodes keep their guests on the same storage, `rpool-zfs`, so migrations need no `--target-storage` and
+HA with ZFS replication becomes possible.
 
 Commands run as root on the host named in each phase. "WSL" means the homeops checkout in WSL. The facts below come
 from 2026-12-12; re-check them in P0.
@@ -29,8 +31,11 @@ from 2026-12-12; re-check them in P0.
   - CT 112 `myspeed` (pool `network`): to be deleted
   - VM 103 `talos2` (control plane, 2 cores pinned to CPUs 0–1, 10 GB, 64G disk, SeaBIOS, MAC `BC:24:11:3B:AC:DE`,
     smbios uuid `f9c1d653-71b3-4c77-8e63-837844386c48`, pool `kube`)
-- **meanie headroom:** 28 GB memory available, 331G free on `rpool-zfs`. ns2 and Vaultwarden add 8 GB; talos2 is not
-  moved (it is rebuilt in P7).
+- **Storage:** meanie's guests are on `rpool-zfs` (pool `rpool/data`, blocksize 16k, sparse, limited to node
+  `meanie`). The NUC's are on `local-data`, the root of its `rpool`. Different IDs are why migrations between the two
+  need `--target-storage` today.
+- **meanie headroom:** 28 GB memory available, 331G free on `rpool-zfs`. ns2 and Vaultwarden add 8 GB. talos2 doesn't
+  move: it is backed up while stopped and restored in P7.
 - **Network:** OVS. `vmbr0` has ports `eno1` and the USB 2.5G NIC `enxfc34972d20b8` (MTU 9000) and the `inband`
   management port (VLAN 3, 192.168.3.90/24, gw 192.168.3.1). The SDN zone `home` puts the vnets `guest` (4),
   `dns` (5), `node` (7), `camera` (10) and `iot` (55) on `vmbr0`.
@@ -63,15 +68,12 @@ from 2026-12-12; re-check them in P0.
    4. Put the SN750 back in the enclosure and plug it in again.
    5. `proxmox-boot-tool status` lists `0F48-374E` again.
 2. **Write a Proxmox VE 9.x installer ISO to a USB stick**, the version meanie runs or newer.
-3. **Download the Talos ISO for talos2** (WSL, in the homeops checkout):
-   `just talos gen-schematic-id`, then `just talos download-image v1.14.7 <schematic>`. Check that
-   `talosctl -n 192.168.7.21 version` shows the same Talos version.
-4. **Have a monitor and keyboard on the NUC.** Every network step in P4–P5 runs at its console.
+3. **Have a monitor and keyboard on the NUC.** Every network step in P4–P5 runs at its console.
 
 ## P1. Move the guests off (the NUC is still in the cluster)
 
-From P1.3 to P7.1, etcd has only talos1 and talos3, so it tolerates no failure: a reboot of either one stops the
-control plane until it is back. During that window:
+From P1.3 to P7.1, talos2 is down. etcd keeps it as a member but then needs both talos1 and talos3, so it tolerates
+no failure: a reboot of either one stops the control plane until it is back. During that window:
 
 - don't merge Talos or Kubernetes version PRs (tuppr upgrades nodes when one lands);
 - don't reboot, drain or change talos1, talos3, meanie or TrueNAS;
@@ -80,12 +82,16 @@ control plane until it is back. During that window:
 1. **Silence alerts** for the window in Alertmanager: talos2 (`node="talos2"`, `instance=~"192.168.7.22.*"`), etcd
    member alerts, and the NUC's exporter (`instance="192.168.3.90:9100"`). Pause the NUC's check in healthchecks.
 2. **Snapshot etcd** (WSL): `talosctl -n 192.168.7.21 etcd snapshot ./etcd-$(date +%F).db`.
-3. **Take talos2 out of the cluster** (WSL):
-   1. `kubectl drain talos2 --ignore-daemonsets --delete-emptydir-data`
-   2. `talosctl -n 192.168.7.22 etcd leave`
-   3. `talosctl -n 192.168.7.21 etcd members` shows two members.
-   4. On the NUC: `qm shutdown 103`
-   5. `kubectl delete node talos2`
+3. **Stop talos2 and back it up while it is stopped.** The backup then holds everything etcd on talos2 wrote, its
+   votes included, so the restored member rejoins like a node that was switched off for a while. talos2 stays in
+   etcd's member list: don't run `etcd leave`, and don't delete its Node.
+   1. WSL: `kubectl drain talos2 --ignore-daemonsets --delete-emptydir-data`
+   2. On the NUC: `qm shutdown 103`, then wait until `qm status 103` says `stopped`.
+   3. On the NUC: `vzdump 103 --storage backups --mode stop`
+   4. On the NUC: `pvesm list backups --vmid 103` shows the new backup; note its volid. Verify it in PBS (datastore
+      `Backups`, Content, Verify) before P3.
+   5. From here on the old talos2 must never run again. A run after the backup would leave the backup older than what
+      etcd remembers of talos2.
 4. **Move ns2 and Vaultwarden to meanie** (on the NUC). Each restarts once; keepalived moves the DNS VIP to ns1
    meanwhile.
    ```sh
@@ -112,7 +118,8 @@ On meanie: `tar tzf /root/nuc-backup-*.tgz` lists all of it.
 ## P3. Remove the node from the cluster
 
 Past this point there is no going back to the 980's install: it would boot believing it is still a cluster member.
-If the new install fails, the guests stay on meanie and talos2 can be rebuilt on meanie instead.
+If the new install fails, the guests stay on meanie, and talos2 can be restored there instead
+(`qmrestore <volid> 103 --storage rpool-zfs`, then P7.1 from step 2 on).
 
 1. On meanie: `pvecm status` shows 2 nodes and the QDevice, quorate.
 2. On meanie: `pvecm qdevice remove`. Proxmox wants the QDevice gone before nodes are removed or added.
@@ -197,38 +204,36 @@ If the new install fails, the guests stay on meanie and talos2 can be rebuilt on
 2. On meanie: `pvecm status` shows 2 nodes, quorate.
 3. **SDN:** `pvesh set /cluster/sdn` applies it. The NUC then has `/etc/network/interfaces.d/sdn`, and
    `ip -br link show node` exists.
-4. **Storage:** on the NUC `pvesm status` shows `local-data` (pool `rpool`) and `local` active. The installer's own
-   `local-zfs` entry is gone, replaced by the cluster's `storage.cfg`.
+4. **Storage:** make `rpool-zfs` the guest storage on both nodes and retire `local-data`. The installer's own
+   `local-zfs` entry is already gone, replaced by the cluster's `storage.cfg`. The installer named the pool `rpool`
+   and created `rpool/data`, the same as on meanie.
+   ```sh
+   pvesm set rpool-zfs --delete nodes   # every node, future ones included
+   pvesm remove local-data              # nothing uses it since P3
+   ```
+   On the NUC, `pvesm status` shows `rpool-zfs` and `local` active.
 5. **QDevice:** on meanie `pvecm qdevice setup 192.168.0.215 --force`. Then `pvecm status` shows 3 expected votes and
    the flags `Quorate Qdevice`.
 6. **SSH:** `ssh root@192.168.3.90 true` from WSL, and `ssh proxmox true` from meanie (migrations use it).
 
 ## P7. Guests back
 
-1. **Rebuild talos2:**
-   1. Copy the Talos ISO from P0.3 to `/var/lib/vz/template/iso/` on the NUC.
-   2. Create the VM:
-      ```sh
-      qm create 103 --name talos2 --machine q35 --cpu host --sockets 1 --cores 2 --affinity 0,1 \
-        --memory 10240 --agent 1 --ostype l26 --onboot 1 \
-        --scsihw virtio-scsi-single --scsi0 local-data:64,iothread=1 \
-        --net0 virtio=BC:24:11:3B:AC:DE,bridge=node \
-        --ide2 local:iso/<talos iso>,media=cdrom --boot 'order=scsi0;ide2;net0' \
-        --smbios1 uuid=f9c1d653-71b3-4c77-8e63-837844386c48
-      ```
-      The MAC must stay the same: talos2's config selects its interface by it.
-   3. Compare with the old VM: `diff <(qm config 103) /root/old/root/vm-103.conf`. Only the disk, the ISO, `vmgenid`
-      and `meta` should differ.
-   4. `pvesh get /pools --poolid kube` lists 103. If not, `pvesh set /pools --poolid kube --vms 103`.
-   5. `qm start 103`. Talos boots into maintenance mode with a DHCP address on the node VLAN, shown on its console.
-   6. WSL: `just talos render-config talos2 | talosctl apply-config --insecure -n <maintenance IP> -f /dev/stdin`
-   7. It installs, reboots onto its disk as 192.168.7.22 and joins etcd. Check:
-      - `talosctl -n 192.168.7.21 etcd members` shows three members;
-      - `kubectl get node talos2 --show-labels` is Ready and has `vaderrp.com/hypervisor=nuc`.
+1. **Restore talos2** from the P1.3 backup:
+   1. On the NUC: `qmrestore <volid> 103 --storage rpool-zfs`. The restore keeps the MAC (talos2's config selects
+      its interface by it), the smbios UUID and the CPU pinning.
+   2. The restored config still names `local:iso/metal-amd64-grub.iso`, which the new `local` storage doesn't have, so
+      the VM wouldn't start: `qm set 103 --delete ide2 --boot 'order=scsi0;net0'`
+   3. `pvesh get /pools --poolid kube` lists 103. If not, `pvesh set /pools --poolid kube --vms 103`.
+   4. `qm start 103`.
+   5. WSL: `talosctl -n 192.168.7.21 etcd members` lists three members, and `talosctl -n 192.168.7.22 service etcd`
+      is Running. talos2 catches up from the leader by itself.
+   6. WSL: `kubectl uncordon talos2`, then `just talos apply-node talos2` in case its config in git changed since the
+      backup.
+   7. `kubectl get node talos2 --show-labels` is Ready and has `vaderrp.com/hypervisor=nuc`.
 2. **ns2 and Vaultwarden back** (on meanie):
    ```sh
-   pct migrate 100 proxmox --target-storage local-data --restart
-   pct migrate 102 proxmox --target-storage local-data --restart
+   pct migrate 100 proxmox --restart
+   pct migrate 102 proxmox --restart
    ```
 3. Expire the silences and resume the healthchecks check. The NUC's exporter target comes back on :9100.
 
@@ -237,5 +242,8 @@ If the new install fails, the guests stay on meanie and talos2 can be rebuilt on
 - **myspeed:** remove its edge route from `forge/config/edge/routes.yaml` in a PR, then `just forge apply-edge`.
 - **Backups:** the next runs of the `critical`, `network` and `kube` jobs, and the Vaultwarden offsite job, include
   100, 102 and 103.
+- **HA (later):** with `rpool-zfs` on both nodes, add replication jobs (`pvesr`, every 15 minutes say) for the guests
+  HA should manage, then make them HA resources. A guest recovered on the other node loses up to one interval of
+  writes.
 - **Old disks:** the SN750 and its enclosure are free (replace the cable before reusing them). Keep the 980 until
   nothing is missing, then wipe it.
