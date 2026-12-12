@@ -24,6 +24,9 @@ provider.signing_key = template.signing_key
 provider.client_type = "confidential"
 provider.redirect_uris = redirects
 provider.sub_mode = template.sub_mode
+# Empty when a provider is made in code, and Authentik then refuses every authorize request.
+# OpenBao's CLI and UI logins both use the authorization code flow and nothing else.
+provider.grant_types = ["authorization_code"]
 provider.save()
 provider.property_mappings.set(template.property_mappings.all())
 app, _ = Application.objects.get_or_create(slug="openbao", defaults={"name": "OpenBao", "provider": provider})
