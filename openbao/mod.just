@@ -211,3 +211,8 @@ seed mode:
 [doc('Hash ExternalSecret target Secrets around a flip: just openbao secret-hash snapshot|compare|refreshed <ns>')]
 secret-hash mode ns:
     bash {{ openbao_dir }}/secret-hash.sh {{ mode }} {{ ns }}
+
+[no-cd]
+[doc('Point ExternalSecrets at ClusterSecretStore/openbao using the seed map: just openbao repoint <path>…')]
+repoint +paths:
+    bash {{ openbao_dir }}/seed/repoint.sh {{ paths }}

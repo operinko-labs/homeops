@@ -1,0 +1,17 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: notes
+spec:
+  target:
+    name: notes
+  data:
+    - secretKey: config.yml
+      sourceRef:
+        storeRef:
+          name: bitwarden-notes
+          kind: ClusterSecretStore
+      remoteRef:
+        key: 33333333-3333-3333-3333-333333333333
+        property: note

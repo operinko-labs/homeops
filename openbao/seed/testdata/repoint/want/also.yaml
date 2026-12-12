@@ -1,0 +1,16 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: s3
+spec:
+  secretStoreRef:
+    name: openbao
+    kind: ClusterSecretStore
+  target:
+    name: s3
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: shared/s3
+        property: access_key_id

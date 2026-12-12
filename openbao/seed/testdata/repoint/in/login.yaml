@@ -1,0 +1,18 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db
+spec:
+  secretStoreRef: {name: bitwarden-login, kind: ClusterSecretStore}
+  target:
+    name: db
+    template:
+      engineVersion: v2
+      data:
+        DSN: "postgres://{{ .user }}:{{ .pass }}@db/app"
+  data:
+    - secretKey: user
+      remoteRef: {key: 22222222-2222-2222-2222-222222222222, property: username}
+    - secretKey: pass
+      remoteRef: {key: 22222222-2222-2222-2222-222222222222, property: password}

@@ -1,0 +1,18 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db
+spec:
+  secretStoreRef: {name: openbao, kind: ClusterSecretStore}
+  target:
+    name: db
+    template:
+      engineVersion: v2
+      data:
+        DSN: "postgres://{{ .user }}:{{ .pass }}@db/app"
+  data:
+    - secretKey: user
+      remoteRef: {key: shared/db, property: username}
+    - secretKey: pass
+      remoteRef: {key: shared/db, property: password}

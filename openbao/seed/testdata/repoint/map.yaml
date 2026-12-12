@@ -1,0 +1,12 @@
+---
+- {path: ns/app, field: token, from: {bw: 11111111-1111-1111-1111-111111111111, property: token}}
+- {path: ns/app, field: url, from: {bw: 11111111-1111-1111-1111-111111111111, property: url}}
+- {path: shared/db, field: username, from: {bw: 22222222-2222-2222-2222-222222222222, property: 'login:username'}}
+- {path: shared/db, field: password, from: {bw: 22222222-2222-2222-2222-222222222222, property: 'login:password'}}
+- {path: ns/notes, field: note, from: {bw: 33333333-3333-3333-3333-333333333333, property: note}}
+- path: shared/s3
+  field: access_key_id
+  from: {sops: x.sops.yaml, secret: s, key: access}
+  also: [{bw: 44444444-4444-4444-4444-444444444444, property: access_key}]
+- {path: ns/anchored, field: one, from: {bw: 55555555-5555-5555-5555-555555555555, property: one}}
+- {path: shared/other, field: two, from: {bw: 55555555-5555-5555-5555-555555555555, property: two}}

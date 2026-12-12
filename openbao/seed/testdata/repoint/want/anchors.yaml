@@ -1,0 +1,16 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: anchored
+spec:
+  target:
+    name: anchored
+  data:
+    - secretKey: one
+      sourceRef: &store
+        storeRef:
+          name: openbao
+          kind: ClusterSecretStore
+      remoteRef: {key: &item ns/anchored, property: one}
+    - {secretKey: two, sourceRef: *store, remoteRef: {key: shared/other, property: two}}

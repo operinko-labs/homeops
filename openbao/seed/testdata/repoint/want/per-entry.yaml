@@ -1,0 +1,21 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: app
+spec:
+  target:
+    name: app
+    template:
+      data:
+        TOKEN: "{{ .token }}"
+  data:
+    - secretKey: token
+      sourceRef:
+        storeRef:
+          name: openbao
+          kind: ClusterSecretStore
+      remoteRef:
+        key: ns/app
+        property: token
+    - {secretKey: url, sourceRef: {storeRef: {name: openbao, kind: ClusterSecretStore}}, remoteRef: {key: ns/app, property: url}}

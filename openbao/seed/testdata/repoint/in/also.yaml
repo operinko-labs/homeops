@@ -1,0 +1,16 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: s3
+spec:
+  secretStoreRef:
+    name: bitwarden-fields
+    kind: ClusterSecretStore
+  target:
+    name: s3
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: 44444444-4444-4444-4444-444444444444
+        property: access_key

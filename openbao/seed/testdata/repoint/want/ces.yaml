@@ -1,0 +1,19 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ClusterExternalSecret
+metadata:
+  name: shared-db
+spec:
+  namespaceSelector:
+    matchLabels: {db: "true"}
+  externalSecretSpec:
+    secretStoreRef:
+      name: openbao
+      kind: ClusterSecretStore
+    target:
+      name: db
+    data:
+      - secretKey: user
+        remoteRef:
+          key: shared/db
+          property: username

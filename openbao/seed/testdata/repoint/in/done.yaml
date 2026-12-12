@@ -1,0 +1,22 @@
+---
+# A spec-level store.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: app
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: openbao
+    kind: ClusterSecretStore
+  target:
+    name: app
+  data:
+    - secretKey: TOKEN
+      remoteRef:
+        key: ns/app # the app item
+        property: token
+    - secretKey: URL
+      remoteRef:
+        key: ns/app
+        property: url

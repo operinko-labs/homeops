@@ -1,0 +1,32 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: first
+spec:
+  secretStoreRef:
+    name: bitwarden-fields
+    kind: ClusterSecretStore
+  target:
+    name: first
+  data:
+    - secretKey: token
+      remoteRef:
+        key: 11111111-1111-1111-1111-111111111111
+        property: token
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: second
+spec:
+  secretStoreRef:
+    name: bitwarden-login
+    kind: ClusterSecretStore
+  target:
+    name: second
+  data:
+    - secretKey: password
+      remoteRef:
+        key: 22222222-2222-2222-2222-222222222222
+        property: password

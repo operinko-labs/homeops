@@ -1,0 +1,22 @@
+---
+# A spec-level store.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: app
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: bitwarden-fields
+    kind: ClusterSecretStore
+  target:
+    name: app
+  data:
+    - secretKey: TOKEN
+      remoteRef:
+        key: 99999999-9999-9999-9999-999999999999
+        property: token
+    - secretKey: URL
+      remoteRef:
+        key: "11111111-1111-1111-1111-111111111111"
+        property: url

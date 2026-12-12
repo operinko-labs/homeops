@@ -1,0 +1,16 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: anchored
+spec:
+  target:
+    name: anchored
+  data:
+    - secretKey: one
+      sourceRef: &store
+        storeRef:
+          name: bitwarden-fields
+          kind: ClusterSecretStore
+      remoteRef: {key: &item 55555555-5555-5555-5555-555555555555, property: one}
+    - {secretKey: two, sourceRef: *store, remoteRef: {key: *item, property: two}}

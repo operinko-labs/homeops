@@ -1,0 +1,21 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: app
+spec:
+  target:
+    name: app
+    template:
+      data:
+        TOKEN: "{{ .token }}"
+  data:
+    - secretKey: token
+      sourceRef:
+        storeRef:
+          name: bitwarden-fields
+          kind: ClusterSecretStore
+      remoteRef:
+        key: 11111111-1111-1111-1111-111111111111
+        property: token
+    - {secretKey: url, sourceRef: {storeRef: {name: bitwarden-fields, kind: ClusterSecretStore}}, remoteRef: {key: 11111111-1111-1111-1111-111111111111, property: url}}
