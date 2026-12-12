@@ -149,5 +149,41 @@ send
         self.assertIsNone(sync.nsupdate_script(sync.Plan(), "192.168.5.8", TARGET))
 
 
+class OwnTargets(unittest.TestCase):
+    """`host=ip,ip` entries (routes.yaml dns_records) point somewhere other than the edge."""
+    BAO = "bao.vaderrp.com=192.168.7.40,192.168.7.41,192.168.7.42"
+
+    def test_host_with_its_own_targets_is_created_with_every_address(self):
+        p = plan(["tdarr.vaderrp.com", self.BAO])
+        self.assertEqual(p.create, ["bao.vaderrp.com"])
+        script = sync.nsupdate_script(p, "192.168.5.8", TARGET)
+        for ip in ("192.168.7.40", "192.168.7.41", "192.168.7.42"):
+            self.assertIn(f"update add bao.vaderrp.com 3600 A {ip}", script)
+        self.assertNotIn("update add bao.vaderrp.com 3600 A 192.168.0.5", script)
+
+    def test_owned_host_missing_an_address_is_fixed(self):
+        axfr = with_records('bao.vaderrp.com. 3600 IN A 192.168.7.40\n'
+                            '_edge.bao.vaderrp.com. 3600 IN TXT "managed-by=edge"\n')
+        p = plan(["tdarr.vaderrp.com", self.BAO], axfr)
+        self.assertEqual(p.fix, ["bao.vaderrp.com"])
+        script = sync.nsupdate_script(p, "192.168.5.8", TARGET)
+        self.assertIn("update delete bao.vaderrp.com A", script)
+        self.assertIn("update add bao.vaderrp.com 3600 A 192.168.7.42", script)
+
+    def test_hand_made_records_with_exactly_those_addresses_are_adopted(self):
+        axfr = with_records("bao1.vaderrp.com. 3600 IN A 192.168.7.40\n")
+        p = plan(["tdarr.vaderrp.com", "bao1.vaderrp.com=192.168.7.40"], axfr)
+        self.assertEqual(p.adopt, ["bao1.vaderrp.com"])
+
+    def test_hand_made_record_with_another_address_is_a_conflict(self):
+        axfr = with_records("bao1.vaderrp.com. 3600 IN A 192.168.7.99\n")
+        p = plan(["tdarr.vaderrp.com", "bao1.vaderrp.com=192.168.7.40"], axfr)
+        self.assertEqual(p.conflicts, ["bao1.vaderrp.com"])
+
+    def test_bare_hosts_still_point_at_the_edge(self):
+        p = plan(["tdarr.vaderrp.com", "myspeed.vaderrp.com", self.BAO])
+        self.assertEqual((p.fix, p.delete), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

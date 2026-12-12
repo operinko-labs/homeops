@@ -124,3 +124,17 @@ edge_routes:
     insecure: true
     auth: oidc
     expect: 200
+
+# Names edge-dns-sync keeps in Technitium that point past the edge, not at it
+# (no route, no smoke test). Each gets exactly these A records and an
+# `_edge.<host>` ownership TXT, like the route hosts.
+dns_records:
+  # OpenBao nodes (openbao/); bao is the client name, one A record per node.
+  - host: bao.vaderrp.com
+    targets: ["192.168.7.40", "192.168.7.41", "192.168.7.42"]
+  - host: bao1.vaderrp.com
+    targets: ["192.168.7.40"]
+  - host: bao2.vaderrp.com
+    targets: ["192.168.7.41"]
+  - host: bao3.vaderrp.com
+    targets: ["192.168.7.42"]

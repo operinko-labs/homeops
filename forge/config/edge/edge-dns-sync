@@ -2,7 +2,8 @@
 """Keep an A record in Technitium for every edge route host.
 
 Each host in /etc/edge/dns-sync.env's HOSTS gets `<host> A TARGET` in ZONE on
-DNS_SERVER, sent with nsupdate (RFC2136) and the TSIG key in
+DNS_SERVER (an entry written `host=ip,ip` gets A records for those addresses
+instead: routes.yaml's dns_records, for names that point past the edge), sent with nsupdate (RFC2136) and the TSIG key in
 /etc/edge/dns-sync.key. Ownership works like external-dns's TXT registry: a
 `_edge.<host> TXT "managed-by=edge"` record beside each A record marks it as
 ours.
@@ -35,6 +36,7 @@ class Plan:
     delete: list = field(default_factory=list)
     conflicts: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
+    targets: dict = field(default_factory=dict)
 
 
 def parse_axfr(text):
@@ -67,25 +69,27 @@ def plan(hosts, recs, target, zone="vaderrp.com", force=False):
     p = Plan()
     owned = {n[len("_edge."):] for n, r in recs.items() if n.startswith("_edge.") and OWNER in r.get("TXT", ())}
     wanted = []
-    for host in hosts:
-        host = host.lower()
+    for entry in hosts:
+        host, _, ips = entry.lower().partition("=")
         if host != zone and not host.endswith("." + zone):
             p.skipped.append(host)
         else:
             wanted.append(host)
+            p.targets[host] = set(ips.split(",")) if ips else {target}
     for host in wanted:
         r = recs.get(host, {})
         a = r.get("A", set())
+        want = p.targets[host]
         # Only a CNAME (which can't share a name) or an A record of someone
         # else's clashes; TXT, AAAA or Technitium APP records can sit beside ours.
         if "CNAME" in r:
             p.conflicts.append(host)
         elif host in owned:
-            if a != {target}:
+            if a != want:
                 p.fix.append(host)
         elif not a:
             p.create.append(host)
-        elif a == {target}:
+        elif a == want:
             p.adopt.append(host)
         else:
             p.conflicts.append(host)
@@ -96,13 +100,16 @@ def plan(hosts, recs, target, zone="vaderrp.com", force=False):
 
 
 def nsupdate_script(p, server, target, zone="vaderrp.com"):
+    def adds(h):
+        return [f"update add {h} {TTL} A {ip}" for ip in sorted(p.targets.get(h, {target}))]
+
     lines = []
     for h in p.create:
-        lines += [f"update add {h} {TTL} A {target}", f'update add _edge.{h} {TTL} TXT "{OWNER}"']
+        lines += [*adds(h), f'update add _edge.{h} {TTL} TXT "{OWNER}"']
     for h in p.adopt:
         lines.append(f'update add _edge.{h} {TTL} TXT "{OWNER}"')
     for h in p.fix:
-        lines += [f"update delete {h} A", f"update add {h} {TTL} A {target}"]
+        lines += [f"update delete {h} A", *adds(h)]
     for h in p.delete:
         lines += [f"update delete {h} A", f"update delete _edge.{h} TXT"]
     if not lines:
