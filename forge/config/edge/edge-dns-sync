@@ -38,9 +38,10 @@ class Plan:
 
 def parse_axfr(text):
     """dig AXFR answer lines -> {name: {type: {rdata}}}; names lowercased, no trailing dot."""
-    if "Transfer failed" in text or "SOA" not in text:
+    if "Transfer failed" in text:
         sys.exit("edge-dns-sync: zone transfer failed (is the TSIG key allowed to transfer the zone?)")
     recs = {}
+    types = []
     for line in text.splitlines():
         if not line.strip() or line.startswith(";"):
             continue
@@ -48,9 +49,14 @@ def parse_axfr(text):
         if len(parts) < 5:
             continue
         name, _ttl, _cls, rtype, rdata = parts
+        types.append(rtype)
         if rtype == "TXT":
             rdata = rdata.strip().strip('"')
         recs.setdefault(name.rstrip(".").lower(), {}).setdefault(rtype, set()).add(rdata.strip())
+    # An AXFR opens and closes with the SOA; anything else was cut off, and a
+    # partial zone would make existing records look missing.
+    if len(types) < 2 or types[0] != "SOA" or types[-1] != "SOA":
+        sys.exit("edge-dns-sync: zone transfer incomplete (no closing SOA); changing nothing")
     return recs
 
 
@@ -70,7 +76,9 @@ def plan(hosts, recs, target, zone="vaderrp.com", force=False):
         r = recs.get(host, {})
         others = set(r) - {"A"}
         if host in owned:
-            if r.get("A") != {target}:
+            if others:
+                p.conflicts.append(host)
+            elif r.get("A") != {target}:
                 p.fix.append(host)
         elif not r:
             p.create.append(host)
@@ -114,6 +122,8 @@ def main(argv):
     server, zone, target = cfg["DNS_SERVER"], cfg["ZONE"], cfg["TARGET"]
     axfr = subprocess.run(["dig", "-k", KEY, f"@{server}", zone, "AXFR", "+noall", "+answer", "+time=10", "+tries=2"],
                           capture_output=True, text=True)
+    if axfr.returncode != 0:
+        sys.exit(f"edge-dns-sync: dig failed (exit {axfr.returncode}): {(axfr.stdout + axfr.stderr).strip()[-300:]}")
     p = plan(cfg["HOSTS"].split(), parse_axfr(axfr.stdout + axfr.stderr), target, zone, force="--force" in argv)
     for h in p.skipped:
         print(f"skipped {h}: not in {zone}")

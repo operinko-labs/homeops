@@ -304,8 +304,12 @@ install_file "$S/edge-dns-sync" /usr/local/bin/edge-dns-sync 0755 root:root
 install_file "$S/dns-sync.env" /etc/edge/dns-sync.env 0600 root:root
 install_file "$S/dns-sync.key" /etc/edge/dns-sync.key 0600 root:root
 if grep -q 'secret "' /etc/edge/dns-sync.key; then
-	apk info -e bind-tools >/dev/null 2>&1 || apk add -q --no-cache bind-tools
-	/usr/local/bin/edge-dns-sync || dns_rc=$?
+	if apk info -e bind-tools >/dev/null 2>&1 || apk add -q --no-cache bind-tools; then
+		/usr/local/bin/edge-dns-sync || dns_rc=$?
+	else
+		echo "edge-dns-sync: could not install bind-tools" >&2
+		dns_rc=1
+	fi
 else
 	echo "edge-dns-sync: no edge_dns_tsig_secret in forge/secrets.sops.yaml; DNS sync off"
 fi

@@ -29,6 +29,12 @@ vaderrp.com.		3600	IN	SOA	ns1.vaderrp.com. hostadmin.vaderrp.com. 1 900 300 6048
 """
 
 
+def with_records(extra):
+    """AXFR with extra records inside the zone, before its closing SOA."""
+    head, closing = AXFR.rstrip("\n").rsplit("\n", 1)
+    return f"{head}\n{extra}{closing}\n"
+
+
 def plan(hosts, axfr=AXFR, **kw):
     return sync.plan(hosts, sync.parse_axfr(axfr), TARGET, **kw)
 
@@ -41,6 +47,10 @@ class ParseAxfr(unittest.TestCase):
     def test_txt_keeps_its_text_without_quotes(self):
         recs = sync.parse_axfr(AXFR)
         self.assertEqual(recs["_edge.tdarr.vaderrp.com"]["TXT"], {"managed-by=edge"})
+
+    def test_a_transfer_cut_off_before_the_closing_soa_raises(self):
+        with self.assertRaises(SystemExit):
+            sync.parse_axfr(AXFR.rsplit("vaderrp.com.\t\t3600\tIN\tSOA", 1)[0])
 
     def test_a_failed_transfer_raises(self):
         with self.assertRaises(SystemExit):
@@ -74,6 +84,11 @@ class Plan(unittest.TestCase):
         p = plan(["tdarr.vaderrp.com", "myspeed.vaderrp.com"], axfr)
         self.assertEqual(p.fix, ["tdarr.vaderrp.com"])
 
+    def test_owned_host_that_gained_a_cname_is_a_conflict_not_a_fix(self):
+        axfr = with_records("tdarr.vaderrp.com. 3600 IN CNAME elsewhere.vaderrp.com.\n")
+        p = plan(["tdarr.vaderrp.com", "myspeed.vaderrp.com"], axfr)
+        self.assertEqual((p.conflicts, p.fix), (["tdarr.vaderrp.com"], []))
+
     def test_owned_host_no_longer_routed_is_deleted(self):
         p = plan(["tdarr.vaderrp.com"])
         self.assertEqual(p.delete, ["myspeed.vaderrp.com"])
@@ -93,10 +108,10 @@ class Plan(unittest.TestCase):
             plan([])
 
     def test_deleting_more_than_three_needs_force(self):
-        axfr = AXFR + "".join(
+        axfr = with_records("".join(
             f"_edge.h{n}.vaderrp.com. 3600 IN TXT \"managed-by=edge\"\nh{n}.vaderrp.com. 3600 IN A 192.168.0.5\n"
             for n in range(3)
-        )
+        ))
         with self.assertRaises(SystemExit):
             plan(["cups.vaderrp.com"], axfr)
         self.assertEqual(len(plan(["cups.vaderrp.com"], axfr, force=True).delete), 5)
