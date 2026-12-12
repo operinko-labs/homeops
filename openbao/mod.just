@@ -152,3 +152,43 @@ snapshot:
     for ip in {{ bao1_ip }} {{ bao2_ip }} {{ bao3_ip }}; do
         ssh -o BatchMode=yes -o ConnectTimeout=5 root@$ip 'systemctl start bao-snapshot.service && journalctl -u bao-snapshot.service -n 5 -o cat --no-pager | grep "bao-snapshot:" | tail -n 1' || echo "$ip: unreachable"
     done
+
+[doc('Roll versions.env out: standbys one at a time, then step the leader down and apply it (needs an admin login)')]
+upgrade:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
+    health() { curl -s -m 5 -o /dev/null -w '%{http_code}' "https://bao$1.vaderrp.com:8200/v1/sys/health" || true; }
+    voter() { bao operator raft list-peers -format=json 2>/dev/null | jq -e --arg n "bao$1" '.data.config.servers[] | select(.node_id == $n and .voter)' >/dev/null; }
+    wait_ready() { # n: back unsealed (active or standby) and voting, within 2 minutes
+        for _ in $(seq 60); do
+            c=$(health "$1"); [[ "$c" == 200 || "$c" == 429 ]] && voter "$1" && return 0
+            sleep 2
+        done
+        echo "upgrade: bao$1 did not come back unsealed and voting" >&2; exit 1
+    }
+    leader=""
+    for n in 1 2 3; do
+        c=$(health $n)
+        case "$c" in
+            200) leader=$n ;;
+            429) ;;
+            *) echo "upgrade: bao$n is not healthy (health $c); fix it before upgrading" >&2; exit 1 ;;
+        esac
+        voter $n || { echo "upgrade: bao$n is not a Raft voter" >&2; exit 1; }
+    done
+    [[ -n "$leader" ]] || { echo "upgrade: no active node" >&2; exit 1; }
+    for n in 1 2 3; do
+        [[ $n == "$leader" ]] && continue
+        echo "upgrade: applying standby bao$n"
+        just openbao apply-node $n
+        wait_ready $n
+    done
+    echo "upgrade: stepping down bao$leader"
+    BAO_ADDR="https://bao$leader.vaderrp.com:8200" bao operator step-down
+    for _ in $(seq 30); do [[ "$(health $leader)" == 429 ]] && break; sleep 2; done
+    [[ "$(health $leader)" == 429 ]] || { echo "upgrade: bao$leader is still active after step-down" >&2; exit 1; }
+    echo "upgrade: applying former leader bao$leader"
+    just openbao apply-node $leader
+    wait_ready $leader
+    just openbao status
