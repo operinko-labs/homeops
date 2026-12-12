@@ -60,10 +60,6 @@ edge_routes:
     insecure: true
     public: true
     expect: 200
-  - name: myspeed
-    host: myspeed.vaderrp.com
-    url: "http://192.168.55.14:5216"
-    expect: 200
   - name: peanut
     host: peanut.vaderrp.com
     url: "http://192.168.0.198:8080"

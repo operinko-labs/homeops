@@ -24,7 +24,6 @@ graph TB
             NUC_LXC_108["LXC 108<br/>esphome"]
             NUC_LXC_110["LXC 110<br/>tdarr"]
             NUC_LXC_111["LXC 111<br/>plex"]
-            NUC_LXC_112["LXC 112<br/>myspeed"]
             NUC_VM_103["VM 103<br/>talos2 ⚙️ CP"]
         end
 
