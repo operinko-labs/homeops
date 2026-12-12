@@ -159,13 +159,20 @@ upgrade:
     set -euo pipefail
     export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"
     health() { curl -s -m 5 -o /dev/null -w '%{http_code}' "https://bao$1.vaderrp.com:8200/v1/sys/health" || true; }
-    voter() { bao operator raft list-peers -format=json 2>/dev/null | jq -e --arg n "bao$1" '.data.config.servers[] | select(.node_id == $n and .voter)' >/dev/null; }
-    wait_ready() { # n: back unsealed (active or standby) and voting, within 2 minutes
-        for _ in $(seq 60); do
-            c=$(health "$1"); [[ "$c" == 200 || "$c" == 429 ]] && voter "$1" && return 0
+    # Autopilot keeps calling a node healthy for up to 10s after it stops
+    # answering, so one passing check right after a restart proves nothing.
+    ready() { # n: unsealed, and autopilot sees it healthy with one failure to spare
+        c=$(health "$1"); [[ "$c" == 200 || "$c" == 429 ]] || return 1
+        bao operator raft autopilot state -format=json 2>/dev/null \
+            | jq -e --arg n "bao$1" '.Healthy and .FailureTolerance >= 1 and .Servers[$n].Healthy' >/dev/null
+    }
+    wait_ready() { # n: ready for 8 checks in a row (~16s, past autopilot's 10s threshold), within 3 minutes
+        ok=0
+        for _ in $(seq 90); do
+            if ready "$1"; then ok=$((ok + 1)); [[ $ok -ge 8 ]] && return 0; else ok=0; fi
             sleep 2
         done
-        echo "upgrade: bao$1 did not come back unsealed and voting" >&2; exit 1
+        echo "upgrade: bao$1 did not come back unsealed and in step with the leader" >&2; exit 1
     }
     leader=""
     for n in 1 2 3; do
@@ -175,7 +182,7 @@ upgrade:
             429) ;;
             *) echo "upgrade: bao$n is not healthy (health $c); fix it before upgrading" >&2; exit 1 ;;
         esac
-        voter $n || { echo "upgrade: bao$n is not a Raft voter" >&2; exit 1; }
+        ready $n || { echo "upgrade: autopilot does not report bao$n healthy with a failure to spare" >&2; exit 1; }
     done
     [[ -n "$leader" ]] || { echo "upgrade: no active node" >&2; exit 1; }
     for n in 1 2 3; do
