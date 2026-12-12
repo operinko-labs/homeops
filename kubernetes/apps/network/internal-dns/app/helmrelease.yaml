@@ -18,10 +18,12 @@ spec:
     remediation:
       retries: 3
   values:
-    # The RFC2136 provider re-applies its entire desired state each cycle
-    # rather than diffing, so the 1m default rewrote every record every
-    # minute. Event-driven reconciliation below carries real changes
-    # promptly, leaving this sweep as only a safety net.
+    # Without a zone transfer the RFC2136 provider can't see what is in the
+    # zone, so it re-adds its entire desired state each cycle and never deletes
+    # a record whose source is gone; --rfc2136-tsig-axfr below fixes both. The
+    # 1m default interval rewrote every record every minute back then.
+    # Event-driven reconciliation below carries real changes promptly, leaving
+    # this sweep as only a safety net.
     #
     # Both of these are chart values rather than extraArgs on purpose: the
     # chart renders --interval and --events from them, and passing either
@@ -34,6 +36,15 @@ spec:
       - --rfc2136-port=53
       - --rfc2136-zone=vaderrp.com
       - --rfc2136-batch-change-size=50
+      # Read the zone by TSIG-signed AXFR. Technitium allows it for the
+      # talos-cluster key from the node addresses 192.168.7.21-27, set on the
+      # catalog zone that vaderrp.com inherits from.
+      - --rfc2136-tsig-axfr
+      # The edge LXC's own edge-dns-sync manages these now; they still carry
+      # this instance's ownership TXT from when they were cluster routes, and
+      # with the zone visible it would delete their A records.
+      - --exclude-domains=technitium.vaderrp.com
+      - --exclude-domains=vaultwarden.vaderrp.com
       # external-dns sends TTL 0 when unset, which Technitium stores
       # faithfully — so every lookup of these names bypasses every
       # cache. This floor makes them cacheable (gateway VIPs, effectively static).
@@ -58,7 +69,9 @@ spec:
             name: internal-dns-secret
             key: tsig-algorithm
     policy: sync
-    sources: ["crd", "gateway-httproute"]
+    # service: postgres17's LoadBalancer publishes postgres.vaderrp.com
+    # through its hostname annotation.
+    sources: ["crd", "gateway-httproute", "service"]
     txtPrefix: k8s-int.
     txtOwnerId: internal
     domainFilters: ["vaderrp.com"]
