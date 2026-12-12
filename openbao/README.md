@@ -10,7 +10,7 @@ Three OpenBao nodes outside Kubernetes form one Raft cluster. Clients use
 |---|---|---|---|---|
 | bao1 | meanie (LXC) | 140 | 192.168.7.40 | OpenBao Raft voter |
 | bao2 | NUC (LXC) | tbd | 192.168.7.41 | OpenBao Raft voter |
-| bao3 | TrueNAS (VM) | tbd | 192.168.7.42 | OpenBao Raft voter |
+| bao3 | TrueNAS (VM) | 8 | 192.168.7.42 | OpenBao Raft voter |
 
 The addresses sit inside the Node VLAN's DHCP pool (.6-.191), like the forge
 LXCs, because .192 and up belong to Cilium's load-balancer pools. UniFi holds a
@@ -30,8 +30,14 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   `apt-get install openssh-server` inside. nftables works in the unprivileged container.
 - **bao2 (NUC LXC):** the same, on the NUC's storage. `update-lxcs` covers meanie only, so bao2's OS updates
   are manual.
-- **bao3 (TrueNAS VM):** Debian 13, 1 vCPU, 1024 MiB, 16 GiB zvol on `Nakkiallas`, NIC on the Node VLAN,
-  autostart, root SSH by key.
+- **bao3 (TrueNAS VM id 8):** Debian 13 generic cloud image on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3`,
+  1 vCPU, 1024 MiB, UEFI, autostart, VirtIO NIC on `br7` (Node VLAN) with MAC `bc:24:11:89:99:56`.
+  First-boot config comes from a NoCloud seed ISO (`/mnt/Nakkiallas/Download/ISOs/bao3-seed.iso`, volume label
+  `cidata`): `meta-data` (hostname), `user-data` (root's `authorized_keys` = bao1's, then
+  `touch /etc/cloud/cloud-init.disabled`) and a v2 `network-config` (eth0 matched by MAC, 192.168.7.42/24, gw
+  192.168.7.1, DNS 192.168.5.8/.9). Build it in WSL with
+  `docker run --rm -v $PWD:/s -w /s alpine:3 sh -c 'apk add xorriso && xorriso -as mkisofs -o seed.iso -V cidata -J -r user-data meta-data network-config'`,
+  then run `openbao/truenas-create-vm.sh` on TrueNAS (header has the command). The seed holds no secrets.
 - **Every node, then:**
   1. `just openbao apply-node <n>` installs the package, config, firewall and cert-sync (OpenBao stays
      stopped without the seal key and certificate).
@@ -46,4 +52,4 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   4. `just openbao apply-node <n>` again: OpenBao starts.
 - **DNS** (Technitium, zone `vaderrp.com`, unowned records so neither external-dns nor edge-dns-sync
   touches them): A `bao1/2/3` → the node IPs, and three A records for `bao` → all three.
-- **UniFi:** a fixed-IP reservation for each node's MAC (bao1 `BC:24:11:9A:8C:43`).
+- **UniFi:** a fixed-IP reservation for each node's MAC (bao1 `BC:24:11:9A:8C:43`, bao3 `bc:24:11:89:99:56`).
