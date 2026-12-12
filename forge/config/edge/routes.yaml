@@ -60,6 +60,10 @@ edge_routes:
     host: myspeed.vaderrp.com
     url: "http://192.168.55.14:5216"
     expect: 200
+  - name: peanut
+    host: peanut.vaderrp.com
+    url: "http://192.168.0.198:8080"
+    expect: 307
   - name: storj
     host: storj.vaderrp.com
     url: "http://192.168.0.221:20909"
