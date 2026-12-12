@@ -53,6 +53,8 @@ export interface Outcome {
   reason?: string
   message?: string
   refused?: { kind: string; title: string }[]
+  /** The quota gate's refusals, one per model tried (agy's default, then FALLBACK_MODEL), when every one refused. */
+  quota?: string[]
 }
 
 const RETRY = 'Re-request agy-reviewer to try again.'
@@ -430,6 +432,11 @@ export function reviewOf(findings: Finding[], lines: Map<string, Set<number>>, m
 export function outcomeComment(o: Outcome, range: string): string {
   if (o.exit === 0) return `agy-reviewer found no problems in ${range}.`
   const message = (o.message ?? o.reason ?? o.status ?? 'no reason given').trim()
+  if (o.exit === 1 && o.quota?.length) {
+    // Each pool with its reset, so a person can tell how long until one of them is back.
+    const lines = o.quota.map(m => `- ${m.match(/nearly spent \((.*)\)\. Pass --force/)?.[1] ?? m.trim()}`)
+    return `agy-reviewer skipped this review: agy's quota is nearly spent for every model it tried.\n\n${lines.join('\n')}\n\n${RETRY}`
+  }
   if (o.exit === 1 && message.startsWith(QUOTA_REFUSED)) return `agy-reviewer skipped this review: ${message}\n\n${RETRY}`
   if (o.exit === 3) return `agy-reviewer could not run: agy is missing or signed out on the runner (${message}).\n\n${RETRY}`
   if (o.exit === 4) {

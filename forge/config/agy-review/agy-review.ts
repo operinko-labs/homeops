@@ -150,8 +150,10 @@ async function review(
     )
   let r = delegateRun()
   let ran = delegateResultOf(r)
+  const quota: string[] = []
   // Gemini's quota spent: the third-party models have their own, so review with one of them rather than skip.
   if (ran.quotaRefused) {
+    quota.push(String(ran.message))
     process.stdout.write(`agy-review: ${ran.message}\nagy-review: reviewing with ${FALLBACK_MODEL} instead, on agy's quota for third-party models.\n`)
     r = delegateRun(FALLBACK_MODEL)
     ran = delegateResultOf(r)
@@ -162,7 +164,7 @@ async function review(
 
   const { task, message } = ran
   if (r.code !== 0) {
-    const o: Outcome = { exit: r.code, status: task?.status, reason: task?.reason, message, refused: task?.refused }
+    const o: Outcome = { exit: r.code, status: task?.status, reason: task?.reason, message, refused: task?.refused, ...(ran.quotaRefused ? { quota: [...quota, String(message)] } : {}) }
     return say(o, ran.quotaRefused ? 0 : 1)
   }
 

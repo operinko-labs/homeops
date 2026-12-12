@@ -355,6 +355,17 @@ test('the fallback model draws on agy’s third-party quota, not Gemini’s', ()
   assert.equal(FALLBACK_MODEL, 'claude-sonnet-5-5-high')
 })
 
+test('outcomeComment lists every quota a skipped review tried, each with when it resets', () => {
+  const gemini = "Not started: agy's quota is nearly spent (Gemini Models · weekly: 9% left, resets in about 40 min (at 2026-12-12 22:03 UTC)). Pass --force to start anyway."
+  const claude = "Not started: agy's quota is nearly spent (Claude and GPT models · weekly: 4% left, resets in about 4 d 13 h (at 2026-12-17 11:01 UTC)). Pass --force to start anyway."
+  const text = outcomeComment({ exit: 1, message: claude, quota: [gemini, claude] }, RANGE)
+  assert.ok(text.startsWith('agy-reviewer skipped this review: '))
+  assert.ok(text.includes('\n- Gemini Models · weekly: 9% left, resets in about 40 min (at 2026-12-12 22:03 UTC)\n'), text)
+  assert.ok(text.includes('\n- Claude and GPT models · weekly: 4% left, resets in about 4 d 13 h (at 2026-12-17 11:01 UTC)\n'), text)
+  assert.ok(!text.includes('Pass --force'))
+  assert.ok(text.endsWith(RETRY))
+})
+
 test('outcomeComment for the quota refusal', () => {
   const message = "Not started: agy's quota is nearly spent (5h window: 6% left, resets 18:00). Pass --force to start anyway."
   const text = outcomeComment({ exit: 1, message }, RANGE)
