@@ -175,15 +175,25 @@ If the new install fails, the guests stay on meanie, and talos2 can be restored 
    `ssh root@192.168.3.91 'cat /root/nuc-backup-*.tgz' | ssh root@192.168.3.90 'cat > /root/nuc-backup.tgz'`, then on
    the NUC `mkdir /root/old && tar xzf /root/nuc-backup.tgz -C /root/old`.
 3. **Packages:**
-   1. Run the community-scripts post-install helper:
-      `bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/tools/pve/post-pve-install.sh)"`
-      - **Yes:** correct the PVE sources, disable the enterprise repo, enable no-subscription, add the test repo
-        (`pve-test`, as before), disable the subscription nag, and update.
-      - **No to disabling HA or Corosync.** The node joins a cluster in P6, and HA comes later.
-      - **No reboot yet.** Step 6 reboots anyway.
-   2. Compare with the old sources: `ls /etc/apt/sources.list.d/ /root/old/etc/apt/sources.list.d/`. Both should
-      have `debian`, `proxmox`, `pve-test`, `ceph` and a disabled `pve-enterprise` (ignore the old
-      `.bak`/`.dpkg-old` files). `pveversion` matches meanie's.
+   1. Run the community-scripts post-install helper, pinned to the commit whose prompts this list was checked against
+      (`be59785`, 2026-11-28). Download it first and skim it, then run it:
+      ```sh
+      curl -fsSLo /root/post-pve-install.sh \
+        https://raw.githubusercontent.com/community-scripts/ProxmoxVE/be59785953c72b5f9bafd7aba24504f7be4aeaef/tools/pve/post-pve-install.sh
+      bash /root/post-pve-install.sh
+      ```
+      The prompts, by title:
+      - `SOURCES`, `PVE-ENTERPRISE` (disable), `PVE-NO-SUBSCRIPTION` (enable), `CEPH PACKAGE REPOSITORIES`, `PVETEST`
+        (enable, as before), `SUBSCRIPTION NAG` (disable), `UPDATE` (yes).
+      - `HIGH AVAILABILITY`: if it asks "Disable high availability?", answer **no**. Yes would stop `pve-ha-lrm` and
+        `pve-ha-crm` and then offer to disable Corosync, which the join in P6 needs. If it asks "Enable high
+        availability?" instead, yes is fine.
+      - `REBOOT`: **no**. Step 6 reboots anyway.
+   2. Compare with the old sources:
+      `grep -H -E '^(Types|URIs|Suites|Components|Enabled):' /etc/apt/sources.list.d/*.sources` and the same on
+      `/root/old/etc/apt/sources.list.d/*.sources` (ignore the old `.bak`/`.dpkg-old` files). The same repos should be
+      enabled, with `pve-enterprise` disabled. Then `apt update` runs cleanly, and `pveversion` on the NUC equals
+      `pveversion` on meanie.
    3. `apt install openvswitch-switch corosync-qdevice nut-client prometheus-node-exporter smartmontools`
 4. **Restore the files:**
    - `/etc/nut/{nut.conf,upsmon.conf,upssched.conf}`, then `systemctl restart nut-monitor`;
