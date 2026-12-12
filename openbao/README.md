@@ -72,3 +72,59 @@ The bucket lives on TrueNAS native S3: owner `s3-openbao` (uid from `user.query`
 Write them with `just openbao place-secret <n> <file>`, streaming each value from its source (the TrueNAS creds file, the Healthchecks check URL, `bao`) so none is printed. Then run `just openbao apply-node <n>`, which enables the timer once all three exist. The AppRole only accepts logins from the three node addresses.
 
 Check: `BAO_SNAPSHOT_CHECK=1 just openbao smoke` reads the newest `hourly/` object through bao1.
+
+## Restore drill
+
+`just openbao restore-drill [object]` (WSL, Docker) proves a snapshot restores. It starts a throwaway single-node OpenBao in Docker on 127.0.0.1:18200, initialises it with the production seal key, restores the snapshot with `-force` (default: the newest `hourly/` object, fetched through bao1), logs in as `breakglass` and compares `kv/infra/canary` with the live cluster. It prompts for the seal key (base64, from the Vaultwarden note `openbao unseal <id>`) and the breakglass password, or reads them from stdin as two lines. The container and temp files are removed on exit. No app moves to OpenBao before a drill has passed.
+
+`just openbao snapshot` runs `bao-snapshot` on every node now; only the active node uploads.
+
+Last passed: not yet.
+
+## Runbooks
+
+`just openbao status` shows each node's health and the Raft peers. Every `bao` command below needs an admin login in WSL (`bao login -method=oidc`, or `-method=userpass username=breakglass` if Authentik is down).
+
+### Replace one dead node
+
+Quorum holds with two of three, so the cluster keeps serving.
+
+1. `bao operator raft remove-peer baoN` for the dead node.
+2. Provision the node again (see Provisioning), with the same name and IP. Run `just openbao apply-node <n>`, then do the cert-sync key and `place-secret <n> seal-key`, and run `apply-node` again. The node joins by `retry_join` and unseals itself.
+3. Place its snapshot secrets (Snapshots) with a new `secret-id`, and run `apply-node` once more to enable the timer.
+4. `just openbao status`: three voters, one leader.
+
+### Lost quorum (two nodes gone)
+
+The survivor is up but unsealed with no leader, and every request fails.
+
+- **If a lost node can come back** (a host reboot, a stopped container): bring it back. It rejoins and the cluster elects a leader. Nothing else is needed.
+- **If neither can come back:** first confirm the lost nodes are gone for good, because a node left out of `peers.json` must never rejoin. Stop OpenBao on the survivor (`systemctl stop openbao`) and write `/var/lib/openbao/raft/raft/peers.json` (owner `openbao`) listing only that node:
+
+  ```json
+  [{ "id": "bao3", "address": "192.168.7.42:8201", "non_voter": false }]
+  ```
+
+  Start OpenBao. It becomes leader of a one-node cluster. Check the file is gone afterwards, so it is never read again. Then rebuild the other two as in "Replace one dead node", minus the `remove-peer` step. `peers.json` can commit Raft entries that were never committed, so use it only when no node can be brought back.
+- **If the survivor's data is suspect:** rebuild from a snapshot (below).
+
+### Rebuild from nothing
+
+1. Provision three nodes and run `apply-node` on each (Provisioning). Place the seal key from Vaultwarden on every node: `printf %s '<base64>' | base64 -d | just openbao place-secret <n> seal-key`, or pipe it from `bw`. Then run `apply-node` again. bao1 starts uninitialised, and the others wait in `retry_join`.
+2. On bao1: `bao operator init -recovery-shares=5 -recovery-threshold=3`. Use its throwaway root token for the next step only.
+3. `bao operator raft snapshot restore -force <newest.snap>`. Fetch the snapshot with `rclone` from `openbao-snapshots`, or from the Google Drive copy if TrueNAS is gone. The restore brings back the old data, recovery keys and auth config, so the new init's keys and root token become meaningless.
+4. bao2 and bao3 join and unseal. Log in with the old credentials (OIDC or breakglass), then `just openbao status`, `just openbao repoint-k8s` if the cluster changed, `just openbao configure` (idempotent) and `BAO_TOKEN=… just openbao smoke`.
+5. A snapshot is only readable with the seal key that was current when it was taken. Keep every retired seal key in Vaultwarden for 30 days, the life of the oldest daily snapshot.
+
+### Seal key rotation
+
+The static seal supports n-1 to n rotation: `current_key` takes the new key and `previous_key` the one storage is encrypted with now. The OpenBao docs do not say when storage stops needing the previous key, so this runbook tests that before dropping it.
+
+1. On bao1: `openssl rand -out /etc/openbao/unseal/<new-id>.key 32` with `chown openbao:openbao` and `chmod 0400`. Store it in Vaultwarden as `openbao unseal <new-id>` (base64) and on paper. Copy it to the other nodes the same way as the original key, after changing `seal_key_id` in `mod.just` to `<new-id>` so that `place-secret` writes the new file name.
+2. In `config/openbao.hcl.j2`, add `previous_key_id = "<old-id>"` and `previous_key = "file:///etc/openbao/unseal/<old-id>.key"` to the `seal "static"` block. Apply the standbys with `apply-node` one at a time, then `bao operator step-down` and apply the old leader. Check `just openbao status` after each.
+3. Test on one standby: remove the `previous_*` lines from its rendered config by hand and restart it. If it unseals, storage is rewrapped. Remove the lines from the template, apply all nodes as in step 2, and delete `<old-id>.key` from every node. If it stays sealed, restore its config and ask upstream before going further.
+4. Commit the new `seal_key_id`. Keep the old key in Vaultwarden for 30 days (see Rebuild from nothing).
+
+### Upgrade OpenBao
+
+Renovate bumps `versions.env`. Apply the standbys first, one at a time, waiting for each to come back unsealed and voting. Then `bao operator step-down` on the leader and apply it last. `just openbao upgrade` does this in that order. Run `just openbao smoke` before and after.

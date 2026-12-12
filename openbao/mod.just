@@ -136,3 +136,19 @@ oidc-client:
     printf '%s' "$secret" | bao write auth/oidc/config oidc_client_secret=- oidc_client_id="$id" \
         oidc_discovery_url=https://auth.vaderrp.com/application/o/openbao/ default_role=admin >/dev/null
     echo "oidc-client: OpenBao uses Authentik client $id"
+
+[doc('Prove a snapshot restores (prompts for the seal key and breakglass password)')]
+restore-drill object='':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source {{ openbao_dir }}/versions.env
+    OPENBAO_VERSION="$OPENBAO_VERSION" SEAL_KEY_ID={{ seal_key_id }} BAO1_IP={{ bao1_ip }} \
+        bash {{ openbao_dir }}/restore-drill.sh {{ object }}
+
+[doc('Take a snapshot now (every node runs it; only the active one uploads)')]
+snapshot:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for ip in {{ bao1_ip }} {{ bao2_ip }} {{ bao3_ip }}; do
+        ssh -o BatchMode=yes -o ConnectTimeout=5 root@$ip 'systemctl start bao-snapshot.service && journalctl -u bao-snapshot.service -n 5 -o cat --no-pager | grep "bao-snapshot:" | tail -n 1' || echo "$ip: unreachable"
+    done

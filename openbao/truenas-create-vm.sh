@@ -7,7 +7,7 @@ set -euo pipefail
 MAC="$1"
 ISO_DIR=/mnt/Nakkiallas/Download/ISOs
 ZVOL=Nakkiallas/Nodepool/bao3
-sudo midclt call vm.query '[["name","=","bao3"]]' | grep -q '"name"' && { echo "bao3 VM already exists"; exit 1; }
+grep -q '"name"' <<<"$(sudo midclt call vm.query '[["name","=","bao3"]]')" && { echo "bao3 VM already exists"; exit 1; }
 sudo zfs list "$ZVOL" >/dev/null 2>&1 && { echo "$ZVOL already exists"; exit 1; }
 sudo install -m 0644 /tmp/bao3-seed.iso "$ISO_DIR/bao3-seed.iso" && rm -f /tmp/bao3-seed.iso
 tmp=$(sudo mktemp -d "$ISO_DIR/.bao3.XXXXXX")

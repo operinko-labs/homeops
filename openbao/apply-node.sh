@@ -25,7 +25,7 @@ RESTART=0
 # --- packages
 need=()
 for p in nftables rclone jq curl ca-certificates openssl; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || need+=("$p")
+    grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" || need+=("$p")
 done
 if [[ ${#need[@]} -gt 0 ]]; then
     apt-get update -qq
@@ -49,7 +49,7 @@ if [[ "$have" != "$OPENBAO_VERSION" ]]; then
 fi
 
 # The package's unit must read the config this script writes.
-if ! systemctl cat openbao.service 2>/dev/null | grep -q -- '/etc/openbao/openbao.hcl'; then
+if ! grep -q -- '/etc/openbao/openbao.hcl' <<<"$(systemctl cat openbao.service 2>/dev/null)"; then
     echo "apply-node: openbao.service does not point at /etc/openbao/openbao.hcl; check the package's unit" >&2
     systemctl cat openbao.service >&2 || true
     exit 1
