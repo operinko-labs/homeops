@@ -70,7 +70,9 @@ def plan(hosts, recs, target, zone="vaderrp.com", force=False):
     owned = {n[len("_edge."):] for n, r in recs.items() if n.startswith("_edge.") and OWNER in r.get("TXT", ())}
     wanted = []
     for entry in hosts:
-        host, _, ips = entry.lower().partition("=")
+        host, sep, ips = entry.lower().partition("=")
+        if sep and not ips:
+            sys.exit(f"edge-dns-sync: {host} has an empty address list")
         if host != zone and not host.endswith("." + zone):
             p.skipped.append(host)
         else:

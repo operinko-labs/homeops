@@ -64,7 +64,7 @@ check dns-cert-loaded "$dnscert" 1
 
 # The OpenBao API certificate (openbao/): issued here, never served by Traefik,
 # pulled by bao1-bao3 through the bao-cert-export forced command.
-baosans=$(ssh -p 2222 -o BatchMode=yes "root@$ip" cat /etc/edge/certs/bao.vaderrp.com/fullchain.pem 2>/dev/null \
+baosans=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 -p 2222 "root@$ip" cat /etc/edge/certs/bao.vaderrp.com/fullchain.pem 2>/dev/null \
   | openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -oE 'DNS:[^,]+' | sed 's/DNS://' | sort | paste -sd' ')
 check bao-cert-sans "${baosans:-none}" "bao.vaderrp.com bao1.vaderrp.com bao2.vaderrp.com bao3.vaderrp.com"
 

@@ -18,6 +18,12 @@ cp "${LEGO_HOOK_CERT_KEY_PATH:?}" "$tmp.key"
 chown root:traefik "$tmp.crt" "$tmp.key"
 chmod 0644 "$tmp.crt"
 chmod 0640 "$tmp.key"
+# Traefik never serves the OpenBao certificate; only root (bao-cert-export)
+# reads its key.
+if [ "$LEGO_HOOK_CERT_NAME_SANITIZED" = bao.vaderrp.com ]; then
+	chown root:root "$tmp.key"
+	chmod 0600 "$tmp.key"
+fi
 mv -f "$tmp.crt" "$dir/fullchain.pem"
 mv -f "$tmp.key" "$dir/privkey.pem"
 

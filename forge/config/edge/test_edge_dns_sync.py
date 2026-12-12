@@ -185,5 +185,9 @@ class OwnTargets(unittest.TestCase):
         self.assertEqual((p.fix, p.delete), ([], []))
 
 
+    def test_empty_address_list_is_refused_not_pointed_at_the_edge(self):
+        with self.assertRaises(SystemExit):
+            plan(["tdarr.vaderrp.com", "bao.vaderrp.com="])
+
 if __name__ == "__main__":
     unittest.main()

@@ -159,6 +159,9 @@ if [ ! -s /etc/edge/certs/_.vaderrp.com/fullchain.pem ] || [ ! -s /etc/edge/cert
 	done
 	CHANGED="$CHANGED certificates"
 fi
+# Keys issued before edge-cert-hook kept this one root-only.
+chown root:root /etc/edge/certs/bao.vaderrp.com/privkey.pem
+chmod 0600 /etc/edge/certs/bao.vaderrp.com/privkey.pem
 
 # WireGuard to the VPS (the key npmplus used). Only on 192.168.0.5: a second
 # host with the same key would steal the tunnel from npmplus before cutover.
