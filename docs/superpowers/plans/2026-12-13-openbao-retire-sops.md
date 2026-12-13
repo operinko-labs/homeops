@@ -191,11 +191,11 @@ git commit -m "feat(openbao): read infra documents with shared values folded in"
 - Modify: `forge/mod.just` (every `sops` line: 22, 23, 33, 40, 41, 48–54, 57, 62)
 - Modify: `vps/mod.just` (`apply`)
 - Modify: `forge/setup-forgejo.sh` (header comment: env comes from `infra-get.sh forge --env`)
-- Modify: comments naming `forge/secrets.sops.yaml` as the source: `forge/apply-edge.sh:140,319`, `forge/config/edge/dynamic.yaml.j2:2`, `forge/config/edge/selfcheck.env.j2:3`, `forge/config/edge/unifi-sync.env.j2:3`, `forge/apply-forgejo.sh:39`, `talos/machineconfig.yaml.j2:258`
+- Modify: comments naming SOPS as the source: `forge/apply-edge.sh:133,140,263,305,319`, `forge/config/edge/edge-selfcheck:66`, `forge/config/edge/dynamic.yaml.j2:2`, `forge/config/edge/selfcheck.env.j2:3`, `forge/config/edge/unifi-sync.env.j2:3`, `forge/apply-forgejo.sh:39`, `talos/machineconfig.yaml.j2:258`
 
 **Interfaces:**
 - Consumes: Task 2's `infra-get.sh` modes.
-- Mapping: `sops -d X/secrets.sops.yaml` → `bash {{ justfile_dir() }}/openbao/infra-get.sh X` (YAML mode); `sops -d --extract '["k"]' …` → `infra-get.sh forge k`; `sops exec-env … 'bash setup-forgejo.sh'` → `bash -c 'set -a; source <(bash …/infra-get.sh forge --env); set +a; bash …/setup-forgejo.sh'`. Each recipe that pushes to a host starts with `bash …/openbao/infra-get.sh <name> --check`. `render-config` reads `infra-get.sh talos` once into a `0600` file in a `0700` `/dev/shm` dir (removed on exit) and feeds both minijinja calls from it: today the second read sits inside `@<(…)`, whose exit status `pipefail` ignores, so a failed read there would render an empty `privateKey` on talos4–talos7 and the patch would still succeed.
+- Mapping: `sops -d X/secrets.sops.yaml` → `bash {{ justfile_dir() }}/openbao/infra-get.sh X` (YAML mode); `sops -d --extract '["k"]' …` → `infra-get.sh forge k`; `sops exec-env … 'bash setup-forgejo.sh'` → a `#!/usr/bin/env bash` recipe with `set -euo pipefail` that writes `infra-get.sh forge --env` to a `0600` file in a `0700` `/dev/shm` dir (removed on exit), then runs `set -a; source "$file"; set +a; bash …/setup-forgejo.sh`. Not `source <(…)`: bash ignores a failed process substitution there, and `setup-forgejo.sh` would run with empty values. Each recipe that pushes to a host starts with `bash …/openbao/infra-get.sh <name> --check`. `render-config` reads `infra-get.sh talos` once into a `0600` file in a `0700` `/dev/shm` dir (removed on exit) and feeds both minijinja calls from it: today the second read sits inside `@<(…)`, whose exit status `pipefail` ignores, so a failed read there would render an empty `privateKey` on talos4–talos7 and the patch would still succeed.
 
 - [ ] **Step 1: Record the baseline renders on `main`**
 
@@ -250,7 +250,7 @@ Expected: the run ends with the edge self-check green, and `curl -sI https://for
 **Interfaces:**
 - Consumes: `kv/cluster/flux-deploy-key` {`identity`, `identity_pub`, `known_hosts`}; `just openbao repoint-k8s`.
 - Produces: `bash openbao/deploy-key-secret.sh`: prints the `flux-system/flux-system` Secret manifest with `stringData` keys `identity`, `identity.pub`, `known_hosts`, or exits non-zero with empty stdout.
-- New stage order: `default: bao talos kube (kubeconfig "node") wait namespaces resources crds apps kubeconfig openbao`. `openbao` runs last because `repoint-k8s` refuses any server but `https://cluster.vaderrp.com:6443`, and `kubeconfig "node"` points kubectl at the controller IP until the final `kubeconfig`; ExternalSecrets retry until it runs. `bao` runs `bao token lookup` and stops with "log in first: bao login -method=oidc, or -method=userpass username=breakglass during a rebuild" if it fails. `openbao` runs `just openbao repoint-k8s`. `resources` pipes `deploy-key-secret.sh` to `kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -` and applies nothing from SOPS.
+- New stage order: `default: bao talos kube (kubeconfig "node") wait namespaces resources crds apps kubeconfig openbao`. `openbao` runs last because `repoint-k8s` refuses any server but `https://cluster.vaderrp.com:6443`, and `kubeconfig "node"` points kubectl at the controller IP until the final `kubeconfig`; ExternalSecrets retry until it runs. `bao` defaults `BAO_ADDR` to `https://bao.vaderrp.com:8200` (nothing else in `just bootstrap` sets it), runs `bao token lookup`, and stops with "log in first: bao login -method=oidc, or -method=userpass username=breakglass during a rebuild" if it fails. `openbao` runs `just openbao repoint-k8s`. `resources` pipes `deploy-key-secret.sh` to `kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -` and applies nothing from SOPS.
 
 - [ ] **Step 1: Write the failing check**
 
@@ -300,7 +300,7 @@ Olli's answers for the 22 items with NOT MIGRATED parts (2026-12-13):
 | Migrate the NOT MIGRATED parts (Step 3), then trash | `site-overview-secret`, `talos-pat` |
 | Trash (leftovers dead) | `dragonfly-secret`, `matrix-synapse-secret`, `ruoka-secret`, `ruskonkesateatteri-secret`, `birdnet-go-secret`, `cloudflared-secret`, `gpro-secret`, `kometa-secret`, `leocal-secret`, `mariadb-secret`, `medikabalans-secret`, `s3.vaderrp.com (Varsity)`, `stalwart-secret`, `volsync-secret` |
 
-His answers for the 24 fully migrated items (2026-12-13): keep `cloudnative-pg-secret`, `grafana-admin-secret` and `TrueNAS Backup Encryption`; trash the other 21 (`authentik-secret`, `bazarr-secret`, `radarr-secret`, `log-aggregator-secret`, `paikky-secret`, `prowlarr-secret`, `readarr-secret`, `sonarr-secret`, `spotarr-secret`, `traefik-oicd-secret`, `plex-secret` and the other 10 fields-only items). So 9 items stay, 35 go straight to the trash, and 2 are migrated and then trashed (46). Olli confirmed the two items that could hold a last copy: `ruoka-secret`'s admin password never worked (he logs in with drush from the pod and sets a new password when he needs one), and `s3.vaderrp.com (Varsity)` is dead because TrueNAS native S3 replaced Versity. When `ruoka-secret` goes, rewrite the comment at `forge/setup-forgejo.sh:117-122`, which names that item as the source of truth for the ruoka repo's `RUOKA_ADMIN_*` secrets. Say instead that the admin login comes from a drush login in the pod, and that the repo secrets are set by hand.
+His answers for the 24 fully migrated items (2026-12-13): keep `cloudnative-pg-secret`, `grafana-admin-secret` and `TrueNAS Backup Encryption`; trash the other 21 (`authentik-secret`, `bazarr-secret`, `radarr-secret`, `log-aggregator-secret`, `paikky-secret`, `prowlarr-secret`, `readarr-secret`, `sonarr-secret`, `spotarr-secret`, `traefik-oicd-secret`, `plex-secret` and the other 10 fields-only items). So 9 items stay, 35 go straight to the trash, and 2 are migrated and then trashed (46). Olli confirmed the two items that could hold a last copy: `ruoka-secret`'s admin password never worked (he logs in with drush from the pod and sets a new password when he needs one), and `s3.vaderrp.com (Varsity)` is dead because TrueNAS native S3 replaced Versity. Task 6 rewrites the comment at `forge/setup-forgejo.sh:117-122`, which names that item as the source of truth for the ruoka repo's `RUOKA_ADMIN_*` secrets. Say instead that the admin login comes from a drush login in the pod, and that the repo secrets are set by hand.
 
 - [ ] **Step 3: Migrate the leftovers Olli kept**
 
@@ -308,7 +308,7 @@ Copy each NOT MIGRATED part into KV through a `0600` file in a `0700` `/dev/shm`
 - `site-overview-secret`: fields `sg_key_kyronautopalvelu`, `sg_key_medikabalans`, `sg_key_leo_cal`, `sg_key_ruoka_admin`, `sg_key_ruskonkesateatteri` → `tools/site-overview`, same field names.
 - `talos-pat`: `login.username` → `username`, `login.password` → `password`, and fields `github_package_read_pat`, `docker_username`, `forgejo_user` → `infra/talos-pat`, a new path. `infra/` because nothing in the cluster reads them, and `eso-read` denies it.
 
-Run `just openbao secret-hash snapshot tools` first. After copying, compare `sha256sum` of each source and destination value, then run `just openbao secret-hash compare tools`.
+Run `just openbao secret-hash snapshot tools` first. After copying, compare `sha256sum` of each source and destination value, then force a refresh with `just kube sync-es` and run `just openbao secret-hash compare tools`.
 Expected: equal pairs (5 for site-overview, 5 for talos-pat); `compare tools` SAME, because the ExternalSecret maps only its named fields.
 
 - [ ] **Step 4: Move the rest to the trash**
@@ -330,7 +330,7 @@ Expected: `0` (nothing reads Vaultwarden any more).
 - Modify: `kubernetes/apps/external-secrets/kustomization.yaml` (drop `./bitwarden-eso-provider/ks.yaml`)
 - Delete: `openbao/seed/` (map, inventory, seed, repoint, their tests and testdata; the map stays in git history)
 - Modify: `openbao/mod.just` (drop `seed-inventory`, `seed`, `repoint`; keep `secret-hash`)
-- Modify: the `ClusterSecretStoreNotReady` comment in the external-secrets PrometheusRule and the forgejo-runner `pvc.yaml:4` comment (plan 2 deferred minors)
+- Modify: the `ClusterSecretStoreNotReady` comment in the external-secrets PrometheusRule and the forgejo-runner `pvc.yaml:4` comment (plan 2 deferred minors), the `Bitwarden` comments left in 15 files under `kubernetes/apps` (`git grep -l -i bitwarden -- kubernetes/apps`), and `forge/setup-forgejo.sh:117-122` (`ruoka-secret` is trashed in Task 5; the new text is in Task 5 Step 2)
 
 - [ ] **Step 1: Count every reference to a Bitwarden store**
 
@@ -347,7 +347,7 @@ Expected: `0`.
 Konflate should show only the bitwarden-eso-provider Kustomization and its children removed.
 
 ```bash
-git add -A kubernetes/apps/external-secrets openbao kubernetes/apps/actions-runner-system
+git add -A kubernetes/apps openbao forge/setup-forgejo.sh
 git commit -m "chore(external-secrets): remove bitwarden-eso-provider and the OpenBao seed tooling"
 ```
 
@@ -370,7 +370,7 @@ Olli disables the account `bitwarden-eso-provider` logged in with, in the Vaultw
 - Modify: `kubernetes/apps/flux-system/flux-instance/app/helmrelease.yaml` (drop the `--sops-age-secret=sops-age` patch)
 - Modify: `.mise.toml` (drop `SOPS_AGE_KEY_FILE` and `aqua:getsops/sops`; keep `age` only if something else uses it, otherwise drop it too)
 - Modify: `.forgejo/workflows/lint.yaml`, `.github/workflows/lint.yaml`, `AGENTS.md` (drop the `\.sops\.yaml$` kubeconform ignore), `.yamllint` (drop `*.sops.yaml`)
-- Modify: `AGENTS.md` (Overview, directory tree, Talos config generation, Secrets, ks conventions: no SOPS), `README.md:109`, `forge/README.md` (21, 55, 221, 258), `openbao/README.md` (plan 3 record; seed paragraph gone)
+- Modify: `AGENTS.md` (Overview, directory tree, Talos config generation, Secrets, proper nouns, ks and ExternalSecret conventions: no SOPS or Bitwarden), `README.md` (5, 109), `forge/README.md` (21, 55, 190, 221, 242, 258), `openbao/README.md` (plan 3 record; seed paragraph gone)
 
 - [ ] **Step 1: Prove nothing encrypted is left**
 
@@ -380,7 +380,7 @@ Expected: both empty (`archive/` goes in Task 8).
 - [ ] **Step 2: Remove the stanzas, the flag, the tooling lines and the docs**
 
 Run afterwards: `git grep -n -i -E 'sops|age\.key' -- ':!archive' ':!docs'`
-Expected: no matches except `.gitignore`'s `/age.key`, `.vscode/settings.json` (Olli's local editor file, left alone), the live `autoposter-sops` Secret name in `kubernetes/apps/media/autoposter/` (external-secret and HelmRelease; do not rename it), and the migration record in `openbao/README.md`.
+Expected: no matches except `.gitignore`'s `/age.key`, `.vscode/settings.json` (Olli's local editor file, left alone), the live `autoposter-sops` Secret name in `kubernetes/apps/media/autoposter/` (external-secret and HelmRelease; do not rename it), and the migration record in `openbao/README.md`. Any other match is a comment or doc line this task rewrites (the line numbers above are from 2026-12-13 and will drift).
 
 - [ ] **Step 3: Lint, commit, PR**
 
