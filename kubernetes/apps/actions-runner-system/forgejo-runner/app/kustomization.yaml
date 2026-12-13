@@ -6,7 +6,7 @@ resources:
   - helmrelease.yaml
   - rbac.yaml
   - pvc.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
 
 configMapGenerator:
   - name: forgejo-runner-config

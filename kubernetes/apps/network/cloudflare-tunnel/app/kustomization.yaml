@@ -5,7 +5,7 @@ kind: Kustomization
 resources:
   - ./ocirepository.yaml
   - ./dnsendpoint.yaml
-  - ./secret.sops.yaml
+  - ./external-secret.yaml
   - ./helmrelease.yaml
   - ./pdb.yaml
   - ./grafanadashboard.yaml

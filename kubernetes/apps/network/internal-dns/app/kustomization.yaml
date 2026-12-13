@@ -5,6 +5,6 @@ resources:
   - helmrelease.yaml
   - edge-dnsendpoint.yaml
   - grafanadashboard.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
   - prometheusrule.yaml
   - ocirepository.yaml

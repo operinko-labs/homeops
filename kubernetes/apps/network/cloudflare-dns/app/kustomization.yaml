@@ -5,5 +5,5 @@ resources:
   - ocirepository.yaml
   - helmrelease.yaml
   - grafanadashboard.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
   - prometheusrule.yaml

@@ -4,6 +4,6 @@ kind: Kustomization
 resources:
   - helmrelease.yaml
   - grafanadashboard.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
   - prometheusrule.yaml
   - ocirepository.yaml

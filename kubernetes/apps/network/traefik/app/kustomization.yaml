@@ -5,7 +5,7 @@ resources:
   - helmrelease.yaml
   - rbac.yaml
   - rbac-ns.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
   - ocirepository.yaml
   - grafanadashboard.yaml
   - external-secret-oidc.yaml
