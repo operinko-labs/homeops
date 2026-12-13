@@ -18,9 +18,10 @@ default:
 
 [doc('Apply Forgejo config to the forge LXC')]
 apply-forgejo:
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
     ssh root@{{ forge_ip }} 'mkdir -p -m 700 /root/.homeops-staging'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/app.ini.j2 --format yaml - | ssh root@{{ forge_ip }} 'umask 077; cat > /root/.homeops-staging/app.ini'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/signing.key.j2 --format yaml - | ssh root@{{ forge_ip }} 'umask 077; cat > /root/.homeops-staging/signing.key'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli {{ forge_dir }}/config/app.ini.j2 --format yaml - | ssh root@{{ forge_ip }} 'umask 077; cat > /root/.homeops-staging/app.ini'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli {{ forge_dir }}/config/signing.key.j2 --format yaml - | ssh root@{{ forge_ip }} 'umask 077; cat > /root/.homeops-staging/signing.key'
     scp -q {{ forge_dir }}/config/sshd-forgejo.conf {{ forge_dir }}/config/forgejo-robots.txt {{ forge_dir }}/apply-forgejo.sh root@{{ forge_ip }}:/root/.homeops-staging/
     ssh root@{{ forge_ip }} 'bash /root/.homeops-staging/apply-forgejo.sh; rc=$?; rm -rf /root/.homeops-staging; exit $rc'
 
@@ -28,38 +29,51 @@ apply-forgejo:
 apply-runner n:
     #!/usr/bin/env bash
     set -euo pipefail
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
     ip=$([ "{{ n }}" = "1" ] && echo "{{ runner1_ip }}" || echo "{{ runner2_ip }}")
     ssh root@$ip 'mkdir -p -m 700 /root/.homeops-staging'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/runner-config.yaml.j2 --format yaml - | ssh root@$ip 'umask 077; cat > /root/.homeops-staging/config.yaml'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli {{ forge_dir }}/config/runner-config.yaml.j2 --format yaml - | ssh root@$ip 'umask 077; cat > /root/.homeops-staging/config.yaml'
     scp -q {{ forge_dir }}/apply-runner.sh root@$ip:/root/.homeops-staging/
     ssh root@$ip "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
 
 [doc('Apply the agy runner LXC: just forge apply-agy-runner (set FORGEJO_RUNNER_TOKEN, org scope, to register)')]
 apply-agy-runner:
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
     ssh root@{{ agy_runner_ip }} 'mkdir -p -m 700 /root/.homeops-staging'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli {{ forge_dir }}/config/agy-runner-config.yaml.j2 --format yaml - | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/config.yaml'
-    sops -d --extract '["agy_reviewer_token"]' {{ forge_dir }}/secrets.sops.yaml | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/token'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli {{ forge_dir }}/config/agy-runner-config.yaml.j2 --format yaml - | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/config.yaml'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge agy_reviewer_token | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/token'
     cd {{ forge_dir }} && scp -q -r config/agy-review apply-agy-runner.sh root@{{ agy_runner_ip }}:/root/.homeops-staging/
     ssh root@{{ agy_runner_ip }} "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-agy-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
 
 [doc('Apply Traefik + lego config to the edge LXC')]
 apply-edge:
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
     ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'mkdir -p -m 700 /root/.homeops-staging'
-    { sops -d {{ forge_dir }}/secrets.sops.yaml; sed '/^---$/d' {{ forge_dir }}/config/edge/routes.yaml; } | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/dynamic.yaml.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/edge.yaml'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/lego.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/lego.env'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/selfcheck.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/selfcheck.env'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/unifi-sync.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/unifi-sync.env'
+    { bash {{ justfile_dir() }}/openbao/infra-get.sh forge; sed '/^---$/d' {{ forge_dir }}/config/edge/routes.yaml; } | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/dynamic.yaml.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/edge.yaml'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/lego.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/lego.env'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/selfcheck.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/selfcheck.env'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/unifi-sync.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/unifi-sync.env'
     sed '/^---$/d' {{ forge_dir }}/config/edge/routes.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/dns-sync.env.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/dns-sync.env'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/dns-sync.key.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/dns-sync.key'
-    sops -d {{ forge_dir }}/secrets.sops.yaml | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/wg0-npmplus.conf.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/wg0.conf'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/edge/dns-sync.key.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/dns-sync.key'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --config-file {{ forge_dir }}/../.minijinja.toml {{ forge_dir }}/config/wg0-npmplus.conf.j2 --format yaml - | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/wg0.conf'
     cd {{ forge_dir }} && scp -P {{ edge_ssh_port }} -q config/edge/versions.env config/edge/traefik.yaml config/edge/traefik.initd config/edge/edge-cert-hook.sh config/edge/edge-cert-renew.sh config/edge/logrotate-traefik config/edge/cert-export config/edge/bao-cert-export config/edge/traefik-warp-failclosed.patch config/edge/cf-unifi-sync config/edge/cf-unifi-sync.periodic config/edge/crowdsec.initd config/edge/crowdsec-hub-upgrade config/edge/edge-selfcheck config/edge/edge-selfcheck.periodic config/edge/edge-dns-sync apply-edge.sh root@{{ edge_ip }}:/root/.homeops-staging/
     cd {{ forge_dir }} && scp -P {{ edge_ssh_port }} -q -r config/edge/crowdsec root@{{ edge_ip }}:/root/.homeops-staging/
-    sops -d --extract '["edge_crowdsec_bouncer_key"]' {{ forge_dir }}/secrets.sops.yaml | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/bouncer.key'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge edge_crowdsec_bouncer_key | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/bouncer.key'
     ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'sh /root/.homeops-staging/apply-edge.sh; rc=$?; rm -rf /root/.homeops-staging; exit $rc'
 
 [doc('One-time/idempotent Forgejo API-level state (org, mirrors, secrets)')]
 setup:
-    sops exec-env {{ forge_dir }}/secrets.sops.yaml 'bash {{ forge_dir }}/setup-forgejo.sh'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
+    umask 077
+    d=$(mktemp -d /dev/shm/forge-setup.XXXXXX)
+    trap 'rm -rf "$d"' EXIT
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --env >"$d/env"
+    set -a
+    source "$d/env"
+    set +a
+    bash {{ forge_dir }}/setup-forgejo.sh
 
 [doc('SSH into the forge LXC')]
 ssh:

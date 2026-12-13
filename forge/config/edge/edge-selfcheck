@@ -63,7 +63,7 @@ def check_parsers():
 
 def check_sync():
     if not os.path.exists(SYNC_ENABLED):
-        return None  # off until edge_unifi_api_key is in SOPS
+        return None  # off until edge_unifi_api_key is in kv/infra/forge
     try:
         state, ts, msg = open(SYNC_STATUS).read().strip().split(" ", 2)
     except (OSError, ValueError):

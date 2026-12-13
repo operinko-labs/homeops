@@ -32,17 +32,26 @@ reboot-node node:
 
 [doc('Render Talos config for a node')]
 render-config node:
-    @if [[ "{{ node }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then \
-        export HOSTNAME=$(grep -l "{{ node }}" {{ talos_dir }}/nodes/*.yaml.j2 | head -n1 | xargs basename -s .yaml.j2); \
-    else \
-        export HOSTNAME="{{ node }}"; \
-    fi; \
-    if [ -z "$HOSTNAME" ] || [ ! -f "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" ]; then \
-        echo "Error: Node {{ node }} not found in talos/nodes/*.yaml.j2" >&2; exit 1; \
-    fi; \
-    export IS_CONTROLLER=$(grep -q "type: controlplane" "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" && echo "true" || echo "false"); \
-    sops -d "{{ talos_dir }}/secrets.sops.yaml" | minijinja-cli "{{ talos_dir }}/machineconfig.yaml.j2" --format yaml - -D IS_CONTROLLER="${IS_CONTROLLER}" | \
-        talosctl machineconfig patch /dev/stdin -p @<(sops -d "{{ talos_dir }}/secrets.sops.yaml" | minijinja-cli "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" --format yaml -)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash {{ justfile_dir() }}/openbao/infra-get.sh talos --check
+    if [[ "{{ node }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        export HOSTNAME=$(grep -l "{{ node }}" {{ talos_dir }}/nodes/*.yaml.j2 | head -n1 | xargs basename -s .yaml.j2)
+    else
+        export HOSTNAME="{{ node }}"
+    fi
+    if [ -z "$HOSTNAME" ] || [ ! -f "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" ]; then
+        echo "Error: Node {{ node }} not found in talos/nodes/*.yaml.j2" >&2; exit 1
+    fi
+    export IS_CONTROLLER=$(grep -q "type: controlplane" "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" && echo "true" || echo "false")
+    # One read into a 0600 file: a read inside @<(…) could fail unseen and patch in an empty privateKey.
+    umask 077
+    d=$(mktemp -d /dev/shm/talos-render.XXXXXX)
+    trap 'rm -rf "$d"' EXIT
+    bash {{ justfile_dir() }}/openbao/infra-get.sh talos >"$d/secrets.yaml"
+    minijinja-cli "{{ talos_dir }}/nodes/${HOSTNAME}.yaml.j2" --format yaml "$d/secrets.yaml" >"$d/patch.yaml"
+    minijinja-cli "{{ talos_dir }}/machineconfig.yaml.j2" --format yaml "$d/secrets.yaml" -D IS_CONTROLLER="${IS_CONTROLLER}" |
+        talosctl machineconfig patch /dev/stdin -p @"$d/patch.yaml"
 
 [doc('Reset a node')]
 reset-node node *args:
@@ -68,4 +77,4 @@ machine-controller node:
 
 [private]
 machine-image:
-    @sops -d "{{ talos_dir }}/secrets.sops.yaml" | minijinja-cli "{{ talos_dir }}/machineconfig.yaml.j2" --format yaml - -D IS_CONTROLLER=true | yq 'select(.machine.install.image) | .machine.install.image'
+    @bash {{ justfile_dir() }}/openbao/infra-get.sh talos | minijinja-cli "{{ talos_dir }}/machineconfig.yaml.j2" --format yaml - -D IS_CONTROLLER=true | yq 'select(.machine.install.image) | .machine.install.image'

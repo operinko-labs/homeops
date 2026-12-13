@@ -36,7 +36,7 @@ fi
 
 # --- instance signing key ----------------------------------------------------
 # Forgejo signs the commits it authors itself with this key. Only the private
-# half is in sops; the .pub is derived here so the two halves cannot drift.
+# half is in OpenBao; the .pub is derived here so the two halves cannot drift.
 # Rotation is not supported by Forgejo, so this key is effectively permanent.
 if ! cmp -s "$STAGING/signing.key" /etc/forgejo/signing.key; then
   install -m 600 -o git -g git "$STAGING/signing.key" /etc/forgejo/signing.key

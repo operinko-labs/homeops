@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent Forgejo API-level state. Run via: just forge setup
-# Env (from sops exec-env): forgejo_admin_pat, github_mirror_pat,
+# Env (from `openbao/infra-get.sh forge --env`): forgejo_admin_pat, github_mirror_pat,
 # harbor_url, harbor_username, harbor_password, harbor_robot_password,
 # cloudflare_api_token, cloudflare_account_id, renovate_pat
 set -euo pipefail

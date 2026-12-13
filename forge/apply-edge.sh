@@ -130,14 +130,14 @@ install_file "$S/bao-cert-export" /usr/local/bin/bao-cert-export 0755 root:root
 	CHANGED="$CHANGED periodic:edge-cert-renew"
 }
 # Keeps the UDM's "Cloudflare IPv4" group (the WAN :443 forward's source limit)
-# in step with Cloudflare's list; needs edge_unifi_api_key in SOPS.
+# in step with Cloudflare's list; needs edge_unifi_api_key in kv/infra/forge.
 install_file "$S/cf-unifi-sync" /usr/local/bin/cf-unifi-sync 0755 root:root
 install_file "$S/unifi-sync.env" /etc/edge/unifi-sync.env 0600 root:root
 if grep -q '^UNIFI_API_KEY=.' /etc/edge/unifi-sync.env; then
 	install_file "$S/cf-unifi-sync.periodic" /etc/periodic/daily/cf-unifi-sync 0755 root:root
 else
 	rm -f /etc/periodic/daily/cf-unifi-sync
-	echo "cf-unifi-sync: no edge_unifi_api_key in forge/secrets.sops.yaml; daily sync off"
+	echo "cf-unifi-sync: no edge_unifi_api_key in kv/infra/forge; daily sync off"
 fi
 chown root:traefik /etc/traefik /etc/traefik/dynamic
 chmod 0750 /etc/traefik/dynamic
@@ -260,7 +260,7 @@ if [ "$CHANGED" != "$CS_BEFORE" ]; then
 else
 	rc-service -q crowdsec status >/dev/null 2>&1 || rc-service crowdsec start
 fi
-# The Traefik bouncer's LAPI key (edge_crowdsec_bouncer_key in SOPS), registered
+# The Traefik bouncer's LAPI key (edge_crowdsec_bouncer_key in kv/infra/forge), registered
 # again whenever LAPI stops accepting it (first run, or after a rotation). The
 # probe is a live-mode lookup, so it never consumes the bouncer's stream delta.
 key="$(cat "$S/bouncer.key")"
@@ -302,7 +302,7 @@ done
 }
 
 # A records in Technitium for every route host (edge-dns-sync); needs the
-# edge_dns_tsig_* keys in SOPS. Runs last so a DNS problem never blocks the
+# edge_dns_tsig_* keys from OpenBao. Runs last so a DNS problem never blocks the
 # Traefik side; a failure still makes the apply exit non-zero.
 dns_rc=0
 install_file "$S/edge-dns-sync" /usr/local/bin/edge-dns-sync 0755 root:root
@@ -316,7 +316,7 @@ if grep -q 'secret "' /etc/edge/dns-sync.key; then
 		dns_rc=1
 	fi
 else
-	echo "edge-dns-sync: no edge_dns_tsig_secret in forge/secrets.sops.yaml; DNS sync off"
+	echo "edge-dns-sync: no edge_dns_tsig_secret in kv/infra/forge; DNS sync off"
 fi
 
 if [ -n "$CHANGED" ]; then echo "changed:$CHANGED"; else echo "no changes"; fi
