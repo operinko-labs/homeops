@@ -55,16 +55,21 @@ else
     echo '{}' >"$shm/bw.json"
 fi
 echo '{}' >"$shm/sops.json"
+: >"$shm/retired"
 jq -r '[.[] | (.from // empty), (.also // [])[], (.whole // empty) | .sops // empty] | unique[]' "$shm/map.json" \
     | while read -r f; do
+        # a deleted SOPS file is a retired source: its Secret is an ExternalSecret now and OpenBao the only copy
+        if [[ ! -e $root/$f && ! -e $f ]]; then echo "$f" >>"$shm/retired"; continue; fi
         (cd "$root" && sops decrypt --output-type json "$f") >"$shm/doc.json"
         jq --arg f "$f" --slurpfile d "$shm/doc.json" '. + {($f): $d[0]}' "$shm/sops.json" >"$shm/sops.next"
         mv "$shm/sops.next" "$shm/sops.json"
     done
 rm -f "$shm/doc.json"
 
-# --- what KV should hold, and the also refs that disagree with their entry
-jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" '
+# --- what KV should hold, the retired fields it keeps as they are, and the also refs that disagree with their entry
+jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" --rawfile retired "$shm/retired" '
+    ($retired | split("\n") | map(select(. != ""))) as $gone
+    | def gone: (.sops // null) as $f | $f != null and ($gone | index($f)) != null;
     def ref: if .bw then "\(.bw)/\(.property)" else "\(.sops)/\(.secret)/\(.key)" end;
     def val:
         . as $s
@@ -84,13 +89,18 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" '
         | if . == null then error("seed: \($s | ref) is empty") else . end;
     {
         want: (reduce .[] as $e ({};
-            if $e.whole then .[$e.path] = $sops[0][$e.whole.sops]
+            if $e.whole then (if ($e.whole | gone) then . else .[$e.path] = $sops[0][$e.whole.sops] end)
+            elif ($e.from | gone) then .
             else .[$e.path][$e.field] = ($e.from | val) end)),
+        retired: ([.[] | select(.whole and (.whole | gone)) | .path]
+                  + [.[] | select(.field and (.from | gone)) | "\(.path)#\(.field)"]),
         refs: [.[] | select(.field) | {key: "\(.path)#\(.field)", ref: (.from | ref)}],
-        also_diff: [.[] | select(.also) | . as $e | .also[] | select(val != ($e.from | val))
+        also_diff: [.[] | select(.also and (.from | gone | not)) | . as $e | .also[] | select(gone | not)
+                    | select(val != ($e.from | val))
                     | "ALSO-DIFF \($e.path)#\($e.field) \(ref)"]
     }' "$shm/map.json" >"$shm/want.json"
-rm -f "$shm/bw.json" "$shm/sops.json"
+rm -f "$shm/bw.json" "$shm/sops.json" "$shm/retired"
+jq -r '.retired[] | "RETIRED \(.)"' "$shm/want.json"
 
 # --- what KV holds now (list errors are ignored below, so check the token first)
 bao token lookup >/dev/null
@@ -125,13 +135,15 @@ if [[ $mode == --check ]]; then
               elif $h[$p][.key] == .value then "OK \($p)#\(.key)"
               else "DIFF \($p)#\(.key)" end),
           .also_diff[],
-          (.want as $w | $h | to_entries[] | .key as $p | .value | keys[]
-            | . as $k | select(($w[$p] // {} | has($k)) | not) | "EXTRA \($p)#\($k)")
+          (.want as $w | .retired as $r | $h | to_entries[] | .key as $p | .value | keys[]
+            | . as $k | select(($w[$p] // {} | has($k)) | not)
+            | select(($r | index($p)) == null and ($r | index("\($p)#\($k)")) == null)
+            | "EXTRA \($p)#\($k)")
     ' "$shm/want.json" >"$shm/result"
     cat "$shm/result"
     same_values
     for s in OK MISSING DIFF ALSO-DIFF EXTRA; do printf '%s %s  ' "$s" "$(grep -c "^$s " "$shm/result" || true)"; done
-    echo
+    echo "RETIRED $(jq '.retired | length' "$shm/want.json")"
     if grep -Eq '^(MISSING|DIFF|ALSO-DIFF) ' "$shm/result"; then exit 1; fi
     exit
 fi
@@ -143,7 +155,11 @@ if jq -e '.also_diff | length > 0' "$shm/want.json" >/dev/null; then
     exit 1
 fi
 for p in $(jq -r '.want | keys[]' "$shm/want.json"); do
-    jq --arg p "$p" '.want[$p]' "$shm/want.json" >"$shm/put.json"
+    # carry a path's retired fields over as they are, since kv put replaces the whole path
+    jq --arg p "$p" --slurpfile have "$shm/have.json" '
+        .retired as $r
+        | (($have[0][$p] // {}) | with_entries(.key as $k | select(($r | index("\($p)#\($k)")) != null))) + .want[$p]
+    ' "$shm/want.json" >"$shm/put.json"
     if jq -e --arg p "$p" --slurpfile w "$shm/put.json" '.[$p] == $w[0]' "$shm/have.json" >/dev/null; then
         echo "SAME $p"
     else

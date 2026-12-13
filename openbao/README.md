@@ -47,8 +47,10 @@ property as a nested path. Keep the dot in the ExternalSecret's `secretKey`.
 `openbao/seed/map.yaml` records where each value came from during the migration (plan 2:
 `docs/superpowers/plans/2026-12-13-openbao-migrate-cluster.md`). `just openbao seed --check`
 compares every field with its source byte for byte, and `--write` copies the ones that
-differ. Once plan 3 retires SOPS and the Bitwarden provider, the map is history, not a
-source of truth.
+differ. A SOPS source whose file has been deleted (its Secret is an ExternalSecret now) shows
+as `RETIRED`: OpenBao holds the only copy, so it is not compared, and `--write` keeps it as it
+is. Once plan 3 retires SOPS and the Bitwarden provider, the map is history, not a source of
+truth.
 
 App admin logins Olli signs in with keep a Vaultwarden copy so it can autofill them:
 Grafana, Harbor, Stalwart, Bulwark and torn-tracker. Rotating one means updating both.

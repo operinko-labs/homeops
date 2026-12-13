@@ -108,5 +108,28 @@ set +e; out=$(BAO_TOKEN=not-a-token "$seed" --check "$shm/map.yaml" 2>&1); rc=$?
 [[ $rc != 0 ]] && pass "check fails on a bad token" || fail "check fails on a bad token"
 expect "a bad token is not reported as MISSING fields" "$out" '^MISSING ' 0
 
+# --- a SOPS file that has been deleted (its Secret moved to an ExternalSecret) is a retired
+# source: OpenBao is then the only copy, so it is neither compared nor overwritten
+pem=$(bao kv get -mount="$KV_MOUNT" -field=pem shapes/app)
+cat >"$shm/retired.yaml" <<EOF
+---
+- {path: shapes/app, field: plain, from: $(src plain)}
+- {path: shapes/app, field: pem, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: pem}}
+- {path: shapes/whole, whole: {sops: $shm/gone-whole.sops.yaml}}
+EOF
+run --write "$shm/retired.yaml"
+[[ $rc == 0 ]] && pass "write runs with a retired source" || fail "write runs with a retired source (exit $rc: $out)"
+expect "write reports the retired field" "$out" '^RETIRED shapes/app#pem$' 1
+expect "write reports the retired whole path" "$out" '^RETIRED shapes/whole$' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=pem shapes/app) == "$pem" ]] \
+    && pass "write keeps a retired field beside a live one" || fail "write keeps a retired field beside a live one"
+[[ $(bao kv get -mount="$KV_MOUNT" -field=multi shapes/whole 2>/dev/null) != "" ]] \
+    && pass "write leaves a retired whole path alone" || fail "write leaves a retired whole path alone"
+run --check "$shm/retired.yaml"
+[[ $rc == 0 ]] && pass "check exits 0 with retired sources" || fail "check exits 0 with retired sources (exit $rc: $out)"
+expect "check reports the retired field" "$out" '^RETIRED shapes/app#pem$' 1
+expect "check does not call a retired field EXTRA" "$out" '^EXTRA shapes/(app#pem|whole#)' 0
+expect "check still compares the live field" "$out" '^OK shapes/app#plain$' 1
+
 echo "---"
 if [[ $fails -eq 0 ]]; then echo "test-seed: all passed"; else echo "test-seed: $fails failed"; exit 1; fi
