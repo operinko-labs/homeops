@@ -1,7 +1,8 @@
 # openbao/ — the OpenBao secret store
 
 Design: `docs/superpowers/specs/2026-12-12-openbao-secrets-design.md`
-Plan: `docs/superpowers/plans/2026-12-12-openbao-stand-up.md`
+Plans: `docs/superpowers/plans/2026-12-12-openbao-stand-up.md` (stand-up),
+`docs/superpowers/plans/2026-12-13-openbao-migrate-cluster.md` (cluster migration)
 
 Three OpenBao nodes outside Kubernetes form one Raft cluster. Clients use
 `https://bao.vaderrp.com:8200`, a name with one A record per node.
@@ -55,6 +56,35 @@ SOPS and the Bitwarden provider, the map is history, not a source of truth.
 
 App admin logins Olli signs in with keep a Vaultwarden copy so it can autofill them:
 Grafana, Harbor, Stalwart, Bulwark and torn-tracker. Rotating one means updating both.
+
+## Migration record (plan 2)
+
+Every in-cluster Secret moved to OpenBao on 2026-12-12 and 2026-12-13. Values were copied,
+not rotated: each flipped namespace's Secrets hashed the same before and after
+(`just openbao secret-hash compare <ns>`, 32 snapshots, all `SAME`).
+
+| When | PRs | What |
+|---|---|---|
+| 2026-12-12 | #2246, #2248, #2249, #2259, #2261 | stand-up: token review, monitoring, offsite snapshots, edge certificate and DNS, the cluster |
+| 2026-12-12 | #2262, #2263 | the plan, seed map and `seed.sh`, the `openbao` store, the gatus canary |
+| 2026-12-12/13 | #2265–#2269, #2270 | Vaultwarden-backed ExternalSecrets repointed namespace by namespace, then the alertmanager ClusterExternalSecrets |
+| 2026-12-13 | leo_cal#66, paikky_calendar_export#27, ruoka-admin#66, ruskonkesateatteri#138 | the Drupal site repos' ExternalSecrets |
+| 2026-12-13 | #2272/#2273, #2274–#2281, #2283/#2284 | SOPS Secrets under `kubernetes/` became ExternalSecrets in pairs: PR A set `kustomize.toolkit.fluxcd.io/prune: disabled`, PR B swapped the file, and External Secrets adopted the live Secret without deleting it |
+| 2026-12-13 | #2282 | SOPS files and components nothing applied (`components/sops`, `alerts/github-status`, two alertmanager files) deleted |
+
+No ExternalSecret or ClusterExternalSecret references a Bitwarden store any more.
+
+### What plan 3 removes
+
+- SOPS for `talos/`, `forge/`, `vps/` and `bootstrap/`: their recipes read OpenBao instead (`kv/infra/*`, `kv/cluster/flux-deploy-key`)
+- the last SOPS file under `kubernetes/`, `external-secrets/bitwarden-eso-provider/app/secret.sops.yaml`, with `bitwarden-eso-provider` itself and its PushSecret store
+- the Bitwarden ClusterSecretStores `bitwarden-fields`, `bitwarden-login` and `bitwarden-notes`
+- `flux-system/sops-age`, every Flux Kustomization `decryption:` stanza and the `.sops.yaml` rules
+- the migrated Vaultwarden items, except the admin logins above
+- `openbao/seed/`, whose `map.yaml` becomes history
+
+The adopted Secrets keep the `kustomize.toolkit.fluxcd.io/prune: disabled` annotation from their
+SOPS days; it is harmless. Rotating the copied values is its own plan, written after plan 3.
 
 ## Provisioning
 

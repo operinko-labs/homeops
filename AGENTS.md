@@ -4,7 +4,7 @@ This file provides guidance to coding agents (Claude Code, agy and the rest) whe
 
 ## Overview
 
-This is a GitOps homelab Kubernetes cluster running on [Talos Linux](https://github.com/siderolabs/talos) with [Flux CD](https://github.com/fluxcd/flux2) for continuous delivery. The cluster is 7 nodes (talos1–talos7, `192.168.7.21–27`), control-plane endpoint at `cluster.vaderrp.com`. Secrets are managed with [SOPS](https://github.com/getsops/sops) (age key). Dev tooling is managed with [mise](https://mise.jdx.dev/).
+This is a GitOps homelab Kubernetes cluster running on [Talos Linux](https://github.com/siderolabs/talos) with [Flux CD](https://github.com/fluxcd/flux2) for continuous delivery. The cluster is 7 nodes (talos1–talos7, `192.168.7.21–27`), control-plane endpoint at `cluster.vaderrp.com`. Secrets live in [OpenBao](https://openbao.org) (`openbao/`), which in-cluster ExternalSecrets read; [SOPS](https://github.com/getsops/sops) (age key) remains for the off-cluster files until plan 3 retires it. Dev tooling is managed with [mise](https://mise.jdx.dev/).
 
 ## Commands
 
@@ -89,7 +89,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 ├── bootstrap/         # One-time cluster bootstrap: Helmfile for cilium, coredns, spegel, cert-manager, external-secrets, flux and friends
 ├── kubernetes/
 │   ├── apps/          # All workloads, one subdirectory per namespace
-│   ├── components/    # Reusable Kustomize components (kopiur, alerts, common, sops)
+│   ├── components/    # Reusable Kustomize components (kopiur, alerts, common)
 │   └── flux/          # Flux entry point (cluster/ks.yaml → meta → apps)
 ├── talos/
 │   ├── machineconfig.yaml.j2   # Base machine config template (minijinja)
@@ -129,12 +129,12 @@ The resulting YAML is piped directly to `talosctl apply-config` — there are no
 
 ### Secrets
 
-- SOPS encrypts with age key at `age.key` (path set by `SOPS_AGE_KEY_FILE` in `.mise.toml`)
+- Kubernetes Secrets come from `ExternalSecret` resources reading OpenBao (KV v2 at `kv/`, `https://bao.vaderrp.com:8200`) through the `openbao` ClusterSecretStore. See `openbao/README.md` for the paths and how to add a value. Never commit a plain `Secret` or a new `*.sops.yaml` under `kubernetes/`
+- SOPS is legacy until plan 3: it still encrypts `talos/`, `forge/`, `vps/`, `bootstrap/` and the Bitwarden provider's own secret (`kubernetes/apps/external-secrets/bitwarden-eso-provider/app/secret.sops.yaml`), with the age key at `age.key` (path set by `SOPS_AGE_KEY_FILE` in `.mise.toml`)
 - Rules in `.sops.yaml`:
   - `talos/secrets.sops.yaml`: fully encrypted
   - `talos/*.sops.yaml`: MAC-only encrypted
   - `(bootstrap|kubernetes)/*.sops.yaml`: only `data`/`stringData` fields encrypted
-- Kubernetes secrets are typically managed via `ExternalSecret` resources pulling from Vaultwarden (external-secrets operator with the Bitwarden provider, see `kubernetes/apps/external-secrets/`)
 
 ### Networking
 
@@ -236,8 +236,10 @@ Prefer the app's own first-party Helm chart; the [bjw-s app-template](https://gi
 - `apiVersion: external-secrets.io/v1`
 - `refreshInterval: 1h`
 - `target.creationPolicy: Owner`, `target.deletionPolicy: Retain`
-- ClusterSecretStore refs: `bitwarden-fields` (custom fields), `bitwarden-login` (credentials)
-- Bitwarden item UUIDs as `remoteRef.key`
+- ClusterSecretStore ref: `openbao`
+- `remoteRef.key: <namespace>/<app>` for one app's values, `shared/<name>` for values read across namespaces; `remoteRef.property` is the field
+- KV field names use `_`, not `.` (the Vault provider reads a dotted property as a nested path); keep the dot in `secretKey` (`identity.pub` ← `identity_pub`)
+- The Bitwarden stores (`bitwarden-fields`, `bitwarden-login`, `bitwarden-notes`) are retiring: nothing references them, and plan 3 removes them with `bitwarden-eso-provider`. Don't add new references
 
 ## HTTPRoute / Gateway API conventions
 
