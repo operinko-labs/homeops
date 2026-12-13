@@ -6,7 +6,6 @@ namespace: default
 resources:
   - ./ocirepository.yaml
   - ./helmrelease.yaml
-  - ./secret.sops.yaml
   - ./external-secret.yaml
   - ./httproute.yaml
   - ./rbac.yaml
