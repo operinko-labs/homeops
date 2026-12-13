@@ -8,7 +8,15 @@ controller := `talosctl config info -o yaml | yq -e '.endpoints[0]'`
 nodes := `talosctl config info -o yaml | yq -e '.nodes | join (" ")'`
 
 [private]
-default: talos kube (kubeconfig "node") wait namespaces resources crds apps kubeconfig
+default: bao talos kube (kubeconfig "node") wait namespaces resources crds apps kubeconfig openbao
+
+[doc('Check the OpenBao login: the Talos config and the Flux deploy key come from OpenBao')]
+bao:
+    just log info "Running stage..." "stage" "$0"
+    export BAO_ADDR="${BAO_ADDR:-https://bao.vaderrp.com:8200}"; \
+    if ! bao token lookup >/dev/null 2>&1; then \
+        just log fatal "log in first: bao login -method=oidc, or -method=userpass username=breakglass during a rebuild" "stage" "$0"; \
+    fi
 
 [doc('Install Talos')]
 talos:
@@ -70,15 +78,10 @@ resources:
     # if [ -n "$template_out" ]; then \
     #     echo "$template_out" | kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -; \
     # fi
-    # Apply SOPS secrets
-    for secret in "{{ bootstrap_dir }}/forgejo-deploy-key.sops.yaml" \
-                  "{{ kubernetes_dir }}/components/common/sops/cluster-secrets.sops.yaml" \
-                  "{{ kubernetes_dir }}/components/common/sops/sops-age.sops.yaml"; do \
-        if [ -f "$secret" ]; then \
-            just log info "Applying secret..." "stage" "$0" "secret" "$(basename "$secret")"; \
-            sops -d "$secret" | kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -; \
-        fi; \
-    done
+    just log info "Applying secret..." "stage" "$0" "secret" "flux-system/flux-system"
+    if ! bash {{ justfile_dir() }}/openbao/deploy-key-secret.sh | kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -; then \
+        just log fatal "Failed to apply the Flux deploy key" "stage" "$0"; \
+    fi
 
 [doc('Apply Helmfile CRDs')]
 crds:
@@ -97,4 +100,11 @@ apps:
     just log info "Running stage..." "stage" "$0"
     if ! helmfile -f "{{ bootstrap_dir }}/helmfile.d/01-apps.yaml" sync --hide-notes; then \
         just log fatal "Failed to sync helmfile" "stage" "$0"; \
+    fi
+
+[doc('Point OpenBao Kubernetes auth at this cluster (last: repoint-k8s needs the final kubeconfig)')]
+openbao:
+    just log info "Running stage..." "stage" "$0"
+    if ! just openbao repoint-k8s; then \
+        just log fatal "Failed to point OpenBao Kubernetes auth at the cluster" "stage" "$0"; \
     fi
