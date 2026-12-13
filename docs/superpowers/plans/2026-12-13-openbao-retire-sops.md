@@ -300,7 +300,7 @@ Olli's answers for the 22 items with NOT MIGRATED parts (2026-12-13):
 | Migrate the NOT MIGRATED parts (Step 3), then trash | `site-overview-secret`, `talos-pat` |
 | Trash (leftovers dead) | `dragonfly-secret`, `matrix-synapse-secret`, `ruoka-secret`, `ruskonkesateatteri-secret`, `birdnet-go-secret`, `cloudflared-secret`, `gpro-secret`, `kometa-secret`, `leocal-secret`, `mariadb-secret`, `medikabalans-secret`, `s3.vaderrp.com (Varsity)`, `stalwart-secret`, `volsync-secret` |
 
-The 24 fully migrated items still need his keep list. When `ruoka-secret` goes, update the comment at `forge/setup-forgejo.sh:117-122`, which names that item as the source of truth for the ruoka repo's `RUOKA_ADMIN_*` secrets.
+The 24 fully migrated items still need his keep list. Olli confirmed the two items that could hold a last copy: `ruoka-secret`'s admin password never worked (he logs in with drush from the pod and sets a new password when he needs one), and `s3.vaderrp.com (Varsity)` is dead because TrueNAS native S3 replaced Versity. When `ruoka-secret` goes, rewrite the comment at `forge/setup-forgejo.sh:117-122`, which names that item as the source of truth for the ruoka repo's `RUOKA_ADMIN_*` secrets. Say instead that the admin login comes from a drush login in the pod, and that the repo secrets are set by hand.
 
 - [ ] **Step 3: Migrate the leftovers Olli kept**
 
