@@ -71,6 +71,7 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" --rawfile ret
     ($retired | split("\n") | map(select(. != ""))) as $gone
     | def gone: (.sops // null) as $f | $f != null and ($gone | index($f)) != null;
     def ref: if .bw then "\(.bw)/\(.property)" else "\(.sops)/\(.secret)/\(.key)" end;
+    def live: [.from, (.also // [])[] | select(gone | not)];
     def val:
         . as $s
         | (if $s.bw then
@@ -90,17 +91,16 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" --rawfile ret
     {
         want: (reduce .[] as $e ({};
             if $e.whole then (if ($e.whole | gone) then . else .[$e.path] = $sops[0][$e.whole.sops] end)
-            elif ($e.from | gone) then .
-            else .[$e.path][$e.field] = ($e.from | val) end)),
-        retired: ([.[] | select(.whole and (.whole | gone)) | .path]
-                  + [.[] | select(.field and (.from | gone)) | "\(.path)#\(.field)"]),
-        refs: [.[] | select(.field) | {key: "\(.path)#\(.field)", ref: (.from | ref)}],
-        also_diff: [.[] | select(.also and (.from | gone | not)) | . as $e | .also[] | select(gone | not)
-                    | select(val != ($e.from | val))
+            elif ($e | live | length) == 0 then .
+            else .[$e.path][$e.field] = ($e | live[0] | val) end)),
+        retired: ([.[] | select(.whole and (.whole | gone)) | {path}]
+                  + [.[] | select(.field and (live | length) == 0) | {path, field}]),
+        refs: [.[] | select(.field and (live | length) > 0) | {key: "\(.path)#\(.field)", ref: (live[0] | ref)}],
+        also_diff: [.[] | select(.field) | . as $e | live | select(length > 1) | .[0] as $first | .[1:][]
+                    | select(val != ($first | val))
                     | "ALSO-DIFF \($e.path)#\($e.field) \(ref)"]
     }' "$shm/map.json" >"$shm/want.json"
 rm -f "$shm/bw.json" "$shm/sops.json" "$shm/retired"
-jq -r '.retired[] | "RETIRED \(.)"' "$shm/want.json"
 
 # --- what KV holds now (list errors are ignored below, so check the token first)
 bao token lookup >/dev/null
@@ -134,16 +134,19 @@ if [[ $mode == --check ]]; then
             | . as $f | if ($h[$p] // {} | has($f.key)) | not then "MISSING \($p)#\(.key)"
               elif $h[$p][.key] == .value then "OK \($p)#\(.key)"
               else "DIFF \($p)#\(.key)" end),
+          (.retired[] | . as $r | (if $r.field then "\($r.path)#\($r.field)" else $r.path end) as $n
+            | if (if $r.field then ($h[$r.path] // {} | has($r.field)) else ($h[$r.path] // {} | length) > 0 end)
+              then "RETIRED \($n)" else "MISSING \($n)" end),
           .also_diff[],
           (.want as $w | .retired as $r | $h | to_entries[] | .key as $p | .value | keys[]
             | . as $k | select(($w[$p] // {} | has($k)) | not)
-            | select(($r | index($p)) == null and ($r | index("\($p)#\($k)")) == null)
+            | select([$r[] | select(.path == $p and (.field == null or .field == $k))] | length == 0)
             | "EXTRA \($p)#\($k)")
     ' "$shm/want.json" >"$shm/result"
     cat "$shm/result"
     same_values
     for s in OK MISSING DIFF ALSO-DIFF EXTRA; do printf '%s %s  ' "$s" "$(grep -c "^$s " "$shm/result" || true)"; done
-    echo "RETIRED $(jq '.retired | length' "$shm/want.json")"
+    echo "RETIRED $(grep -c '^RETIRED ' "$shm/result" || true)"
     if grep -Eq '^(MISSING|DIFF|ALSO-DIFF) ' "$shm/result"; then exit 1; fi
     exit
 fi
@@ -154,11 +157,16 @@ if jq -e '.also_diff | length > 0' "$shm/want.json" >/dev/null; then
     echo "seed: refusing to write while an also ref disagrees with its entry" >&2
     exit 1
 fi
+jq -r '.retired[] | "RETIRED \(if .field then "\(.path)#\(.field)" else .path end)"' "$shm/want.json"
 for p in $(jq -r '.want | keys[]' "$shm/want.json"); do
-    # carry a path's retired fields over as they are, since kv put replaces the whole path
+    # carry a path's retired fields over as they are, since kv put replaces the whole path; a retired
+    # field that did not read back (gone, or a failed read) would be dropped, so refuse the path instead
     jq --arg p "$p" --slurpfile have "$shm/have.json" '
-        .retired as $r
-        | (($have[0][$p] // {}) | with_entries(.key as $k | select(($r | index("\($p)#\($k)")) != null))) + .want[$p]
+        ($have[0][$p] // {}) as $cur
+        | [.retired[] | select(.path == $p and .field) | .field] as $old
+        | [$old[] | select(. as $k | $cur | has($k) | not)] as $lost
+        | if ($lost | length) > 0 then error("seed: refusing to write \($p): retired field(s) not in KV: \($lost | join(", "))")
+          else ($cur | with_entries(select(.key as $k | $old | index($k)))) + .want[$p] end
     ' "$shm/want.json" >"$shm/put.json"
     if jq -e --arg p "$p" --slurpfile w "$shm/put.json" '.[$p] == $w[0]' "$shm/have.json" >/dev/null; then
         echo "SAME $p"

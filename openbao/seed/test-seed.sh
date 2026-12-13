@@ -131,5 +131,37 @@ expect "check reports the retired field" "$out" '^RETIRED shapes/app#pem$' 1
 expect "check does not call a retired field EXTRA" "$out" '^EXTRA shapes/(app#pem|whole#)' 0
 expect "check still compares the live field" "$out" '^OK shapes/app#plain$' 1
 
+# a field stays live while any of its sources is: a deleted from falls back to a live also
+cat >"$shm/also.yaml" <<EOF
+---
+- {path: shapes/app, field: plain, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: plain}, also: [$(src plain_copy)]}
+EOF
+run --check "$shm/also.yaml"
+expect "a live also keeps the field compared" "$out" '^OK shapes/app#plain$' 1
+expect "a live also keeps the field from retiring" "$out" '^RETIRED shapes/app#plain$' 0
+
+# a retired field or path must still be in OpenBao, since it is the only copy
+cat >"$shm/lost.yaml" <<EOF
+---
+- {path: shapes/lost, field: x, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: x}}
+- {path: shapes/lostwhole, whole: {sops: $shm/gone-whole.sops.yaml}}
+EOF
+run --check "$shm/lost.yaml"
+[[ $rc == 1 ]] && pass "check exits 1 when a retired source is not in KV" || fail "check exits 1 when a retired source is not in KV (exit $rc)"
+expect "check reports a lost retired field as MISSING" "$out" '^MISSING shapes/lost#x$' 1
+expect "check reports a lost retired path as MISSING" "$out" '^MISSING shapes/lostwhole$' 1
+
+# write refuses a path whose retired field it cannot read back, rather than drop it
+cat >"$shm/mixed.yaml" <<EOF
+---
+- {path: shapes/mixed, field: live, from: $(src plain)}
+- {path: shapes/mixed, field: old, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: old}}
+EOF
+run --write "$shm/mixed.yaml"
+[[ $rc != 0 ]] && pass "write refuses a path whose retired field is not in KV" || fail "write refuses a path whose retired field is not in KV (exit $rc)"
+expect "write names the path it refused" "$out" 'refusing to write shapes/mixed' 1
+bao kv get -mount="$KV_MOUNT" shapes/mixed >/dev/null 2>&1 \
+    && fail "write leaves the refused path unwritten" || pass "write leaves the refused path unwritten"
+
 echo "---"
 if [[ $fails -eq 0 ]]; then echo "test-seed: all passed"; else echo "test-seed: $fails failed"; exit 1; fi
