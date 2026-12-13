@@ -292,12 +292,31 @@ Expected: 46 lines.
 
 Show Olli the list. He names the app admin logins that stay (the spec keeps "app admin logins"). An item with a NOT MIGRATED part is kept unless Olli says that part is dead: those values are in neither OpenBao nor git (2026-12-13: 22 of the 46 items have one). Record his list in the ledger.
 
-- [ ] **Step 3: Move the rest to the trash**
+Olli's answers for the 22 items with NOT MIGRATED parts (2026-12-13):
+
+| Decision | Items |
+|---|---|
+| Keep in Vaultwarden | `harbor-secret`, `mail.erinko.fi`, `konflate-secret`, `Tainer`, `technitium.vaderrp.com`, `torn-tracker-secret` |
+| Migrate the NOT MIGRATED parts (Step 3), then trash | `site-overview-secret`, `talos-pat` |
+| Trash (leftovers dead) | `dragonfly-secret`, `matrix-synapse-secret`, `ruoka-secret`, `ruskonkesateatteri-secret`, `birdnet-go-secret`, `cloudflared-secret`, `gpro-secret`, `kometa-secret`, `leocal-secret`, `mariadb-secret`, `medikabalans-secret`, `s3.vaderrp.com (Varsity)`, `stalwart-secret`, `volsync-secret` |
+
+The 24 fully migrated items still need his keep list. When `ruoka-secret` goes, update the comment at `forge/setup-forgejo.sh:117-122`, which names that item as the source of truth for the ruoka repo's `RUOKA_ADMIN_*` secrets.
+
+- [ ] **Step 3: Migrate the leftovers Olli kept**
+
+Copy each NOT MIGRATED part into KV through a `0600` file in a `0700` `/dev/shm` dir, the same way as Task 1 Step 3, and add to existing documents with `bao kv patch`:
+- `site-overview-secret`: fields `sg_key_kyronautopalvelu`, `sg_key_medikabalans`, `sg_key_leo_cal`, `sg_key_ruoka_admin`, `sg_key_ruskonkesateatteri` → `tools/site-overview`, same field names.
+- `talos-pat`: `login.username` → `username`, `login.password` → `password`, and fields `github_package_read_pat`, `docker_username`, `forgejo_user` → `infra/talos-pat`, a new path. `infra/` because nothing in the cluster reads them, and `eso-read` denies it.
+
+Run `just openbao secret-hash snapshot tools` first. After copying, compare `sha256sum` of each source and destination value, then run `just openbao secret-hash compare tools`.
+Expected: equal pairs (5 for site-overview, 5 for talos-pat); `compare tools` SAME, because the ExternalSecret maps only its named fields.
+
+- [ ] **Step 4: Move the rest to the trash**
 
 For each item not kept: `DELETE /object/item/<id>` through `bw serve`. This soft-deletes; Vaultwarden keeps trashed items for 30 days.
 Expected: one success per item; `GET /list/object/items` no longer returns them.
 
-- [ ] **Step 4: Prove nothing in the cluster lost a value**
+- [ ] **Step 5: Prove nothing in the cluster lost a value**
 
 Run: `kubectl get externalsecret -A -o json | jq '[.items[] | select(.status.conditions[0].status != "True")] | length'` after `just kube sync-es`.
 Expected: `0` (nothing reads Vaultwarden any more).
@@ -320,7 +339,7 @@ Expected: `0`.
 
 - [ ] **Step 2: Record the not-Ready ExternalSecret count**
 
-Run the Task 5 Step 4 command.
+Run the Task 5 Step 5 command.
 Expected: `0`.
 
 - [ ] **Step 3: Delete the files, edit the recipes and comments, commit, PR, merge**
