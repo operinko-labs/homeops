@@ -13,7 +13,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 export BAO_ADDR=${BAO_ADDR:-https://bao.vaderrp.com:8200}
-names=(talos forge vps)
+read -ra names <<<"${INFRA_NAMES:-talos forge vps}"
 
 umask 077
 d=$(mktemp -d /dev/shm/infra-check.XXXXXX)
@@ -42,32 +42,38 @@ check() {
     [[ $fails -eq 0 ]] || exit 1
 }
 
-field_hash() { # json-file field
-    jq -j --arg f "$2" '.[$f]' "$1" | sha256sum | cut -c1-16
+field_hash() { # json-file field: hashes the JSON encoding, so "1" and 1 differ
+    jq -c --arg f "$2" '.[$f]' "$1" | sha256sum | cut -c1-16
 }
+
+die() { echo "infra-check: $*" >&2; exit 1; }
 
 fold() {
     local n field target path src differs=0
-    yq -o json "$here/infra-refs.yaml" >"$d/refs"
+    yq -o json "${INFRA_REFS:-$here/infra-refs.yaml}" >"$d/refs"
     for n in "${names[@]}"; do
         bao kv get -mount=kv -format=json "infra/$n" >"$d/$n.raw"
-        jq '.data.data' "$d/$n.raw" >"$d/$n.doc"
+        jq -e '.data.data | objects' "$d/$n.raw" >"$d/$n.doc" 2>/dev/null || die "kv/infra/$n holds no document"
+        jq -r --arg n "$n" '.[$n] // {} | if type != "object" then error("not a map") else to_entries[] end
+            | if (.value | type) != "string" then error("not a string") else "\(.key)\t\(.value)" end' \
+            "$d/refs" >"$d/$n.refs" 2>/dev/null || die "refs for $n must map <field> to \"<path>#<field>\""
         : >"$d/$n.fold"
         while IFS=$'\t' read -r field target; do
             jq -e --arg f "$field" 'has($f)' "$d/$n.doc" >/dev/null || continue
             path=${target%%#*}
             src=${target#*#}
-            bao kv get -mount=kv -format=json "$path" | jq '.data.data' >"$d/target"
-            jq -e --arg f "$src" 'has($f)' "$d/target" >/dev/null || { echo "infra-check: kv/$path has no field $src" >&2; exit 1; }
+            bao kv get -mount=kv -format=json "$path" >"$d/target.raw"
+            jq -e '.data.data | objects' "$d/target.raw" >"$d/target" 2>/dev/null || die "kv/$path holds no document"
+            jq -e --arg f "$src" 'has($f)' "$d/target" >/dev/null || die "kv/$path has no field $src"
             if [[ $(field_hash "$d/$n.doc" "$field") == "$(field_hash "$d/target" "$src")" ]]; then
                 printf '%s\t%s\n' "$field" "$target" >>"$d/$n.fold"
             else
                 echo "DIFFERS $n.$field ($(field_hash "$d/$n.doc" "$field")) $target ($(field_hash "$d/target" "$src"))"
                 differs=$((differs + 1))
             fi
-        done < <(jq -r --arg n "$n" '.[$n] // {} | to_entries[] | "\(.key)\t\(.value)"' "$d/refs")
+        done <"$d/$n.refs"
     done
-    [[ $differs -eq 0 ]] || { echo "infra-check: $differs folded fields differ from their targets; nothing written" >&2; exit 1; }
+    [[ $differs -eq 0 ]] || die "$differs folded fields differ from their targets; nothing written"
     for n in "${names[@]}"; do
         [[ -s $d/$n.fold ]] || continue
         jq --rawfile drop "$d/$n.fold" 'delpaths([$drop | split("\n")[] | select(. != "") | split("\t")[0] | [.]])' \

@@ -36,7 +36,10 @@ kvget() { # path out-file: the document's fields as a JSON object
 
 kvget "infra/$name" "$d/doc"
 yq -o json "$refs" >"$d/allrefs" || die "cannot parse $refs"
-jq --arg n "$name" '.[$n] // {}' "$d/allrefs" >"$d/refs"
+# Written to a file first: a jq failure inside < <(…) would go unseen and drop the ref fields.
+jq -r --arg n "$name" '.[$n] // {} | if type != "object" then error("not a map") else to_entries[] end
+    | if (.value | type) != "string" then error("not a string") else "\(.key)\t\(.value)" end' \
+    "$d/allrefs" >"$d/refs.tsv" 2>/dev/null || die "refs for $name in $refs must map <field> to \"<path>#<field>\""
 
 while IFS=$'\t' read -r field target; do
     path=${target%%#*}
@@ -45,15 +48,15 @@ while IFS=$'\t' read -r field target; do
     if jq -e --arg f "$field" 'has($f)' "$d/doc" >/dev/null; then
         die "$name.$field is folded into $target; remove it from kv/infra/$name"
     fi
-    cache="$d/path-${path//\//_}"
+    cache="$d/path-$(printf '%s' "$path" | sha256sum | cut -c1-16)"
     [[ -e $cache ]] || kvget "$path" "$cache"
     jq -e --arg f "$src" 'has($f)' "$cache" >/dev/null || die "$name.$field: kv/$path has no field $src"
     jq --arg f "$field" --slurpfile s "$cache" --arg sf "$src" '.[$f] = $s[0][$sf]' "$d/doc" >"$d/next"
     mv "$d/next" "$d/doc"
-done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$d/refs")
+done <"$d/refs.tsv"
 
 jq -e 'all(.[]; type == "string")' "$d/doc" >/dev/null || die "kv/infra/$name holds a value that is not a string"
-jq -e 'all(keys[]; test("^[A-Za-z_][A-Za-z0-9_]*$"))' "$d/doc" >/dev/null || die "kv/infra/$name has a field name that is not a shell identifier"
+jq -e 'all(keys[]; test("\\A[A-Za-z_][A-Za-z0-9_]*\\z"))' "$d/doc" >/dev/null || die "kv/infra/$name has a field name that is not a shell identifier"
 
 case $mode in
     "") jq -r 'to_entries[] | "\(.key): \(.value | tojson)"' "$d/doc" ;;
