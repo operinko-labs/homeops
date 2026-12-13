@@ -27,7 +27,7 @@
   | `forge.edge_gatus_token` | `shared/gatus-edge#token` (new; moved from `observability/gatus#GATUS_EDGE_TOKEN`) |
   | `forge.cloudflare_account_id` | `shared/cloudflare-account#account_id` (new; moved from `default/homepage#HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID`) |
 
-- `forge.gh_com_readonly_pat` and `forge.github_mirror_pat` stay two fields, though they hold the same value today. `GH_COM_TOKEN` is exposed to pull_request workflows and must be a read-only PAT (`forge/setup-forgejo.sh`), so folding them would make the overlap permanent. Replacing it with a real read-only PAT is rotation work, outside this plan.
+- `forge.gh_com_readonly_pat` and `forge.github_mirror_pat` stay two separate fields. `GH_COM_TOKEN` is exposed to pull_request workflows and must be a read-only PAT (`forge/setup-forgejo.sh`). Until 2026-12-13 both fields held the mirror PAT; #2288 made `gh_com_readonly_pat` a fine-grained PAT with read-only access to public repositories.
 - The field names the templates and `forge/setup-forgejo.sh` read do not change. The helper rebuilds the exact key set of today's SOPS files.
 - `archive/` is deleted (Olli, 2026-12-13). Git history keeps it.
 - KV writes go through a 0600 file in `/dev/shm` passed as `@file`, or through stdin. No value is printed, committed, logged, passed on argv or written to the workstation disk. A hash of a value or document may be printed.
