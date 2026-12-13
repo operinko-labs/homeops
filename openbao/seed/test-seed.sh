@@ -72,6 +72,15 @@ for _ in $(seq 60); do
         ok=0; sleep 1
     fi
 done
+# The probe's delete reaches every node a moment later; until then a list can still show it.
+ok=0
+for _ in $(seq 30); do
+    if bao list -format=json "$KV_MOUNT/metadata/" 2>/dev/null | jq -e 'type == "array" and any(.[]; . == "probe")' >/dev/null; then
+        ok=0; sleep 1
+    else
+        ok=$((ok + 1)); [[ $ok -ge 5 ]] && break
+    fi
+done
 
 run --write "$shm/map.yaml"
 expect "write creates the field path" "$out" '^WROTE shapes/app \(6 fields\)$' 1
@@ -213,6 +222,22 @@ PATH="$shm/bin:$PATH" run --write "$shm/truth.yaml"
 expect "write names the path it could not read" "$out" 'could not read shapes/truth\b' 1
 [[ $(bao kv get -mount="$KV_MOUNT" -field=json shapes/truth2) == changed-too ]] \
     && pass "a failed read writes nothing" || fail "a failed read writes nothing"
+
+# so must one that dies silently (killed, or any exit but 2 with nothing on stderr)
+cat >"$shm/bin/bao" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" kv get "* && " \$* " == *" shapes/truth "* ]]; then exit 137; fi
+if [[ " \$* " == *" list "* && " \$* " == *"/metadata/shapes/ "* ]]; then exit 2; fi
+exec $(command -v bao) "\$@"
+EOF
+PATH="$shm/bin:$PATH" run --write "$shm/truth.yaml"
+[[ $rc != 0 ]] && pass "write stops on a silent KV failure" || fail "write stops on a silent KV failure (exit $rc)"
+expect "a silent list failure is named" "$out" 'could not read shapes/$' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=json shapes/truth2) == changed-too ]] \
+    && pass "a silent failure writes nothing" || fail "a silent failure writes nothing"
+sed -i '/metadata\/shapes\//d' "$shm/bin/bao"
+PATH="$shm/bin:$PATH" run --write "$shm/truth.yaml"
+expect "a silent get failure is named" "$out" 'could not read shapes/truth\b' 1
 
 run --write "$shm/truth.yaml"
 unset SEED_OVERWRITE

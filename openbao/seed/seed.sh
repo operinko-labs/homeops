@@ -104,16 +104,21 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" --rawfile ret
     }' "$shm/map.json" >"$shm/want.json"
 rm -f "$shm/bw.json" "$shm/sops.json" "$shm/retired"
 
-# --- what KV holds now. A missing path (exit 2 with "No value found", or nothing, on stderr: -format=json
-# prints just {}) reads as empty; any other failed read is
-# recorded and stops the run, since an unreadable path would look empty and --write would clobber it.
+# --- what KV holds now. A missing path reads as empty: exit 2 with "No value found" on stderr (kv get,
+# table list), or exit 2 with an empty stderr and just {} on stdout (a -format=json list). Any other
+# failed read, a silent one included, is recorded and stops the run, since an unreadable path would
+# look empty and --write would clobber it.
 bao token lookup >/dev/null
 : >"$shm/readfail"
+not_found() { # exit status, stdout, stderr file
+    [[ $1 == 2 ]] && { grep -q 'No value found' "$3" || [[ ! -s $3 && $2 == '{}' ]]; }
+}
 list() {
-    local out err
+    local out err rc=0
     err=$(mktemp "$shm/list.XXXXXX")
-    if ! out=$(bao list -format=json "$kv/metadata/$1" 2>"$err"); then
-        [[ ! -s $err ]] || grep -q 'No value found' "$err" || echo "${1:-/}" >>"$shm/readfail"
+    out=$(bao list -format=json "$kv/metadata/$1" 2>"$err") || rc=$?
+    if [[ $rc != 0 ]]; then
+        not_found "$rc" "$out" "$err" || echo "${1:-/}" >>"$shm/readfail"
         rm -f "$err"
         return 0
     fi
@@ -124,10 +129,12 @@ list() {
 }
 echo '{}' >"$shm/have.json"
 list "" | while read -r p; do
-    if bao kv get -mount="$kv" -format=json "$p" >"$shm/raw.json" 2>"$shm/get.err"; then
+    rc=0
+    bao kv get -mount="$kv" -format=json "$p" >"$shm/raw.json" 2>"$shm/get.err" || rc=$?
+    if [[ $rc == 0 ]]; then
         jq '.data.data // {}' "$shm/raw.json" >"$shm/one.json"
     else
-        [[ ! -s $shm/get.err ]] || grep -q 'No value found' "$shm/get.err" || echo "$p" >>"$shm/readfail"
+        not_found "$rc" "$(<"$shm/raw.json")" "$shm/get.err" || echo "$p" >>"$shm/readfail"
         echo '{}' >"$shm/one.json"
     fi
     jq --arg p "$p" --slurpfile d "$shm/one.json" '. + {($p): $d[0]}' "$shm/have.json" >"$shm/have.next"
