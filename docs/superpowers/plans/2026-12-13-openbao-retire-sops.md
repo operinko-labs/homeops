@@ -26,8 +26,8 @@
   | `forge.edge_oidc_client_id`, `forge.edge_oidc_client_secret`, `forge.edge_oidc_encryption_secret` | `shared/traefik-oidc#client_id`, `#client_secret`, `#encryption_secret` (new; moved from `network/traefik` `username`, `password`, `OIDC_ENCRYPTION_SECRET`) |
   | `forge.edge_gatus_token` | `shared/gatus-edge#token` (new; moved from `observability/gatus#GATUS_EDGE_TOKEN`) |
   | `forge.cloudflare_account_id` | `shared/cloudflare-account#account_id` (new; moved from `default/homepage#HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID`) |
-  | `forge.gh_com_readonly_pat` | `infra/forge#github_mirror_pat` |
 
+- `forge.gh_com_readonly_pat` and `forge.github_mirror_pat` stay two fields, though they hold the same value today. `GH_COM_TOKEN` is exposed to pull_request workflows and must be a read-only PAT (`forge/setup-forgejo.sh`), so folding them would make the overlap permanent. Replacing it with a real read-only PAT is rotation work, outside this plan.
 - The field names the templates and `forge/setup-forgejo.sh` read do not change. The helper rebuilds the exact key set of today's SOPS files.
 - `archive/` is deleted (Olli, 2026-12-13). Git history keeps it.
 - KV writes go through a 0600 file in `/dev/shm` passed as `@file`, or through stdin. No value is printed, committed, logged, passed on argv or written to the workstation disk. A hash of a value or document may be printed.
@@ -148,7 +148,7 @@ Expected: FAIL, `openbao/infra-get.sh` not found.
 
 - [ ] **Step 3: Implement `openbao/infra-get.sh` and write `openbao/infra-refs.yaml`**
 
-Read every source first into a 0600 temp dir under `/dev/shm` (removed on exit); print only after every read succeeded, so a failure leaves stdout empty. Parse the refs file with `yq -o json`.
+Read every source first into a `0700` temp dir under `/dev/shm` (`umask 077`, so files are `0600`; removed on exit); print only after every read succeeded, so a failure leaves stdout empty. Parse the refs file with `yq -o json`.
 
 - [ ] **Step 4: Run the tests until they pass**
 
@@ -165,7 +165,7 @@ Expected: exit 1. talos and forge fail with the `is folded into` message (their 
 - [ ] **Step 7: Fold**
 
 Run: `just openbao infra-check --fold`
-Expected: 11 `FOLDED` lines (talos 1, forge 10), no `DIFFERS`.
+Expected: 10 `FOLDED` lines (talos 1, forge 9), no `DIFFERS`.
 
 - [ ] **Step 8: Check again after the fold**
 
@@ -195,7 +195,7 @@ git commit -m "feat(openbao): read infra documents with shared values folded in"
 
 **Interfaces:**
 - Consumes: Task 2's `infra-get.sh` modes.
-- Mapping: `sops -d X/secrets.sops.yaml` → `bash {{ justfile_dir() }}/openbao/infra-get.sh X` (YAML mode); `sops -d --extract '["k"]' …` → `infra-get.sh forge k`; `sops exec-env … 'bash setup-forgejo.sh'` → `bash -c 'set -a; source <(bash …/infra-get.sh forge --env); set +a; bash …/setup-forgejo.sh'`. Each recipe that pushes to a host starts with `bash …/openbao/infra-get.sh <name> --check`.
+- Mapping: `sops -d X/secrets.sops.yaml` → `bash {{ justfile_dir() }}/openbao/infra-get.sh X` (YAML mode); `sops -d --extract '["k"]' …` → `infra-get.sh forge k`; `sops exec-env … 'bash setup-forgejo.sh'` → `bash -c 'set -a; source <(bash …/infra-get.sh forge --env); set +a; bash …/setup-forgejo.sh'`. Each recipe that pushes to a host starts with `bash …/openbao/infra-get.sh <name> --check`. `render-config` reads `infra-get.sh talos` once into a `0600` file in a `0700` `/dev/shm` dir (removed on exit) and feeds both minijinja calls from it: today the second read sits inside `@<(…)`, whose exit status `pipefail` ignores, so a failed read there would render an empty `privateKey` on talos4–talos7 and the patch would still succeed.
 
 - [ ] **Step 1: Record the baseline renders on `main`**
 
@@ -250,7 +250,7 @@ Expected: the run ends with the edge self-check green, and `curl -sI https://for
 **Interfaces:**
 - Consumes: `kv/cluster/flux-deploy-key` {`identity`, `identity_pub`, `known_hosts`}; `just openbao repoint-k8s`.
 - Produces: `bash openbao/deploy-key-secret.sh`: prints the `flux-system/flux-system` Secret manifest with `stringData` keys `identity`, `identity.pub`, `known_hosts`, or exits non-zero with empty stdout.
-- New stage order: `default: bao talos kube (kubeconfig "node") wait openbao namespaces resources crds apps kubeconfig`. `bao` runs `bao token lookup` and stops with "log in first: bao login -method=oidc, or -method=userpass username=breakglass during a rebuild" if it fails. `openbao` runs `just openbao repoint-k8s`. `resources` pipes `deploy-key-secret.sh` to `kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -` and applies nothing from SOPS.
+- New stage order: `default: bao talos kube (kubeconfig "node") wait namespaces resources crds apps kubeconfig openbao`. `openbao` runs last because `repoint-k8s` refuses any server but `https://cluster.vaderrp.com:6443`, and `kubeconfig "node"` points kubectl at the controller IP until the final `kubeconfig`; ExternalSecrets retry until it runs. `bao` runs `bao token lookup` and stops with "log in first: bao login -method=oidc, or -method=userpass username=breakglass during a rebuild" if it fails. `openbao` runs `just openbao repoint-k8s`. `resources` pipes `deploy-key-secret.sh` to `kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -` and applies nothing from SOPS.
 
 - [ ] **Step 1: Write the failing check**
 
@@ -265,7 +265,7 @@ Expected: equal hashes.
 
 - [ ] **Step 4: Prove the rebuild path works as breakglass**
 
-In a subshell: `BAO_TOKEN=$(bao login -method=userpass -no-store -token-only username=breakglass)` (password prompted, pasted from Vaultwarden), then `just bootstrap bao`, `bash openbao/deploy-key-secret.sh | sha256sum`, and `just talos render-config <node> | sha256sum` for all 7 nodes. Revoke the token afterwards with `bao token revoke -self`.
+In a subshell: `export BAO_ADDR=https://bao.vaderrp.com:8200 BAO_TOKEN=$(bao login -method=userpass -no-store -token-only username=breakglass)` (exported, so the child commands and `bao token revoke -self` use breakglass, not `~/.vault-token`) (password prompted, pasted from Vaultwarden), then `just bootstrap bao`, Step 1's `deploy-key-secret.sh | yq … | jq -S . | sha256sum` pipeline, and `just talos render-config <node> | sha256sum` for all 7 nodes. Revoke the token afterwards with `bao token revoke -self`.
 Expected: the `bao` stage passes; the hashes equal Step 2's and Task 3's `renders.main`.
 
 - [ ] **Step 5: Lint, commit, PR, merge**
@@ -285,12 +285,12 @@ Needs `bw serve` in the `bitwarden-eso-provider` pod, so it runs before Task 6.
 
 - [ ] **Step 1: List the migrated items**
 
-From `openbao/seed/map.yaml`, list each distinct `bw:` UUID with its `item:` name and the KV path or paths it went to (46 items). Look up each item's type and folder through `bw serve` (`GET /object/item/<id>`, keep only `.data.name`, `.data.type`, `.data.folderId`). Write the list, without values, to `~/.cache/openbao-plan3/vw-items.txt`.
+From `openbao/seed/map.yaml`, list each distinct `bw:` UUID with its `item:` name and the KV path or paths it went to (46 items). Look up each item through `bw serve` (`GET /object/item/<id>`) and keep only its name, type, folder, which of `login.username`, `login.password`, `login.totp` and `notes` are set, its `fields[].name` list and its URI count; then name every part the map's `property` values do not cover as NOT MIGRATED. Write the list, without values, to `~/.cache/openbao-plan3/vw-items.txt`.
 Expected: 46 lines.
 
 - [ ] **Step 2: Olli picks the admin logins to keep (stop)**
 
-Show Olli the list. He names the app admin logins that stay (the spec keeps "app admin logins"). Record his list in the ledger.
+Show Olli the list. He names the app admin logins that stay (the spec keeps "app admin logins"). An item with a NOT MIGRATED part is kept unless Olli says that part is dead: those values are in neither OpenBao nor git (2026-12-13: 22 of the 46 items have one). Record his list in the ledger.
 
 - [ ] **Step 3: Move the rest to the trash**
 
@@ -347,7 +347,7 @@ Olli disables the account `bitwarden-eso-provider` logged in with, in the Vaultw
 
 **Files:**
 - Delete: `talos/secrets.sops.yaml`, `forge/secrets.sops.yaml`, `vps/secrets.sops.yaml`, `bootstrap/forgejo-deploy-key.sops.yaml`, `.sops.yaml`, `openbao/infra-check.sh` (and the `infra-check` recipe)
-- Modify: every `ks.yaml` with a `decryption:` stanza (76 under `kubernetes/apps`) and `kubernetes/flux/cluster/ks.yaml` (3 stanzas, one inside the patch that adds it to every child Kustomization)
+- Modify: every file under `kubernetes/apps` with a `decryption:` stanza (76: 72 `ks.yaml` and 4 `app/resourceset.yaml` in leo-cal, paikky, ruoka-admin and ruskonkesateatteri) and `kubernetes/flux/cluster/ks.yaml` (3 stanzas, one inside the patch that adds it to every child Kustomization)
 - Modify: `kubernetes/apps/flux-system/flux-instance/app/helmrelease.yaml` (drop the `--sops-age-secret=sops-age` patch)
 - Modify: `.mise.toml` (drop `SOPS_AGE_KEY_FILE` and `aqua:getsops/sops`; keep `age` only if something else uses it, otherwise drop it too)
 - Modify: `.forgejo/workflows/lint.yaml`, `.github/workflows/lint.yaml`, `AGENTS.md` (drop the `\.sops\.yaml$` kubeconform ignore), `.yamllint` (drop `*.sops.yaml`)
@@ -361,12 +361,12 @@ Expected: both empty (`archive/` goes in Task 8).
 - [ ] **Step 2: Remove the stanzas, the flag, the tooling lines and the docs**
 
 Run afterwards: `git grep -n -i -E 'sops|age\.key' -- ':!archive' ':!docs'`
-Expected: no matches except `.gitignore`'s `/age.key` and `.vscode/settings.json` (Olli's local editor file, left alone).
+Expected: no matches except `.gitignore`'s `/age.key`, `.vscode/settings.json` (Olli's local editor file, left alone), the live `autoposter-sops` Secret name in `kubernetes/apps/media/autoposter/` (external-secret and HelmRelease; do not rename it), and the migration record in `openbao/README.md`.
 
 - [ ] **Step 3: Lint, commit, PR**
 
 Run yamllint, kubeconform and ShellCheck as in `AGENTS.md`.
-Expected: clean. Konflate: only Kustomization specs and the flux-instance HelmRelease change.
+Expected: clean. Konflate: only Kustomization specs, the four ResourceSets and the flux-instance HelmRelease change.
 
 ```bash
 git commit -am "chore: retire SOPS"
