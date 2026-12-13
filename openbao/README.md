@@ -47,8 +47,10 @@ property as a nested path. Keep the dot in the ExternalSecret's `secretKey`.
 
 `openbao/seed/map.yaml` records where each value came from during the migration (plan 2:
 `docs/superpowers/plans/2026-12-13-openbao-migrate-cluster.md`). `just openbao seed --check`
-compares every field with its source byte for byte, and `--write` copies the ones that
-differ. A field whose SOPS files have all been deleted (its Secret is an ExternalSecret now)
+compares every field with its source byte for byte, and `--write` copies the ones missing from
+KV. OpenBao is the source of truth now, so `--write` keeps fields the map does not name and
+refuses a path where a field differs from its source; `SEED_OVERWRITE=1` replaces those fields
+(after editing `forge/secrets.sops.yaml`, say). A field whose SOPS files have all been deleted (its Secret is an ExternalSecret now)
 shows as `RETIRED`: OpenBao holds the only copy, so `--check` only requires it to be there
 (`MISSING` otherwise), and `--write` keeps it as it is, refusing a path where it cannot read the
 field back. While any of a field's sources is left, that source is compared. Once plan 3 retires

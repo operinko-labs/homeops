@@ -5,7 +5,8 @@
 #
 #   seed.sh --lint  [map]   check the map's shape
 #   seed.sh --check [map]   compare every KV field with its source
-#   seed.sh --write [map]   write the paths that differ
+#   seed.sh --write [map]   write fields missing from KV; keeps fields the map does not
+#                           name, and replaces differing ones only with SEED_OVERWRITE=1
 #
 # Env: KV_MOUNT (default kv), BAO_ADDR, SOPS_AGE_KEY_FILE.
 set -euo pipefail
@@ -159,14 +160,21 @@ if jq -e '.also_diff | length > 0' "$shm/want.json" >/dev/null; then
 fi
 jq -r '.retired[] | "RETIRED \(if .field then "\(.path)#\(.field)" else .path end)"' "$shm/want.json"
 for p in $(jq -r '.want | keys[]' "$shm/want.json"); do
-    # carry a path's retired fields over as they are, since kv put replaces the whole path; a retired
-    # field that did not read back (gone, or a failed read) would be dropped, so refuse the path instead
-    jq --arg p "$p" --slurpfile have "$shm/have.json" '
+    # kv put replaces the whole path, so start from what KV holds: retired and unmapped fields stay as
+    # they are. A retired field that did not read back (gone, or a failed read) would be dropped, so
+    # refuse the path. OpenBao is the source of truth now, so a value that differs from its source is
+    # not replaced unless SEED_OVERWRITE=1.
+    jq --arg p "$p" --argjson force "$([[ ${SEED_OVERWRITE:-} == 1 ]] && echo true || echo false)" \
+        --slurpfile have "$shm/have.json" '
         ($have[0][$p] // {}) as $cur
+        | .want[$p] as $w
         | [.retired[] | select(.path == $p and .field) | .field] as $old
         | [$old[] | select(. as $k | $cur | has($k) | not)] as $lost
+        | [$w | to_entries[] | select(.key as $k | .value as $v | ($cur | has($k)) and $cur[$k] != $v) | .key] as $diff
         | if ($lost | length) > 0 then error("seed: refusing to write \($p): retired field(s) not in KV: \($lost | join(", "))")
-          else ($cur | with_entries(select(.key as $k | $old | index($k)))) + .want[$p] end
+          elif ($diff | length) > 0 and ($force | not) then
+            error("seed: refusing to write \($p): would replace field(s) that differ in KV: \($diff | join(", ")) (SEED_OVERWRITE=1 replaces them)")
+          else $cur + $w end
     ' "$shm/want.json" >"$shm/put.json"
     if jq -e --arg p "$p" --slurpfile w "$shm/put.json" '.[$p] == $w[0]' "$shm/have.json" >/dev/null; then
         echo "SAME $p"

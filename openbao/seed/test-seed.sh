@@ -117,7 +117,9 @@ cat >"$shm/retired.yaml" <<EOF
 - {path: shapes/app, field: pem, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: pem}}
 - {path: shapes/whole, whole: {sops: $shm/gone-whole.sops.yaml}}
 EOF
+export SEED_OVERWRITE=1 # plain was tampered with above; put it back
 run --write "$shm/retired.yaml"
+unset SEED_OVERWRITE
 [[ $rc == 0 ]] && pass "write runs with a retired source" || fail "write runs with a retired source (exit $rc: $out)"
 expect "write reports the retired field" "$out" '^RETIRED shapes/app#pem$' 1
 expect "write reports the retired whole path" "$out" '^RETIRED shapes/whole$' 1
@@ -162,6 +164,32 @@ run --write "$shm/mixed.yaml"
 expect "write names the path it refused" "$out" 'refusing to write shapes/mixed' 1
 bao kv get -mount="$KV_MOUNT" shapes/mixed >/dev/null 2>&1 \
     && fail "write leaves the refused path unwritten" || pass "write leaves the refused path unwritten"
+
+# OpenBao is the source of truth now: write keeps fields the map does not name, and refuses to
+# replace a value that differs in KV unless told to
+cat >"$shm/truth.yaml" <<EOF
+---
+- {path: shapes/truth, field: plain, from: $(src plain)}
+EOF
+run --write "$shm/truth.yaml"
+printf 'hand-added' | bao kv patch -mount="$KV_MOUNT" shapes/truth extra=- >/dev/null
+run --write "$shm/truth.yaml"
+[[ $rc == 0 ]] && pass "write runs beside a hand-added field" || fail "write runs beside a hand-added field (exit $rc: $out)"
+[[ $(bao kv get -mount="$KV_MOUNT" -field=extra shapes/truth 2>/dev/null) == hand-added ]] \
+    && pass "write keeps a field the map does not name" || fail "write keeps a field the map does not name"
+printf 'changed-in-bao' | bao kv patch -mount="$KV_MOUNT" shapes/truth plain=- >/dev/null
+run --write "$shm/truth.yaml"
+[[ $rc != 0 ]] && pass "write refuses to replace a value that differs in KV" || fail "write refuses to replace a value that differs in KV (exit $rc)"
+expect "write names the differing field" "$out" 'refusing to write shapes/truth: .*plain' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=plain shapes/truth) == changed-in-bao ]] \
+    && pass "write leaves the differing value as it is" || fail "write leaves the differing value as it is"
+export SEED_OVERWRITE=1
+run --write "$shm/truth.yaml"
+unset SEED_OVERWRITE
+[[ $rc == 0 ]] && pass "SEED_OVERWRITE=1 lets write replace it" || fail "SEED_OVERWRITE=1 lets write replace it (exit $rc: $out)"
+run --check "$shm/truth.yaml"
+expect "the replaced field matches its source again" "$out" '^OK shapes/truth#plain$' 1
+expect "the hand-added field survives the overwrite" "$out" '^EXTRA shapes/truth#extra$' 1
 
 echo "---"
 if [[ $fails -eq 0 ]]; then echo "test-seed: all passed"; else echo "test-seed: $fails failed"; exit 1; fi
