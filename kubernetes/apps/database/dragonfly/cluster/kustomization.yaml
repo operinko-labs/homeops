@@ -4,7 +4,7 @@ kind: Kustomization
 resources:
   - cluster.yaml
   - drupal-cluster.yaml
-  - secret.sops.yaml
+  - external-secret.yaml
   - podmonitor.yaml
   - drupal-podmonitor.yaml
   - networkpolicy-metrics.yaml

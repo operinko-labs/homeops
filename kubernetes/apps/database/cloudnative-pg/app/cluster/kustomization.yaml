@@ -13,7 +13,7 @@ resources:
   - ./external-secret-stalwart.yaml
   - ./external-secret-matrix.yaml
   - ./external-secret-torn-tracker.yaml
-  - ./secret-autoposter-user.sops.yaml
+  - ./external-secret-autoposter.yaml
   - ./gatus.yaml
   - ./objectstore.yaml
   - ./objectstore18.yaml

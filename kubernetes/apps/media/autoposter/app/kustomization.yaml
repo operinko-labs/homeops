@@ -5,7 +5,6 @@ resources:
   - helmrelease.yaml
   - ocirepository.yaml
   - external-secret.yaml
-  - secret.sops.yaml
   - httproute.yaml
   - nfs.yaml
   # autoposter-overlays ConfigMap (binaryData-embedded PNGs/font — Flux
