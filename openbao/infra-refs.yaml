@@ -1,0 +1,15 @@
+---
+# Fields of kv/infra/<name> that infra-get.sh reads from another KV path, so a
+# value shared with an in-cluster consumer is stored once. <field>: <path>#<field>
+talos:
+  harbor_robot_secret: "shared/harbor#robot_secret"
+forge:
+  harbor_robot_password: "shared/harbor#robot_secret"
+  harbor_password: "shared/harbor#robot_secret"
+  edge_cloudflare_dns_token: "shared/cloudflare-dns#api_token"
+  edge_dns_tsig_algorithm: "shared/technitium-tsig#tsig_algorithm"
+  edge_oidc_client_id: "shared/traefik-oidc#client_id"
+  edge_oidc_client_secret: "shared/traefik-oidc#client_secret"
+  edge_oidc_encryption_secret: "shared/traefik-oidc#encryption_secret"
+  edge_gatus_token: "shared/gatus-edge#token"
+  cloudflare_account_id: "shared/cloudflare-account#account_id"

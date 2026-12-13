@@ -208,6 +208,14 @@ seed-inventory:
 seed mode:
     bash {{ openbao_dir }}/seed/seed.sh {{ mode }}
 
+[doc('Read an off-cluster secrets document from kv/infra: just openbao infra talos|forge|vps [--json|--env|--check|<field>]')]
+infra name *args:
+    bash {{ openbao_dir }}/infra-get.sh {{ name }} {{ args }}
+
+[doc('Compare kv/infra with the SOPS files, or fold shared values: just openbao infra-check [--fold]')]
+infra-check *args:
+    bash {{ openbao_dir }}/infra-check.sh {{ args }}
+
 [doc('Hash ExternalSecret target Secrets around a flip: just openbao secret-hash snapshot|compare|refreshed <ns>')]
 secret-hash mode ns:
     bash {{ openbao_dir }}/secret-hash.sh {{ mode }} {{ ns }}
