@@ -265,7 +265,7 @@ Expected: equal hashes.
 
 - [ ] **Step 4: Prove the rebuild path works as breakglass**
 
-In a subshell: `export BAO_ADDR=https://bao.vaderrp.com:8200 BAO_TOKEN=$(bao login -method=userpass -no-store -token-only username=breakglass)` (exported, so the child commands and `bao token revoke -self` use breakglass, not `~/.vault-token`) (password prompted, pasted from Vaultwarden), then `just bootstrap bao`, Step 1's `deploy-key-secret.sh | yq … | jq -S . | sha256sum` pipeline, and `just talos render-config <node> | sha256sum` for all 7 nodes. Revoke the token afterwards with `bao token revoke -self`.
+In a subshell: `export BAO_ADDR=https://bao.vaderrp.com:8200`, then `export BAO_TOKEN=$(bao login -method=userpass -no-store -token-only username=breakglass)` (two commands: in one `export`, the login would run before `BAO_ADDR` is set) (exported, so the child commands and `bao token revoke -self` use breakglass, not `~/.vault-token`) (password prompted, pasted from Vaultwarden), then `just bootstrap bao`, Step 1's `deploy-key-secret.sh | yq … | jq -S . | sha256sum` pipeline, and `just talos render-config <node> | sha256sum` for all 7 nodes. Revoke the token afterwards with `bao token revoke -self`.
 Expected: the `bao` stage passes; the hashes equal Step 2's and Task 3's `renders.main`.
 
 - [ ] **Step 5: Lint, commit, PR, merge**
@@ -374,7 +374,7 @@ Olli disables the account `bitwarden-eso-provider` logged in with, in the Vaultw
 
 - [ ] **Step 1: Prove nothing encrypted is left**
 
-Run: `git ls-files '*.sops.yaml'` and `git grep -l -E '^sops:' -- ':!archive'` after deleting the five files.
+Run: `git ls-files -- '*.sops.yaml' ':!archive'` and `git grep -l -E '^sops:' -- ':!archive'` after deleting the five files.
 Expected: both empty (`archive/` goes in Task 8).
 
 - [ ] **Step 2: Remove the stanzas, the flag, the tooling lines and the docs**
@@ -426,7 +426,7 @@ Expected: Konflate reports 0 resources changed.
 
 ## Closing check
 
-- `git grep -n -i -E 'sops|bitwarden' -- ':!docs'`: no matches outside `.gitignore`, `.vscode/settings.json` and `forge/setup-forgejo.sh:28` (the mirror of the private `bitwarden-eso-provider` repo, which stays until Olli archives that repo).
+- `git grep -n -i -E 'sops|bitwarden' -- ':!docs'`: no matches outside `.gitignore`, `.vscode/settings.json`, the `autoposter-sops` Secret name in `kubernetes/apps/media/autoposter/`, the migration record in `openbao/README.md` and `forge/setup-forgejo.sh:28` (the mirror of the private `bitwarden-eso-provider` repo, which stays until Olli archives that repo).
 - `kubectl get externalsecret -A` all Ready; `kubectl get clustersecretstore` lists only `openbao`.
 - `just talos render-config talos1 | sha256sum` still matches `renders.main`.
 - Update the `project_openbao` memory: plan 3 done, what remains (rotation).
