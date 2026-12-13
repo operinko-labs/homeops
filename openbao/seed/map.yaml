@@ -52,8 +52,8 @@
 - path: default/homepage
   field: HOMEPAGE_AUTHENTIK_TOKEN
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_AUTHENTIK_TOKEN}
-- path: default/homepage
-  field: HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID
+- path: shared/cloudflare-account
+  field: account_id
   from: {sops: kubernetes/apps/default/homepage/app/secret.sops.yaml, secret: homepage-secret, key: HOMEPAGE_VAR_CLOUDFLARED_ACCOUNTID}
 - path: default/homepage
   field: HOMEPAGE_VAR_CLOUDFLARED_TUNNELID
@@ -301,20 +301,20 @@
 - path: network/cloudflare-tunnel
   field: TUNNEL_TOKEN
   from: {sops: kubernetes/apps/network/cloudflare-tunnel/app/secret.sops.yaml, secret: cloudflared-secret, key: TUNNEL_TOKEN}
-- path: network/traefik
-  field: OIDC_ENCRYPTION_SECRET
+- path: shared/traefik-oidc
+  field: encryption_secret
   from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: OIDC_ENCRYPTION_SECRET, item: traefik-oicd-secret}
 - path: network/traefik
   field: lapi_key
   from: {sops: kubernetes/apps/network/traefik/app/secret.sops.yaml, secret: traefik-crowdsec-bouncer, key: lapi_key}
-- path: network/traefik
-  field: password
+- path: shared/traefik-oidc
+  field: client_secret
   from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: 'login:password', item: traefik-oicd-secret}
-- path: network/traefik
-  field: username
+- path: shared/traefik-oidc
+  field: client_id
   from: {bw: 6a906531-de3f-4dd3-a957-919cafbfd2f1, property: 'login:username', item: traefik-oicd-secret}
-- path: observability/gatus
-  field: GATUS_EDGE_TOKEN
+- path: shared/gatus-edge
+  field: token
   from: {sops: kubernetes/apps/observability/gatus/app/secret.sops.yaml, secret: gatus-edge-secret, key: GATUS_EDGE_TOKEN}
 - path: observability/gatus
   field: ntfy_token
