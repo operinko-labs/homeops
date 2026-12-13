@@ -6,7 +6,8 @@
 #   seed.sh --lint  [map]   check the map's shape
 #   seed.sh --check [map]   compare every KV field with its source
 #   seed.sh --write [map]   write fields missing from KV; keeps fields the map does not
-#                           name, and replaces differing ones only with SEED_OVERWRITE=1
+#                           name, and replaces differing ones only on paths named in
+#                           SEED_OVERWRITE=<path>[,<path>]; plans every path before writing
 #
 # Env: KV_MOUNT (default kv), BAO_ADDR, SOPS_AGE_KEY_FILE.
 set -euo pipefail
@@ -103,20 +104,40 @@ jq --slurpfile bw "$shm/bw.json" --slurpfile sops "$shm/sops.json" --rawfile ret
     }' "$shm/map.json" >"$shm/want.json"
 rm -f "$shm/bw.json" "$shm/sops.json" "$shm/retired"
 
-# --- what KV holds now (list errors are ignored below, so check the token first)
+# --- what KV holds now. A missing path (exit 2 with "No value found", or nothing, on stderr: -format=json
+# prints just {}) reads as empty; any other failed read is
+# recorded and stops the run, since an unreadable path would look empty and --write would clobber it.
 bao token lookup >/dev/null
+: >"$shm/readfail"
 list() {
-    { bao list -format=json "$kv/metadata/$1" 2>/dev/null || true; } | jq -r '.[]?' | while read -r k; do
+    local out err
+    err=$(mktemp "$shm/list.XXXXXX")
+    if ! out=$(bao list -format=json "$kv/metadata/$1" 2>"$err"); then
+        [[ ! -s $err ]] || grep -q 'No value found' "$err" || echo "${1:-/}" >>"$shm/readfail"
+        rm -f "$err"
+        return 0
+    fi
+    rm -f "$err"
+    jq -r '.[]?' <<<"$out" | while read -r k; do
         if [[ $k == */ ]]; then list "$1$k"; else echo "$1$k"; fi
     done
 }
 echo '{}' >"$shm/have.json"
 list "" | while read -r p; do
-    bao kv get -mount="$kv" -format=json "$p" 2>/dev/null | jq '.data.data // {}' >"$shm/one.json" || echo '{}' >"$shm/one.json"
+    if bao kv get -mount="$kv" -format=json "$p" >"$shm/raw.json" 2>"$shm/get.err"; then
+        jq '.data.data // {}' "$shm/raw.json" >"$shm/one.json"
+    else
+        [[ ! -s $shm/get.err ]] || grep -q 'No value found' "$shm/get.err" || echo "$p" >>"$shm/readfail"
+        echo '{}' >"$shm/one.json"
+    fi
     jq --arg p "$p" --slurpfile d "$shm/one.json" '. + {($p): $d[0]}' "$shm/have.json" >"$shm/have.next"
     mv "$shm/have.next" "$shm/have.json"
 done
-rm -f "$shm/one.json"
+rm -f "$shm/one.json" "$shm/raw.json" "$shm/get.err"
+if [[ -s $shm/readfail ]]; then
+    sed 's/^/seed: could not read /' "$shm/readfail" >&2
+    exit 1
+fi
 
 same_values() { # values shared by two or more fields (8+ chars), named by reference
     jq -r '
@@ -159,23 +180,32 @@ if jq -e '.also_diff | length > 0' "$shm/want.json" >/dev/null; then
     exit 1
 fi
 jq -r '.retired[] | "RETIRED \(if .field then "\(.path)#\(.field)" else .path end)"' "$shm/want.json"
-for p in $(jq -r '.want | keys[]' "$shm/want.json"); do
-    # kv put replaces the whole path, so start from what KV holds: retired and unmapped fields stay as
-    # they are. A retired field that did not read back (gone, or a failed read) would be dropped, so
-    # refuse the path. OpenBao is the source of truth now, so a value that differs from its source is
-    # not replaced unless SEED_OVERWRITE=1.
-    jq --arg p "$p" --argjson force "$([[ ${SEED_OVERWRITE:-} == 1 ]] && echo true || echo false)" \
-        --slurpfile have "$shm/have.json" '
-        ($have[0][$p] // {}) as $cur
-        | .want[$p] as $w
-        | [.retired[] | select(.path == $p and .field) | .field] as $old
-        | [$old[] | select(. as $k | $cur | has($k) | not)] as $lost
+# Plan every path before writing any, so a refusal leaves KV untouched. kv put replaces the whole
+# path, so each body starts from what KV holds: retired and unmapped fields stay as they are. A
+# retired field that did not read back would be dropped, so its path is refused. OpenBao is the
+# source of truth now, so a value that differs from its source is replaced only on a path named in
+# SEED_OVERWRITE (comma-separated).
+jq --arg ow "${SEED_OVERWRITE:-}" --slurpfile have "$shm/have.json" '
+    ($ow | split(",") | map(select(. != ""))) as $named
+    | .want as $W | .retired as $R | $have[0] as $H
+    | [$named[] | select(. as $p | $W | has($p) | not)] as $bad
+    | if ($bad | length) > 0 then error("seed: SEED_OVERWRITE names path(s) not in the map: \($bad | join(", "))") else . end
+    | [$W | to_entries[] | .key as $p | .value as $w | ($H[$p] // {}) as $cur
+        | [$R[] | select(.path == $p and .field) | .field | select(. as $k | $cur | has($k) | not)] as $lost
         | [$w | to_entries[] | select(.key as $k | .value as $v | ($cur | has($k)) and $cur[$k] != $v) | .key] as $diff
-        | if ($lost | length) > 0 then error("seed: refusing to write \($p): retired field(s) not in KV: \($lost | join(", "))")
-          elif ($diff | length) > 0 and ($force | not) then
-            error("seed: refusing to write \($p): would replace field(s) that differ in KV: \($diff | join(", ")) (SEED_OVERWRITE=1 replaces them)")
-          else $cur + $w end
-    ' "$shm/want.json" >"$shm/put.json"
+        | {path: $p, put: ($cur + $w),
+           refuse: (if ($lost | length) > 0 then "retired field(s) not in KV: \($lost | join(", "))"
+                    elif ($diff | length) > 0 and ($named | index($p) | not) then
+                        "would replace field(s) that differ in KV: \($diff | join(", ")) (SEED_OVERWRITE=\($p) replaces them)"
+                    else null end)}]
+' "$shm/want.json" >"$shm/plan.json"
+if jq -e 'any(.[]; .refuse)' "$shm/plan.json" >/dev/null; then
+    jq -r '.[] | select(.refuse) | "seed: refusing to write \(.path): \(.refuse)"' "$shm/plan.json" >&2
+    echo "seed: nothing written" >&2
+    exit 1
+fi
+for p in $(jq -r '.[].path' "$shm/plan.json"); do
+    jq --arg p "$p" '.[] | select(.path == $p) | .put' "$shm/plan.json" >"$shm/put.json"
     if jq -e --arg p "$p" --slurpfile w "$shm/put.json" '.[$p] == $w[0]' "$shm/have.json" >/dev/null; then
         echo "SAME $p"
     else

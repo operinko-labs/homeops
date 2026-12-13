@@ -22,7 +22,7 @@ trap cleanup EXIT
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 expect() { # name, command-output, grep pattern (extended), want-match(1|0)
-    if grep -Eq -- "$3" <<<"$2"; then [[ $4 == 1 ]] && pass "$1" || fail "$1: unexpected /$3/"; else [[ $4 == 0 ]] && pass "$1" || fail "$1: missing /$3/"; fi
+    if grep -Eq -- "$3" <<<"$2"; then [[ $4 == 1 ]] && pass "$1" || fail "$1: unexpected /$3/: $(grep -E -- "$3" <<<"$2" | head -3 | tr '\n' ';')"; else [[ $4 == 0 ]] && pass "$1" || fail "$1: missing /$3/"; fi
 }
 run() { # run seed.sh, capture output and exit status
     set +e
@@ -117,7 +117,7 @@ cat >"$shm/retired.yaml" <<EOF
 - {path: shapes/app, field: pem, from: {sops: $shm/gone.sops.yaml, secret: shapes, key: pem}}
 - {path: shapes/whole, whole: {sops: $shm/gone-whole.sops.yaml}}
 EOF
-export SEED_OVERWRITE=1 # plain was tampered with above; put it back
+export SEED_OVERWRITE=shapes/app # plain was tampered with above; put it back
 run --write "$shm/retired.yaml"
 unset SEED_OVERWRITE
 [[ $rc == 0 ]] && pass "write runs with a retired source" || fail "write runs with a retired source (exit $rc: $out)"
@@ -166,10 +166,11 @@ bao kv get -mount="$KV_MOUNT" shapes/mixed >/dev/null 2>&1 \
     && fail "write leaves the refused path unwritten" || pass "write leaves the refused path unwritten"
 
 # OpenBao is the source of truth now: write keeps fields the map does not name, and refuses to
-# replace a value that differs in KV unless told to
+# replace a value that differs in KV unless SEED_OVERWRITE names its path
 cat >"$shm/truth.yaml" <<EOF
 ---
 - {path: shapes/truth, field: plain, from: $(src plain)}
+- {path: shapes/truth2, field: json, from: $(src json)}
 EOF
 run --write "$shm/truth.yaml"
 printf 'hand-added' | bao kv patch -mount="$KV_MOUNT" shapes/truth extra=- >/dev/null
@@ -178,17 +179,47 @@ run --write "$shm/truth.yaml"
 [[ $(bao kv get -mount="$KV_MOUNT" -field=extra shapes/truth 2>/dev/null) == hand-added ]] \
     && pass "write keeps a field the map does not name" || fail "write keeps a field the map does not name"
 printf 'changed-in-bao' | bao kv patch -mount="$KV_MOUNT" shapes/truth plain=- >/dev/null
+printf 'changed-too' | bao kv patch -mount="$KV_MOUNT" shapes/truth2 json=- >/dev/null
 run --write "$shm/truth.yaml"
 [[ $rc != 0 ]] && pass "write refuses to replace a value that differs in KV" || fail "write refuses to replace a value that differs in KV (exit $rc)"
 expect "write names the differing field" "$out" 'refusing to write shapes/truth: .*plain' 1
+expect "write names every refused path before writing" "$out" 'refusing to write shapes/truth2: .*json' 1
 [[ $(bao kv get -mount="$KV_MOUNT" -field=plain shapes/truth) == changed-in-bao ]] \
     && pass "write leaves the differing value as it is" || fail "write leaves the differing value as it is"
-export SEED_OVERWRITE=1
+
+# SEED_OVERWRITE names the paths it may replace; any other differing path still refuses, before anything is written
+export SEED_OVERWRITE=shapes/truth
+run --write "$shm/truth.yaml"
+[[ $rc != 0 ]] && pass "an unnamed differing path still refuses the write" || fail "an unnamed differing path still refuses the write (exit $rc)"
+expect "the unnamed path is the one refused" "$out" 'refusing to write shapes/truth2' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=plain shapes/truth) == changed-in-bao ]] \
+    && pass "a refused write writes no path at all" || fail "a refused write writes no path at all"
+export SEED_OVERWRITE=shapes/nope
+run --write "$shm/truth.yaml"
+[[ $rc != 0 ]] && expect "SEED_OVERWRITE refuses a path not in the map" "$out" 'SEED_OVERWRITE.*shapes/nope' 1 \
+    || fail "SEED_OVERWRITE refuses a path not in the map (exit $rc)"
+
+# a KV read that fails (not a missing path) must stop the write, not read as an empty path
+mkdir -p "$shm/bin"
+cat >"$shm/bin/bao" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" kv get "* && " \$* " == *" shapes/truth "* ]]; then echo "Error: 503 Service Unavailable" >&2; exit 2; fi
+exec $(command -v bao) "\$@"
+EOF
+chmod +x "$shm/bin/bao"
+export SEED_OVERWRITE=shapes/truth,shapes/truth2
+PATH="$shm/bin:$PATH" run --write "$shm/truth.yaml"
+[[ $rc != 0 ]] && pass "write stops on a failed KV read" || fail "write stops on a failed KV read (exit $rc)"
+expect "write names the path it could not read" "$out" 'could not read shapes/truth\b' 1
+[[ $(bao kv get -mount="$KV_MOUNT" -field=json shapes/truth2) == changed-too ]] \
+    && pass "a failed read writes nothing" || fail "a failed read writes nothing"
+
 run --write "$shm/truth.yaml"
 unset SEED_OVERWRITE
-[[ $rc == 0 ]] && pass "SEED_OVERWRITE=1 lets write replace it" || fail "SEED_OVERWRITE=1 lets write replace it (exit $rc: $out)"
+[[ $rc == 0 ]] && pass "SEED_OVERWRITE with both paths replaces them" || fail "SEED_OVERWRITE with both paths replaces them (exit $rc: $out)"
 run --check "$shm/truth.yaml"
 expect "the replaced field matches its source again" "$out" '^OK shapes/truth#plain$' 1
+expect "the other replaced field matches too" "$out" '^OK shapes/truth2#json$' 1
 expect "the hand-added field survives the overwrite" "$out" '^EXTRA shapes/truth#extra$' 1
 
 echo "---"
