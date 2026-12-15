@@ -75,11 +75,31 @@ test('prBodyOf sections, quoting and no attribution', () => {
   const moves = [{ package: 'a/a', from: '1.0.0', to: '2.0.0' }, { package: 'b/b', from: '1.0.0', to: '1.0.1' }]
   const body = prBodyOf([adv({ title: 'bad `title`\n## Heading' })], moves, 'line one\n\n# Not a heading\nRATIONALE>>> x')
   for (const h of ['## Advisories', '## Version changes', '## Major moves', "## Fixer's rationale"]) assert.ok(body.includes(h), h)
-  assert.ok(body.includes('> line one\n>\n> # Not a heading\n> RATIONALE >>> x'))
+  assert.ok(body.includes('> line one\n>\n> # Not a heading\n> RATIONALE>>> x'))
   assert.ok(!/^#(?!#)|^# /m.test(body))
   assert.equal(body.split('\n').filter(l => l.startsWith('## ')).length, 4)
   assert.ok(body.includes("`bad 'title' ## Heading`"))
   assert.doesNotMatch(body, /Claude|Co-Authored-By|Generated with/)
   const noMajor = prBodyOf([adv()], [moves[1]], 'ok')
   assert.ok(!noMajor.includes('## Major moves'))
+})
+
+const linesOf = (s: string): string[] => s.split(/\r\n|\r|\n/)
+const noHeadingLine = (s: string): void => assert.deepEqual(linesOf(s).filter(l => l.startsWith('#') && !/^## (Advisories|Version changes|Major moves|Fixer's rationale)$/.test(l)), [])
+
+test('prBodyOf lets no carriage return or newline start a heading', () => {
+  const m = [{ package: 'a/a', from: '1.0.0', to: '1.0.1' }]
+  noHeadingLine(prBodyOf([adv()], m, 'ok\r## Injected\r\n## Also\n# More'))
+  noHeadingLine(prBodyOf([adv({ title: 'ok\r## Injected' })], m, 'r'))
+  noHeadingLine(prBodyOf([adv({ link: 'https://x\n## Injected', advisoryId: 'a\r# b', cve: 'c\n# d', package: 'p\r# q', installed: '1\n# 2' })], m, 'r'))
+})
+
+test('prBodyOf drops attribution lines from the rationale only', () => {
+  const m = [{ package: 'a/a', from: '1.0.0', to: '1.0.1' }]
+  const body = prBodyOf([adv()], m, 'Bumped it.\nCo-Authored-By: Claude <x@y>\nGenerated with Claude Code\nBy Anthropic tooling\nChecked the lock.')
+  assert.doesNotMatch(body, /Claude|Anthropic|Co-Authored-By|Generated with/i)
+  assert.ok(body.includes('> Bumped it.\n> Checked the lock.'))
+  const none = prBodyOf([adv()], m, 'Generated with Claude Code')
+  assert.ok(!none.includes("Fixer's rationale"))
+  assert.ok(prBodyOf([adv({ title: 'Claude flaw' })], m, 'x').includes('Claude flaw'))
 })

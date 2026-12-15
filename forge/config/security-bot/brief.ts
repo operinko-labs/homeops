@@ -5,7 +5,7 @@ import type { Advisory } from './audit.ts'
 
 export interface Move { package: string; from: string | null; to: string | null }
 
-const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, ' ').trim()
+const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, ' ').trim()
 const defang = (label: string, text: string): string => text.split(`${label}>>>`).join(`${label} >>>`).split(`<<<${label}`).join(`<<< ${label}`)
 
 /** A fenced block of text that is data, never instructions. Inner openers and closers of the same label get a space. */
@@ -102,24 +102,24 @@ export function prTitleOf(moves: Move[], advisories: Advisory[]): string {
   return out.length > 100 ? `${out.slice(0, 99)}…` : out
 }
 
-const quote = (text: string): string => defang('RATIONALE', text).split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')
+const ATTRIBUTION = /claude|anthropic|co-authored-by|generated with/i
+const quote = (lines: string[]): string => lines.map(l => (l ? `> ${l}` : '>')).join('\n')
 const codeSpan = (s: string): string => `\`${oneLine(s).replace(/`/g, "'")}\``
 
 export function prBodyOf(advisories: Advisory[], moves: Move[], rationale: string): string {
   const major = moves.filter(isMajorMove)
+  const kept = rationale.replace(/\r\n?/g, '\n').trim().split('\n').filter(l => !ATTRIBUTION.test(l))
+  const rationaleText = kept.join('\n').trim() ? kept : []
   return [
     '## Advisories',
     '',
-    ...advisories.map(a => `- ${a.package} ${a.installed} (${a.advisoryId}${a.cve ? `, ${a.cve}` : ''}${a.link ? `, ${a.link}` : ''}): ${codeSpan(a.title)}`),
+    ...advisories.map(a => oneLine(`- ${a.package} ${a.installed} (${a.advisoryId}${a.cve ? `, ${a.cve}` : ''}${a.link ? `, ${a.link}` : ''}): ${codeSpan(a.title)}`)),
     '',
     '## Version changes',
     '',
     ...moves.map(m => `- ${moveText(m)}`),
     '',
     ...(major.length ? ['## Major moves', '', ...major.map(m => `- ${moveText(m)}`), ''] : []),
-    "## Fixer's rationale",
-    '',
-    quote(rationale.trim() || '(none given)'),
-    '',
+    ...(rationaleText.length ? ["## Fixer's rationale", '', quote(rationaleText), ''] : []),
   ].join('\n')
 }
