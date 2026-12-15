@@ -14,7 +14,7 @@ spec:
   url: https://github.com/connorgallopo/Tracearr
   ref:
     # renovate: datasource=github-releases depName=connorgallopo/Tracearr
-    tag: v3.3.0
+    tag: v3.3.3
   ignore: |
     /*
     !/docker/helm/
