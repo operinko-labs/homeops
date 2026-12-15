@@ -15,7 +15,7 @@ cache:
   # runner still runs its own proxy, which hands jobs ACTIONS_CACHE_URL. If the
   # server is down, cache steps miss and the jobs carry on.
   external_server: "http://192.168.7.31:4001/"
-  secret: "{{ runner_cache_secret }}"
+  secret: {{ runner_cache_secret | tojson }}
 container:
   # "" = the runner creates a network per job (service containers resolve by
   # name) and removes it when the job ends; weekly docker-prune catches strays

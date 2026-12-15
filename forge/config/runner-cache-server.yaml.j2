@@ -4,4 +4,4 @@ cache:
   # runner1's internal cache server used this directory; its entries carry over.
   dir: /root/.cache/actcache
   port: 4001
-  secret: "{{ runner_cache_secret }}"
+  secret: {{ runner_cache_secret | tojson }}
