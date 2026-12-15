@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -36,25 +36,92 @@ export function phpPlatformFailures(checkPlatformJson: string): string[] {
     .map(r => `${r.name} ${r.version ?? 'missing'} does not satisfy ${r.failed_requirement?.constraint ?? 'its requirement'}`)
 }
 
+export const LOCK_HOSTS = ['api.github.com', 'github.com', 'codeload.github.com', 'git.drupalcode.org', 'ftp.drupal.org', 'registry.npmjs.org']
+
+function urlHost(url: string): string | null {
+  const scp = /^[\w.-]+@([\w.-]+):/.exec(url)
+  if (scp) return scp[1]
+  try { return new URL(url).hostname } catch { return null }
+}
+
+export function lockProblem(lockBefore: any, lockAfter: any): string | null {
+  const all = (l: any): any[] => [...(l?.packages ?? []), ...(l?.['packages-dev'] ?? [])]
+  const before = new Map(all(lockBefore).map(p => [p.name, p]))
+  for (const p of all(lockAfter)) {
+    const b = before.get(p.name)
+    if (b && b.version === p.version) {
+      if (!isDeepStrictEqual(b, p)) return `locked package "${p.name}" changed without a version change`
+      continue
+    }
+    for (const u of [p.dist?.url, p.source?.url]) {
+      if (u == null) continue
+      const host = typeof u === 'string' ? urlHost(u) : null
+      if (!host || !LOCK_HOSTS.includes(host)) return `locked package "${p.name}" uses a URL host that is not allowed`
+    }
+    if (!isDeepStrictEqual(p.extra?.patches, b?.extra?.patches)) return `locked package "${p.name}" carries patches`
+    if (!b && p.type === 'composer-plugin') return `new locked package "${p.name}" is a composer plugin`
+    if (b && b.type !== p.type) return `locked package "${p.name}" changed type`
+  }
+  return null
+}
+
+const MAX_BYTES = 5 * 1024 * 1024
+const FILES = ['composer.json', 'composer.lock']
+// Fixed reason texts only: the files come from the model's work dir and are untrusted.
+function fileProblem(dir: string, name: string): string | null {
+  try {
+    const st = lstatSync(join(dir, name))
+    if (!st.isFile()) return `${name} in the fixer's work dir is not a regular file.`
+    if (st.size > MAX_BYTES) return `${name} in the fixer's work dir is too large.`
+  } catch {
+    return `${name} in the fixer's work dir is not a regular file.`
+  }
+  return null
+}
+
+export function importComposerFiles(modelRepo: string, gateRepo: string): string | null {
+  for (const f of FILES) { const p = fileProblem(modelRepo, f); if (p) return p }
+  try {
+    for (const f of FILES) copyFileSync(join(modelRepo, f), join(gateRepo, f))
+  } catch {
+    return 'Copying the fixer\'s composer files failed.'
+  }
+  return null
+}
+
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
 const NO_RUN = ['--no-plugins', '--no-scripts']
 
+// repoDir must be secbot's own checkout at baseRef (a full SHA); never the model's clone.
 export function runGate(repoDir: string, baseRef: string, run: GateRunner): GateResult {
+  if (!/^[0-9a-f]{40}$/.test(baseRef)) return { ok: false, reasons: ['Base ref is not a full commit SHA.'] }
+  if (git(repoDir, 'rev-parse', 'HEAD').trim() !== baseRef) return { ok: false, reasons: ['Gate checkout is not at the base commit.'] }
   const reasons: string[] = []
   const lines = (s: string) => s.split('\n').filter(Boolean)
-  const changed = [...lines(git(repoDir, 'diff', '--name-only', baseRef)), ...lines(git(repoDir, 'ls-files', '--others', '--exclude-standard'))]
+  const changed = [...lines(git(repoDir, 'diff', '--name-only', '--no-renames', baseRef, '--')), ...lines(git(repoDir, 'ls-files', '--others', '--exclude-standard'))]
   const fp = filesProblem(changed)
   if (fp) reasons.push(fp)
 
-  try {
-    const before = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.json`))
-    const after = JSON.parse(readFileSync(join(repoDir, 'composer.json'), 'utf8'))
-    const lockAfter = JSON.parse(readFileSync(join(repoDir, 'composer.lock'), 'utf8'))
-    const cp = composerJsonProblem(before, after, lockAfter)
-    if (cp) reasons.push(cp)
-  } catch (e) {
-    reasons.push(`composer.json or composer.lock unreadable: ${(e as Error).message}`)
+  const read = (name: string): any => {
+    const p = fileProblem(repoDir, name)
+    if (p) { reasons.push(p); return undefined }
+    try { return JSON.parse(readFileSync(join(repoDir, name), 'utf8')) } catch { reasons.push(`${name} is not valid JSON.`); return undefined }
   }
+  const after = read('composer.json'), lockAfter = read('composer.lock')
+  if (after !== undefined && lockAfter !== undefined) {
+    try {
+      const before = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.json`))
+      const lockBefore = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.lock`))
+      const cp = composerJsonProblem(before, after, lockAfter)
+      if (cp) reasons.push(cp)
+      const lp = lockProblem(lockBefore, lockAfter)
+      if (lp) reasons.push(lp)
+    } catch {
+      reasons.push('Base composer.json or composer.lock is unreadable.')
+    }
+  }
+  // Model-written repositories or URLs must never be fetched: no composer run after a static failure.
+  if (reasons.length) return { ok: false, reasons }
 
   const step = (image: 'site' | 'php84', label: string, args: string[]) => {
     const r = run.exec(image, [...args, ...NO_RUN])
