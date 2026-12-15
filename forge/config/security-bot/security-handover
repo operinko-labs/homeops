@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Hands a security-bot work directory to the claude user before the Claude stages, or back to secbot before cleanup.
+# Usage: security-handover <workdir> <claude|secbot>   (root runs it through sudo; only paths inside the work root)
+set -euo pipefail
+
+root=/var/lib/security-bot/work
+
+if [[ $# -ne 2 ]]; then
+    echo "usage: security-handover <workdir> <claude|secbot>" >&2
+    exit 2
+fi
+case "$2" in
+    claude | secbot) owner=$2 ;;
+    *)
+        echo "security-handover: the owner must be claude or secbot" >&2
+        exit 2
+        ;;
+esac
+# Resolve first, so ".." and symlinks can't walk out of the work root.
+dir=$(realpath -e -- "$1" 2>/dev/null) || {
+    echo "security-handover: the work directory does not exist" >&2
+    exit 2
+}
+if [[ "$dir" != "$root"/* ]]; then
+    echo "security-handover: the work directory must be inside $root/" >&2
+    exit 2
+fi
+
+# -P and --no-dereference: links inside the tree are changed themselves, never followed.
+exec chown -R -P --no-dereference -- "$owner:" "$dir"
