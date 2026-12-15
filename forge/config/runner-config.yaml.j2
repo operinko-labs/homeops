@@ -10,6 +10,12 @@ runner:
     - "linux-amd64:docker://node:22-bookworm"
 cache:
   enabled: true
+  # One cache for both runners: the standalone cache server on forgejo-runner1
+  # (forgejo-runner-cache.service, config runner-cache-server.yaml.j2). Each
+  # runner still runs its own proxy, which hands jobs ACTIONS_CACHE_URL. If the
+  # server is down, cache steps miss and the jobs carry on.
+  external_server: "http://192.168.7.31:4001/"
+  secret: "{{ runner_cache_secret }}"
 container:
   # "" = the runner creates a network per job (service containers resolve by
   # name) and removes it when the job ends; weekly docker-prune catches strays

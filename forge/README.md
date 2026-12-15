@@ -5,7 +5,7 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 | Host | VMID | IP | Role |
 |---|---|---|---|
 | forgejo | 130 | 192.168.7.30 | Forgejo (native, SQLite), HTTP :3000, SSH :22 |
-| forgejo-runner1 | 131 | 192.168.7.31 | forgejo-runner + Docker CE |
+| forgejo-runner1 | 131 | 192.168.7.31 | forgejo-runner + Docker CE, and the Actions cache server both runners share (`forgejo-runner-cache.service`, :4001) |
 | forgejo-runner2 | 132 | 192.168.7.32 | forgejo-runner + Docker CE |
 | edge | 120 | 192.168.0.5 | Traefik + lego (TLS termination, LAN proxy hosts, :22 stream to Forgejo), WG peer to VPS, dashboard at `edge.vaderrp.com/dashboard/` |
 | agy-runner | 133 | 192.168.7.33 | forgejo-runner in host mode (label `agy`, user `runner`) + agy CLI, for `agy-reviewer` PR reviews (see [agy reviewer](#agy-reviewer)) |
@@ -13,6 +13,7 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 - `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-edge` — idempotent config pushes
 - `bash forge/edge-smoke.sh 192.168.0.5 --wan` (from WSL) — checks every edge route, the dashboard, the :22 stream, the certificates and that the public path only reaches Forgejo
 - `just forge setup` — Forgejo API-level state (org creation, migration of the GitHub repos allowlisted in `setup-forgejo.sh`, push mirrors, Actions secrets)
+- **Actions cache:** one cache for runners 1 and 2. `apply-runner 1` runs `forgejo-runner cache-server` as `forgejo-runner-cache.service` on runner1 (`/root/.cache/actcache`, port 4001, `config/runner-cache-server.yaml.j2`). Both runners point `cache.external_server` at it. They share `runner_cache_secret` from `kv/infra/forge`, and the server answers 403 without it. A cache server restart doesn't touch running jobs. While it is down, cache steps miss and jobs carry on.
 - `apply-runner` also installs a weekly `docker-prune.timer` (`docker system prune -af --volumes`, Sun 04:00) on each runner; without it CI leftovers fill the LXC's ZFS refquota and jobs fail with "disk quota exceeded".
 - Provisioning: community-scripts (`ct/forgejo.sh`, `ct/forgejo-runner.sh`) run on meanie; re-provisioning = script + apply. The edge LXC is a plain `pct create` from the Alpine template (unprivileged, `vmbr0`, 192.168.0.5/24 with MAC `BC:24:11:83:03:37`, `rpool-zfs` 4G, 512M), then `apk add openssh tar curl logrotate libcap-utils ca-certificates`, sshd on `Port 2222`, root `authorized_keys`, and `just forge apply-edge`.
 - Manual state not covered here (one-off CLI/API/UI steps, not re-run by `just forge setup`):
@@ -178,8 +179,8 @@ they got.
 Not automated for Forgejo and the runners (Renovate doesn't see those LXC binaries). The edge LXC's Traefik and lego are pinned in `forge/config/edge/versions.env`, which Renovate does bump; run `just forge apply-edge` after merging. Last done 2026-10-21: Forgejo 16.0.2 → 17.0.0, runners 13.0.0 → 13.2.0.
 
 - **Forgejo:** `pct snapshot 130 pre-forgejo-<ver>` on meanie (the rollback — the first start migrates the SQLite DB, so the old binary can't simply be put back), download `forgejo-<ver>-linux-amd64` + `.sha256` + `.asc` from the Codeberg release, check both (key `EB114F5E6C0DC2BCDD183550A4B61A2DC5923710`), then `systemctl stop forgejo`, install as `/opt/forgejo/forgejo-<ver>`, repoint the `/opt/forgejo/forgejo` symlink, start, and wait for `/api/healthz`. Migrations are logged as `Migration[...]` in the journal.
-- **Runners:** same binary + `.sha256` + `.asc` pattern from `code.forgejo.org/forgejo/runner/releases/download/v<ver>/`, replacing `/usr/local/bin/forgejo-runner`. Restart only when `docker ps --filter name=FORGEJO-ACTIONS-TASK` is empty: the config has no `shutdown_timeout`, so a restart cancels running jobs. The in-cluster runner (`kubernetes/apps/actions-runner-system/forgejo-runner`) is an image tag Renovate bumps.
-- The `/usr/bin/update` community-script helpers on the LXCs would also work, but they fetch and run a remote script unpinned; the manual path above is verified.
+- **Runners:** bump `RUNNER_VERSION` in `apply-runner.sh` and `apply-agy-runner.sh`, then `just forge apply-runner 1`, `apply-runner 2` and `apply-agy-runner`. They download the binary, `.sha256` and `.asc` from `code.forgejo.org/forgejo/runner/releases/download/v<ver>/`, check both and replace `/usr/local/bin/forgejo-runner`. Restart only when `docker ps --filter name=FORGEJO-ACTIONS-TASK` is empty: the config has no `shutdown_timeout`, so a restart cancels running jobs. The in-cluster runner (`kubernetes/apps/actions-runner-system/forgejo-runner`) is an image tag Renovate bumps.
+- Don't use the `/usr/bin/update` community-script helpers on the LXCs, or `update-apps.sh` on meanie, which runs them all. They fetch and run a remote script unpinned and install whichever release is newest by date. On 2026-12-12 `update-apps.sh` swapped runners 1/2 from 13.2.0 to 12.13.3, and Forgejo from 17.0.0 to 17.0.3 as a plain binary over the symlink. The runners were put back on 13.2.0 on 2026-12-15. `update-lxcs.sh`, the weekly cron, only runs apt and is fine.
 
 ## New repos
 

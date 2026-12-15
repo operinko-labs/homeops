@@ -1,0 +1,7 @@
+# Standalone cache server on forgejo-runner1 (forgejo-runner-cache.service), shared by both
+# runners through cache.external_server in runner-config.yaml.j2. Requests without the secret get a 403.
+cache:
+  # runner1's internal cache server used this directory; its entries carry over.
+  dir: /root/.cache/actcache
+  port: 4001
+  secret: "{{ runner_cache_secret }}"

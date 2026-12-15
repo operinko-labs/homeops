@@ -4,7 +4,7 @@
 # only through `sudo -u agy /usr/local/bin/agy-review`). Pass FORGEJO_RUNNER_TOKEN (an org-scope token) to register.
 set -euo pipefail
 STAGING="$(cd "$(dirname "$0")" && pwd)"
-RUNNER_VERSION=13.2.0  # keep equal to forgejo-runner1/2 (forge/README.md "Upgrades")
+RUNNER_VERSION=13.2.0  # keep equal to apply-runner.sh (forge/README.md "Upgrades")
 FORGEJO_KEY=EB114F5E6C0DC2BCDD183550A4B61A2DC5923710
 CHANGED=()
 RESTART=()  # only runner binary/config/unit/registration changes restart it: a restart kills a running review
