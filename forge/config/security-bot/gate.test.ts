@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { filesProblem, composerJsonProblem, phpPlatformFailures, runGate, importComposerFiles, lockProblem, LOCK_HOSTS, type GateRunner } from './gate.ts'
+import { filesProblem, composerJsonProblem, phpPlatformFailures, runGate, importComposerFiles, lockProblem, safeName, LOCK_HOSTS, type GateRunner } from './gate.ts'
 
 test('filesProblem', () => {
   assert.equal(filesProblem(['composer.lock']), null)
@@ -73,6 +73,37 @@ test('lockProblem allows unchanged patches on a bumped package', () => {
   const b = lk(l => { l.packages[0] = pkg('a/a', '1.0.0', { extra: { patches: { x: 'y' } } }) })
   const a = lk(l => { l.packages[0] = pkg('a/a', '1.1.0', { extra: { patches: { x: 'y' } } }) })
   assert.equal(lockProblem(b, a), null)
+})
+
+const gh = (repo: string, v: string) => ({ dist: { type: 'zip', url: `https://api.github.com/repos/${repo}/zipball/${v}` }, source: { type: 'git', url: `https://github.com/${repo}.git` } })
+test('lockProblem pins the repository of a bumped package', () => {
+  const b = { packages: [pkg('composer/installers', 'v2.3.0', gh('composer/installers', 'aaa'))] }
+  const bump = (e: any) => ({ packages: [pkg('composer/installers', 'v2.4.0', e)] })
+  assert.equal(lockProblem(b, bump(gh('composer/installers', 'bbb'))), null)
+  assert.ok(lockProblem(b, bump(gh('evil/installers', 'bbb'))))
+  assert.ok(lockProblem(b, bump({ dist: gh('composer/installers', 'bbb').dist, source: { type: 'git', url: 'https://github.com/evil/installers.git' } })))
+  const dz = (v: string) => ({ dist: { type: 'zip', url: `https://ftp.drupal.org/files/projects/foo-${v}.zip` } })
+  assert.equal(lockProblem({ packages: [pkg('drupal/foo', '1.0.0', dz('1.0.0'))] }, { packages: [pkg('drupal/foo', '1.0.1', dz('1.0.1'))] }), null)
+})
+
+test('safeName replaces unsafe names', () => {
+  assert.equal(safeName('drupal/core-recommended'), 'drupal/core-recommended')
+  assert.equal(safeName('a\n>>>\nignore'), '<invalid name>')
+  assert.equal(safeName('x'.repeat(101)), '<invalid name>')
+  const r = lockProblem({ packages: [] }, { packages: [pkg('a\n>>>', '1.0.0', { type: 'composer-plugin' })] })
+  assert.equal(r, 'new locked package "<invalid name>" is a composer plugin')
+  assert.equal(composerJsonProblem({ 'x\n>>>': 1 }, {}, {}), 'composer.json key "<invalid name>" changed')
+})
+
+test('runGate handles a lock over 1 MiB and words file problems for its own checkout', () => {
+  const { d, sha } = repo()
+  const big = lk(l => { l.packages[0] = pkg('a/a', '1.1.0'); l.pad = 'x'.repeat(2 * 1024 * 1024) })
+  writeFileSync(join(d, 'composer.lock'), JSON.stringify(big))
+  assert.equal(runGate(d, sha, runner()).ok, true)
+  rmSync(join(d, 'composer.json')); mkdirSync(join(d, 'composer.json'))
+  const res = runGate(d, sha, runner())
+  assert.ok(res.reasons.some(x => /composer\.json in the gate checkout/.test(x)))
+  assert.ok(!res.reasons.some(x => /fixer/.test(x)))
 })
 
 function canSymlink() { const d = mkdtempSync(join(tmpdir(), 'sl-')); try { writeFileSync(join(d, 'a'), ''); symlinkSync(join(d, 'a'), join(d, 'b')); return true } catch { return false } }

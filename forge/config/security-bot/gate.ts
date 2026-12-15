@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, lstatSync, readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -9,10 +9,15 @@ export interface GateRunner { exec(image: 'site' | 'php84', args: string[]): { c
 const ALLOWED_FILES = new Set(['composer.json', 'composer.lock'])
 const FREE_KEYS = new Set(['require', 'conflict'])
 
+// Names from the model's files end up in reasons that go into prompts: keep them to a safe charset.
+export function safeName(n: unknown): string {
+  return typeof n === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(n) ? n : '<invalid name>'
+}
+
 export function filesProblem(changed: string[]): string | null {
   if (!changed.length) return 'no changes'
   const bad = changed.filter(f => !ALLOWED_FILES.has(f))
-  return bad.length ? `files outside composer.json and composer.lock changed: ${bad.join(', ')}` : null
+  return bad.length ? `files outside composer.json and composer.lock changed: ${bad.map(safeName).join(', ')}` : null
 }
 
 // Only require/conflict may change: any other key can run code in site CI (plugins, scripts, patches) or pull code from elsewhere.
@@ -20,12 +25,12 @@ export function composerJsonProblem(before: any, after: any, lockAfter: any): st
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])
   for (const k of keys) {
     if (FREE_KEYS.has(k)) continue
-    if (!isDeepStrictEqual(before?.[k], after?.[k])) return `composer.json key "${k}" changed`
+    if (!isDeepStrictEqual(before?.[k], after?.[k])) return `composer.json key "${safeName(k)}" changed`
   }
   const oldReq = before?.require ?? {}, newReq = after?.require ?? {}
   const locked = new Set([...(lockAfter?.packages ?? []), ...(lockAfter?.['packages-dev'] ?? [])].map((p: any) => p.name))
-  for (const name of Object.keys(oldReq)) if (!(name in newReq)) return `require entry "${name}" was removed`
-  for (const name of Object.keys(newReq)) if (!(name in oldReq) && !locked.has(name)) return `new require entry "${name}" is not in composer.lock`
+  for (const name of Object.keys(oldReq)) if (!(name in newReq)) return `require entry "${safeName(name)}" was removed`
+  for (const name of Object.keys(newReq)) if (!(name in oldReq) && !locked.has(name)) return `new require entry "${safeName(name)}" is not in composer.lock`
   return null
 }
 
@@ -44,52 +49,83 @@ function urlHost(url: string): string | null {
   try { return new URL(url).hostname } catch { return null }
 }
 
+// Everything but the last path segment (the version or commit part of a dist URL).
+function distBase(url: unknown): string | null {
+  if (typeof url !== 'string') return null
+  try { const u = new URL(url); return u.origin + u.pathname.replace(/[^/]*$/, '') } catch { return url }
+}
+
 export function lockProblem(lockBefore: any, lockAfter: any): string | null {
   const all = (l: any): any[] => [...(l?.packages ?? []), ...(l?.['packages-dev'] ?? [])]
   const before = new Map(all(lockBefore).map(p => [p.name, p]))
   for (const p of all(lockAfter)) {
     const b = before.get(p.name)
     if (b && b.version === p.version) {
-      if (!isDeepStrictEqual(b, p)) return `locked package "${p.name}" changed without a version change`
+      if (!isDeepStrictEqual(b, p)) return `locked package "${safeName(p.name)}" changed without a version change`
       continue
     }
     for (const u of [p.dist?.url, p.source?.url]) {
       if (u == null) continue
       const host = typeof u === 'string' ? urlHost(u) : null
-      if (!host || !LOCK_HOSTS.includes(host)) return `locked package "${p.name}" uses a URL host that is not allowed`
+      if (!host || !LOCK_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" uses a URL host that is not allowed`
     }
-    if (!isDeepStrictEqual(p.extra?.patches, b?.extra?.patches)) return `locked package "${p.name}" carries patches`
-    if (!b && p.type === 'composer-plugin') return `new locked package "${p.name}" is a composer plugin`
-    if (b && b.type !== p.type) return `locked package "${p.name}" changed type`
+    if (b) {
+      if ((b.source?.url != null || p.source?.url != null) && b.source?.url !== p.source?.url) return `locked package "${safeName(p.name)}" changed its source repository`
+      if ((b.dist?.url != null || p.dist?.url != null) && distBase(b.dist?.url) !== distBase(p.dist?.url)) return `locked package "${safeName(p.name)}" changed its dist repository`
+    }
+    if (!isDeepStrictEqual(p.extra?.patches, b?.extra?.patches)) return `locked package "${safeName(p.name)}" carries patches`
+    if (!b && p.type === 'composer-plugin') return `new locked package "${safeName(p.name)}" is a composer plugin`
+    if (b && b.type !== p.type) return `locked package "${safeName(p.name)}" changed type`
   }
   return null
 }
 
 const MAX_BYTES = 5 * 1024 * 1024
 const FILES = ['composer.json', 'composer.lock']
-// Fixed reason texts only: the files come from the model's work dir and are untrusted.
-function fileProblem(dir: string, name: string): string | null {
+
+// Reads one regular file (no symlinks, bounded size) without a check-then-use gap. Fixed reason texts only:
+// the files are untrusted.
+function readRegular(dir: string, name: string, place: string): Buffer | string {
+  const notFile = `${name} in ${place} is not a regular file.`
+  const path = join(dir, name)
+  let fd = -1
   try {
-    const st = lstatSync(join(dir, name))
-    if (!st.isFile()) return `${name} in the fixer's work dir is not a regular file.`
-    if (st.size > MAX_BYTES) return `${name} in the fixer's work dir is too large.`
+    if (constants.O_NOFOLLOW === undefined && !lstatSync(path).isFile()) return notFile
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    if (!fstatSync(fd).isFile()) return notFile
+    const buf = Buffer.alloc(MAX_BYTES + 1)
+    let n = 0
+    for (;;) {
+      const r = readSync(fd, buf, n, buf.length - n, null)
+      if (r === 0) break
+      n += r
+      if (n > MAX_BYTES) return `${name} in ${place} is too large.`
+    }
+    return buf.subarray(0, n)
   } catch {
-    return `${name} in the fixer's work dir is not a regular file.`
+    return notFile
+  } finally {
+    if (fd >= 0) closeSync(fd)
   }
-  return null
 }
 
 export function importComposerFiles(modelRepo: string, gateRepo: string): string | null {
-  for (const f of FILES) { const p = fileProblem(modelRepo, f); if (p) return p }
+  const place = "the fixer's work dir"
+  const got: Buffer[] = []
+  for (const f of FILES) {
+    const r = readRegular(modelRepo, f, place)
+    if (typeof r === 'string') return r
+    got.push(r)
+  }
   try {
-    for (const f of FILES) copyFileSync(join(modelRepo, f), join(gateRepo, f))
+    FILES.forEach((f, i) => writeFileSync(join(gateRepo, f), got[i]))
   } catch {
-    return 'Copying the fixer\'s composer files failed.'
+    return "Copying the fixer's composer files failed."
   }
   return null
 }
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 2 * MAX_BYTES })
 const NO_RUN = ['--no-plugins', '--no-scripts']
 
 // repoDir must be secbot's own checkout at baseRef (a full SHA); never the model's clone.
@@ -103,9 +139,9 @@ export function runGate(repoDir: string, baseRef: string, run: GateRunner): Gate
   if (fp) reasons.push(fp)
 
   const read = (name: string): any => {
-    const p = fileProblem(repoDir, name)
-    if (p) { reasons.push(p); return undefined }
-    try { return JSON.parse(readFileSync(join(repoDir, name), 'utf8')) } catch { reasons.push(`${name} is not valid JSON.`); return undefined }
+    const buf = readRegular(repoDir, name, 'the gate checkout')
+    if (typeof buf === 'string') { reasons.push(buf); return undefined }
+    try { return JSON.parse(buf.toString('utf8')) } catch { reasons.push(`${name} is not valid JSON.`); return undefined }
   }
   const after = read('composer.json'), lockAfter = read('composer.lock')
   if (after !== undefined && lockAfter !== undefined) {
