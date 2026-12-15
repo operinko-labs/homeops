@@ -1,0 +1,81 @@
+import { DatabaseSync } from 'node:sqlite'
+import { keyOf, type Advisory } from './audit.ts'
+
+export type FindingState = 'pr-open' | 'flagged' | 'merged' | 'handed-off' | 'no-fix'
+export interface PrRecord {
+  site: string; number: number; branch: string; state: 'pr-open' | 'flagged' | 'merged' | 'closed'
+  fixRounds: number; agyRerequestedFor: string | null; pushedHead: string; pushedAt: string; openedAt: string
+  mergedSha: string | null; rolloutChecked: boolean
+}
+
+const QUIET_MS = 30 * 86400000
+
+export class SeenLog {
+  private db: DatabaseSync
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path)
+    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS findings (key TEXT PRIMARY KEY, site TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, pr INTEGER, reason TEXT);
+      CREATE TABLE IF NOT EXISTS prs (site TEXT NOT NULL, number INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (site, number));
+      CREATE TABLE IF NOT EXISTS runs (day TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS pending (site TEXT PRIMARY KEY, json TEXT NOT NULL);
+    `)
+  }
+
+  close(): void { this.db.close() }
+
+  due(advisories: Advisory[], now: Date): Advisory[] {
+    const get = this.db.prepare('SELECT state, at FROM findings WHERE key = ?')
+    return advisories.filter(a => {
+      const row = get.get(keyOf(a)) as { state: FindingState; at: string } | undefined
+      if (!row) return true
+      if (row.state === 'merged') return true
+      if (row.state === 'handed-off' || row.state === 'no-fix') return now.getTime() - Date.parse(row.at) > QUIET_MS
+      return false
+    })
+  }
+
+  mark(keys: string[], state: FindingState, now: Date, detail: { pr?: number; reason?: string } = {}): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO findings (key, site, state, at, pr, reason) VALUES (?, ?, ?, ?, ?, ?)')
+    this.db.exec('BEGIN')
+    try {
+      for (const key of keys) put.run(key, key.split('|')[0], state, now.toISOString(), detail.pr ?? null, detail.reason ?? null)
+      this.db.exec('COMMIT')
+    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+
+  openPr(site: string): PrRecord | undefined {
+    const rows = this.db.prepare('SELECT json FROM prs WHERE site = ?').all(site) as { json: string }[]
+    return rows.map(r => JSON.parse(r.json) as PrRecord)
+      .filter(p => p.state === 'pr-open' || p.state === 'flagged')
+      .sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0]
+  }
+
+  savePr(rec: PrRecord): void {
+    this.db.prepare('INSERT OR REPLACE INTO prs (site, number, json) VALUES (?, ?, ?)').run(rec.site, rec.number, JSON.stringify(rec))
+  }
+
+  private allPrs(): PrRecord[] {
+    return (this.db.prepare('SELECT json FROM prs').all() as { json: string }[]).map(r => JSON.parse(r.json) as PrRecord)
+  }
+
+  unverifiedMerges(): PrRecord[] { return this.allPrs().filter(p => p.state === 'merged' && !p.rolloutChecked) }
+
+  pendingPush(site: string): { branch: string; head: string } | undefined {
+    const row = this.db.prepare('SELECT json FROM pending WHERE site = ?').get(site) as { json: string } | undefined
+    return row ? JSON.parse(row.json) : undefined
+  }
+
+  setPendingPush(site: string, p: { branch: string; head: string } | null): void {
+    if (p === null) this.db.prepare('DELETE FROM pending WHERE site = ?').run(site)
+    else this.db.prepare('INSERT OR REPLACE INTO pending (site, json) VALUES (?, ?)').run(site, JSON.stringify(p))
+  }
+
+  scannedOn(dayUtc: string): boolean { return this.db.prepare('SELECT 1 FROM runs WHERE day = ?').get(dayUtc) !== undefined }
+
+  markScanned(dayUtc: string): void { this.db.prepare('INSERT OR IGNORE INTO runs (day) VALUES (?)').run(dayUtc) }
+
+  newPrsOn(dayUtc: string): number { return this.allPrs().filter(p => p.openedAt.startsWith(dayUtc)).length }
+}
