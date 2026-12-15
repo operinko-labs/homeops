@@ -85,7 +85,7 @@ const FILES = ['composer.json', 'composer.lock']
 
 // Reads one regular file (no symlinks, bounded size) without a check-then-use gap. Fixed reason texts only:
 // the files are untrusted.
-function readRegular(dir: string, name: string, place: string): Buffer | string {
+export function readRegular(dir: string, name: string, place: string): Buffer | string {
   const notFile = `${name} in ${place} is not a regular file.`
   const path = join(dir, name)
   let fd = -1

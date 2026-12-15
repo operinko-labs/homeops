@@ -1,0 +1,559 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { SeenLog, type PrRecord } from './state.ts'
+import { keyOf, type Advisory } from './audit.ts'
+import type { Site } from './sites.ts'
+import type { PipelineResult } from './pipeline.ts'
+import type { CommentView, PrView, ReviewView } from './rules.ts'
+import { imageOf, modeOf, parsePlan, parseResult, parseReview, run, takeLock, type RunDeps } from './security-run.ts'
+
+const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
+const REPO = 'operinko-labs/leo_cal'
+const T0 = Date.parse('2026-12-16T03:00:00Z')
+const iso = (ms: number) => new Date(ms).toISOString()
+const HEAD = 'b'.repeat(40), NEW = 'c'.repeat(40), MERGE = 'd'.repeat(40)
+const BRANCH = 'security/leo_cal-20261215'
+const adv = (over: Partial<Advisory> = {}): Advisory => ({ site: 'leo_cal', advisoryId: 'PKSA-1', package: 'a/b', installed: '1.0.0', affected: '<1.1', title: 't', cve: null, link: null, ...over })
+const lock = (v: string) => ({ packages: [{ name: 'a/b', version: v }] })
+const WRITES = ['push', 'createPull', 'merge', 'comment', 'requestReview', 'close']
+
+interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
+
+function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'secrun-'))
+  const dbPath = join(dir, 'seen.db')
+  const seen = new SeenLog(dbPath)
+  let t = T0
+  const calls: any[][] = []
+  const pulls = new Map<string, FakePull>()
+  const branches = new Map<string, string>()
+  let nextN = 100
+  const results = [...(opts.results ?? [])]
+  const advisories = opts.advisories ?? { leo_cal: [adv()] }
+  const at = (repo: string, n: number) => {
+    const p = pulls.get(`${repo}#${n}`)
+    if (!p) throw new Error(`Forgejo refused the pull request: HTTP 404`)
+    return p
+  }
+  const forgejo: RunDeps['forgejo'] = {
+    async raw(_repo, _path, ref) { return JSON.stringify(ref === 'main' ? lock('1.0.0') : lock('1.1.0')) },
+    async openPulls(repo) {
+      return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch }))
+    },
+    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha } },
+    async reviews(repo, n) { return at(repo, n).reviews },
+    async comments(repo, n) { return at(repo, n).comments },
+    async check(_repo, sha) { return [...pulls.values()].find(p => p.headSha === sha)?.check ?? 'missing' },
+    async failedJobLog() { return 'ci log line' },
+    async createPull(repo, branch, title, body) {
+      calls.push(['createPull', repo, branch, title, body])
+      const n = nextN++
+      pulls.set(`${repo}#${n}`, { state: 'open', headSha: branches.get(branch) ?? '', mergeSha: null, branch, reviews: [], comments: [], check: 'pending' })
+      return n
+    },
+    async merge(repo, n, sha) { calls.push(['merge', repo, n, sha]); const p = at(repo, n); p.state = 'merged'; p.mergeSha = MERGE },
+    async requestReview(repo, n, login) { calls.push(['requestReview', repo, n, login]) },
+    async comment(repo, n, body) { calls.push(['comment', repo, n, body]) },
+    async close(repo, n) { calls.push(['close', repo, n]); at(repo, n).state = 'closed' },
+  }
+  const deps: RunDeps = {
+    sites: opts.sites ?? [LEO],
+    forgejo,
+    seen,
+    now: () => new Date(t),
+    sleep: async ms => { t += ms },
+    lock: () => () => {},
+    cleanup: () => {},
+    hc: async s => { calls.push(['hc', s]) },
+    ntfy: async m => { calls.push(['ntfy', m.title, m.body, m.priority]) },
+    audit: async (site, ref) => {
+      calls.push(['audit', site.repo, ref])
+      const a = advisories[site.repo]
+      if (a === undefined) throw new Error(`composer audit failed on ${site.repo}`)
+      return a
+    },
+    checkout: async (site, rev) => {
+      calls.push(['checkout', site.repo, rev])
+      return {
+        baseSha: rev === 'main' ? 'a'.repeat(40) : rev,
+        lockBefore: lock('1.0.0'),
+        lockAfter: () => lock('1.1.0'),
+        diff: () => 'diff',
+        pipeline: async brief => { calls.push(['pipeline', site.repo, brief]); return results.shift() ?? { kind: 'fixed', rationale: 'moved a/b', rounds: 0 } },
+        commit: message => { calls.push(['commit', site.repo, message]); return NEW },
+        push: branch => {
+          calls.push(['push', site.repo, branch])
+          branches.set(branch, NEW)
+          for (const p of pulls.values()) if (p.branch === branch && p.state === 'open') { p.headSha = NEW; p.check = 'pending' }
+        },
+      }
+    },
+    branchHead: async (_site, branch) => branches.get(branch) ?? null,
+    rollout: () => opts.rollout ?? 'done',
+    log: () => {},
+  }
+  const findings = () => (new DatabaseSync(dbPath).prepare('SELECT key, state, pr FROM findings ORDER BY key').all() as { key: string; state: string; pr: number | null }[]).map(r => ({ ...r }))
+  const prs = () => (new DatabaseSync(dbPath).prepare('SELECT json FROM prs ORDER BY number').all() as { json: string }[]).map(r => JSON.parse(r.json) as PrRecord & { mergedAt?: string })
+  const named = (name: string) => calls.filter(c => c[0] === name)
+  const writes = () => calls.filter(c => WRITES.includes(c[0]))
+  // An open bot PR #7 on leo_cal, pushed an hour before T0.
+  const openPr = (pull: Partial<FakePull> = {}, rec: Partial<PrRecord> = {}): PrRecord => {
+    pulls.set(`${REPO}#7`, { state: 'open', headSha: HEAD, mergeSha: null, branch: BRANCH, reviews: [], comments: [], check: 'pending', ...pull })
+    const r: PrRecord = { site: 'leo_cal', number: 7, branch: BRANCH, state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(T0 - 3600_000), openedAt: iso(T0 - 3600_000), mergedSha: null, rolloutChecked: false, ...rec }
+    seen.savePr(r)
+    return r
+  }
+  return { deps, seen, calls, pulls, branches, findings, prs, named, writes, openPr, setTime: (ms: number) => { t = ms }, now: () => t }
+}
+
+const review = (user: string, state: ReviewView['state'], body = '', commitId = HEAD, at = T0 - 1800_000): ReviewView => ({ user, state, commitId, body, submittedAt: iso(at), dismissed: false })
+
+// --- modeOf -------------------------------------------------------------------------------------------------------
+
+test('modeOf: no arguments at 03:00 UTC before a scan today → scan', () => {
+  assert.equal(modeOf([], new Date('2026-12-16T03:00:00Z'), false), 'scan')
+})
+
+test('modeOf: no arguments at 10:00 UTC after a scan today → advance', () => {
+  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), true), 'advance')
+})
+
+test('modeOf: no arguments at 10:00 UTC when the morning scan failed → scan', () => {
+  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), false), 'scan')
+})
+
+test('modeOf: no arguments before 03:00 UTC → advance', () => {
+  assert.equal(modeOf([], new Date('2026-12-16T01:00:00Z'), false), 'advance')
+})
+
+test('modeOf: --scan and --dry-run', () => {
+  assert.equal(modeOf(['--scan'], new Date('2026-12-16T01:00:00Z'), true), 'scan')
+  assert.equal(modeOf(['--dry-run'], new Date('2026-12-16T03:00:00Z'), false), 'dry-run')
+})
+
+test('modeOf: anything else throws', () => {
+  for (const argv of [['--evil'], ['--scan', '--dry-run'], ['scan'], ['--scan', 'x'], ['']]) {
+    assert.throws(() => modeOf(argv, new Date(T0), false), /usage/)
+  }
+})
+
+// --- scan ---------------------------------------------------------------------------------------------------------
+
+test('scan, one new advisory: pipeline fixed, push, PR opened, saved pr-open and findings pr-open', async () => {
+  const w = world()
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 1)
+  assert.match(w.named('pipeline')[0][2], /# Security advisories on leo_cal/)
+  assert.deepEqual(w.named('push'), [['push', 'leo_cal', 'security/leo_cal-20261216']])
+  const [create] = w.named('createPull')
+  assert.equal(create[1], REPO)
+  assert.equal(create[2], 'security/leo_cal-20261216')
+  assert.equal(create[3], 'fix(deps): a/b 1.0.0 → 1.1.0 for PKSA-1')
+  assert.match(create[4], /moved a\/b/)
+  assert.deepEqual(w.named('commit'), [['commit', 'leo_cal', 'fix(deps): a/b 1.0.0 → 1.1.0 for PKSA-1']])
+  const rec = w.seen.openPr('leo_cal')!
+  assert.equal(rec.number, 100)
+  assert.equal(rec.state, 'pr-open')
+  assert.equal(rec.pushedHead, NEW)
+  assert.equal(rec.openedAt, iso(T0))
+  assert.equal(rec.pushedAt, iso(T0))
+  assert.deepEqual(w.findings(), [{ key: keyOf(adv()), state: 'pr-open', pr: 100 }])
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+  assert.deepEqual(report.opened, ['leo_cal#100'])
+  assert.equal(w.seen.scannedOn('2026-12-16'), true)
+})
+
+test('scan, the same advisory the next day: no pipeline call', async () => {
+  const w = world()
+  await run('scan', w.deps)
+  w.setTime(T0 + 86400_000)
+  await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 1)
+})
+
+test('scan with a pending push whose branch is on Forgejo: opens the PR for it, no new pipeline run', async () => {
+  const w = world()
+  w.seen.setPendingPush('leo_cal', { branch: BRANCH, head: NEW })
+  w.branches.set(BRANCH, NEW)
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('checkout').length, 0)
+  assert.equal(w.named('pipeline').length, 0)
+  assert.equal(w.named('push').length, 0)
+  const [create] = w.named('createPull')
+  assert.equal(create[2], BRANCH)
+  assert.equal(create[3], 'fix(deps): a/b 1.0.0 → 1.1.0 for PKSA-1')
+  assert.equal(w.seen.openPr('leo_cal')!.pushedHead, NEW)
+  assert.deepEqual(w.findings(), [{ key: keyOf(adv()), state: 'pr-open', pr: 100 }])
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+  assert.deepEqual(report.opened, ['leo_cal#100'])
+})
+
+test('scan with a pending push whose PR is already open: records it without a second PR', async () => {
+  const w = world()
+  w.seen.setPendingPush('leo_cal', { branch: BRANCH, head: NEW })
+  w.branches.set(BRANCH, NEW)
+  w.pulls.set(`${REPO}#42`, { state: 'open', headSha: NEW, mergeSha: null, branch: BRANCH, reviews: [], comments: [], check: 'pending' })
+  await run('scan', w.deps)
+  assert.equal(w.named('createPull').length, 0)
+  assert.equal(w.named('pipeline').length, 0)
+  assert.equal(w.seen.openPr('leo_cal')!.number, 42)
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+})
+
+test('scan with a pending push that never reached Forgejo: starts over', async () => {
+  const w = world()
+  w.seen.setPendingPush('leo_cal', { branch: BRANCH, head: NEW })
+  await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 1)
+  assert.equal(w.named('createPull').length, 1)
+  assert.equal(w.named('createPull')[0][2], 'security/leo_cal-20261216')
+})
+
+test('cap: six sites due means only five attempts', async () => {
+  const sites = [1, 2, 3, 4, 5, 6].map(i => ({ repo: `s${i}`, namespace: `s${i}`, deployment: `s${i}` }))
+  const advisories = Object.fromEntries(sites.map(s => [s.repo, [adv({ site: s.repo })]]))
+  const w = world({ sites, advisories })
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 5)
+  assert.equal(w.named('createPull').length, 5)
+  assert.equal(report.opened.length, 5)
+})
+
+test('cap: PRs already opened today count against the five', async () => {
+  const sites = [1, 2, 3, 4, 5].map(i => ({ repo: `s${i}`, namespace: `s${i}`, deployment: `s${i}` }))
+  const advisories = Object.fromEntries(sites.map(s => [s.repo, [adv({ site: s.repo })]]))
+  const w = world({ sites, advisories })
+  for (const n of [1, 2, 3]) w.seen.savePr({ site: 'other', number: n, branch: 'x', state: 'merged', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(T0 - 60_000), openedAt: iso(T0 - 60_000), mergedSha: MERGE, rolloutChecked: true })
+  await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 2)
+})
+
+test('an open pr-open PR on the site blocks a new attempt', async () => {
+  const w = world({ advisories: { leo_cal: [adv({ advisoryId: 'PKSA-2' })] } })
+  w.openPr()
+  await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 0)
+})
+
+test('an open flagged PR on the site: the new attempt closes it with a comment linking the new PR', async () => {
+  const w = world({ advisories: { leo_cal: [adv(), adv({ advisoryId: 'PKSA-2' })] } })
+  w.openPr({}, { state: 'flagged' })
+  w.seen.mark([keyOf(adv())], 'pr-open', new Date(T0 - 3600_000), { pr: 7 })
+  await run('scan', w.deps)
+  assert.equal(w.named('createPull').length, 1)
+  const comments = w.named('comment').filter(c => c[2] === 7)
+  assert.equal(comments.length, 1)
+  assert.match(comments[0][3], /#100\b/)
+  assert.deepEqual(w.named('close'), [['close', REPO, 7]])
+  assert.equal(w.seen.openPr('leo_cal')!.number, 100)
+  assert.deepEqual(w.findings().map(f => [f.state, f.pr]), [['pr-open', 100], ['pr-open', 100]])
+})
+
+test('scan bookkeeping: a scan that throws leaves the day unscanned, a finished one marks it', async () => {
+  const sites = [LEO, { repo: 'ruoka-admin', namespace: 'ruoka', deployment: 'ruoka-admin' }]
+  const bad = world({ sites, advisories: { leo_cal: [] } })
+  const report = await run('scan', bad.deps)
+  assert.equal(bad.seen.scannedOn('2026-12-16'), false)
+  assert.equal(report.errors.length, 1)
+  assert.deepEqual(bad.named('hc').at(-1), ['hc', '/fail'])
+
+  const good = world({ sites, advisories: { leo_cal: [], 'ruoka-admin': [] } })
+  await run('scan', good.deps)
+  assert.equal(good.seen.scannedOn('2026-12-16'), true)
+  assert.deepEqual(good.named('hc'), [['hc', '/start'], ['hc', '']])
+})
+
+test('pipeline usage-limit: no seen-log change, no flag, the report says usageLimit', async () => {
+  const w = world({ results: [{ kind: 'usage-limit' }] })
+  const report = await run('scan', w.deps)
+  assert.equal(report.usageLimit, true)
+  assert.deepEqual(w.findings(), [])
+  assert.equal(w.seen.openPr('leo_cal'), undefined)
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+  assert.equal(w.seen.scannedOn('2026-12-16'), false)
+  assert.deepEqual(w.writes(), [])
+})
+
+test('pipeline cannot-fix on a new attempt: findings no-fix, no PR', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'no patched release' }] })
+  const report = await run('scan', w.deps)
+  assert.deepEqual(w.findings().map(f => f.state), ['no-fix'])
+  assert.equal(w.named('createPull').length, 0)
+  assert.equal(w.named('push').length, 0)
+  assert.equal(report.noFix.length, 1)
+  assert.match(report.noFix[0], /leo_cal: .*no patched release/)
+})
+
+test('a fixed pipeline with no version change opens no PR', async () => {
+  const w = world()
+  const base = w.deps.checkout
+  w.deps.checkout = async (site, rev) => {
+    const co = await base(site, rev)
+    return 'cannotFix' in co ? co : { ...co, lockAfter: () => lock('1.0.0') }
+  }
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('createPull').length, 0)
+  assert.equal(w.named('push').length, 0)
+  assert.deepEqual(w.findings().map(f => f.state), ['no-fix'])
+  assert.match(report.noFix[0], /no version change/)
+})
+
+// --- advance ------------------------------------------------------------------------------------------------------
+
+test('advance, merge: merged, saved merged with mergedSha, findings merged', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [['merge', REPO, 7, HEAD]])
+  assert.equal(w.seen.openPr('leo_cal'), undefined)
+  assert.deepEqual(w.findings(), [{ key: keyOf(adv()), state: 'merged', pr: 7 }])
+  assert.deepEqual(report.merged, ['leo_cal#7'])
+})
+
+test('advance, merge: the merged record carries the merge commit and time', async () => {
+  const w = world({ rollout: 'pending' })
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  await run('advance', w.deps)
+  const [rec] = w.prs()
+  assert.equal(rec.state, 'merged')
+  assert.equal(rec.mergedSha, MERGE)
+  assert.equal(rec.mergedAt, iso(T0))
+})
+
+test('advance, flag: Olli requested, a comment with @ollie-admin and the reason, saved flagged, in the report', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'COMMENT', 'look closer')] })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'ollie-admin']])
+  const [c] = w.named('comment')
+  assert.match(c[3], /@ollie-admin/)
+  assert.match(c[3], /agy says it needs a closer look/)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.equal(report.flagged.length, 1)
+  assert.match(report.flagged[0], /leo_cal#7/)
+})
+
+test('advance, a review by someone else is foreign activity: flag', async () => {
+  const w = world()
+  w.openPr({ reviews: [review('mallory', 'APPROVED', 'lgtm')] })
+  await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(w.named('comment')[0][3], /Someone else/)
+})
+
+test('advance, fix-round agy: pipeline on the PR head with the round brief, push, agy re-requested, one more round', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'REQUEST_CHANGES', 'move c/d too')] })
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('checkout'), [['checkout', 'leo_cal', HEAD]])
+  const [p] = w.named('pipeline')
+  assert.match(p[2], /# Another round on leo_cal/)
+  assert.match(p[2], /<<<AGY-REVIEW\n[^]*move c\/d too[^]*\nAGY-REVIEW>>>/)
+  assert.deepEqual(w.named('push'), [['push', 'leo_cal', BRANCH]])
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'agy-reviewer']])
+  const rec = w.seen.openPr('leo_cal')!
+  assert.equal(rec.fixRounds, 1)
+  assert.equal(rec.pushedHead, NEW)
+  assert.equal(rec.pushedAt, iso(T0))
+  assert.equal(rec.state, 'pr-open')
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+})
+
+test('advance, fix-round ci: the failed job log goes into the brief', async () => {
+  const w = world()
+  w.openPr({ check: 'failure' })
+  await run('advance', w.deps)
+  assert.match(w.named('pipeline')[0][2], /<<<CI-LOG\nci log line\nCI-LOG>>>/)
+  assert.equal(w.seen.openPr('leo_cal')!.fixRounds, 1)
+})
+
+test('advance, fix-round olli: Olli re-requested, fixRounds unchanged', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('ollie-admin', 'REQUEST_CHANGES', 'pin it lower')] }, { state: 'flagged', fixRounds: 3 })
+  await run('advance', w.deps)
+  assert.match(w.named('pipeline')[0][2], /pin it lower/)
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'ollie-admin']])
+  const rec = w.seen.openPr('leo_cal')!
+  assert.equal(rec.fixRounds, 3)
+  assert.equal(rec.pushedHead, NEW)
+  assert.equal(rec.pushedAt, iso(T0))
+})
+
+test('advance, a fix round that ends cannot-fix flags Olli', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'still failing' }] })
+  w.openPr({ check: 'failure' })
+  await run('advance', w.deps)
+  assert.equal(w.named('push').length, 0)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(w.named('comment')[0][3], /@ollie-admin[^]*still failing/)
+})
+
+test('advance, rerequest-agy: agy requested again, agyRerequestedFor is the head', async () => {
+  const w = world()
+  w.openPr({ comments: [{ user: 'agy-reviewer', body: 'agy-review failed', createdAt: iso(T0 - 1800_000) }] })
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('requestReview')[0], ['requestReview', REPO, 7, 'agy-reviewer'])
+  assert.equal(w.seen.openPr('leo_cal')!.agyRerequestedFor, HEAD)
+})
+
+test('poll after rerequest-agy with no new agy activity: no flag, no further action', async () => {
+  const w = world()
+  w.openPr({ comments: [{ user: 'agy-reviewer', body: 'agy-review failed', createdAt: iso(T0 - 1800_000) }] })
+  await run('advance', w.deps)
+  assert.equal(w.named('requestReview').length, 1)
+  assert.equal(w.named('comment').length, 0)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open')
+  assert.ok(w.now() > T0, 'the run polled')
+  assert.ok(w.now() <= T0 + 90 * 60_000)
+})
+
+test('a second agy notice after the re-request flags Olli', async () => {
+  const w = world()
+  w.openPr({ comments: [{ user: 'agy-reviewer', body: 'failed', createdAt: iso(T0 - 1800_000) }, { user: 'agy-reviewer', body: 'failed again', createdAt: iso(T0 - 600_000) }] }, { agyRerequestedFor: HEAD })
+  await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(w.named('comment')[0][3], /second request/)
+})
+
+test('a fix-round push left without bookkeeping is adopted, not flagged as a foreign commit', async () => {
+  const w = world()
+  w.openPr({ headSha: NEW })
+  w.seen.setPendingPush('leo_cal', { branch: BRANCH, head: NEW })
+  await run('advance', w.deps)
+  const rec = w.seen.openPr('leo_cal')!
+  assert.equal(rec.state, 'pr-open')
+  assert.equal(rec.pushedHead, NEW)
+  assert.equal(rec.fixRounds, 1)
+  assert.deepEqual(w.named('requestReview')[0], ['requestReview', REPO, 7, 'agy-reviewer'])
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+})
+
+test('a PR Olli closed: findings handed off, record closed', async () => {
+  const w = world()
+  w.openPr({ state: 'closed' }, { state: 'flagged' })
+  await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal'), undefined)
+  assert.deepEqual(w.findings().map(f => f.state), ['handed-off'])
+  assert.deepEqual(w.writes(), [])
+})
+
+// --- rollout ------------------------------------------------------------------------------------------------------
+
+const merged = (w: ReturnType<typeof world>, mergedAt: number) =>
+  w.seen.savePr({ site: 'leo_cal', number: 7, branch: BRANCH, state: 'merged', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(mergedAt), openedAt: iso(mergedAt), mergedSha: MERGE, rolloutChecked: false, mergedAt: iso(mergedAt) } as PrRecord)
+
+test('rollout pending past 45 minutes after the merge counts as failed, reported once', async () => {
+  const w = world({ rollout: 'pending', advisories: { leo_cal: [] } })
+  merged(w, T0 - 50 * 60_000)
+  const first = await run('advance', w.deps)
+  assert.equal(first.rolloutFailed.length, 1)
+  assert.match(first.rolloutFailed[0], /leo_cal#7/)
+  assert.deepEqual(w.seen.unverifiedMerges(), [])
+  const second = await run('advance', w.deps)
+  assert.deepEqual(second.rolloutFailed, [])
+})
+
+test('rollout pending within the budget: polled until the budget ends, then failed', async () => {
+  const w = world({ rollout: 'pending', advisories: { leo_cal: [] } })
+  merged(w, T0 - 10 * 60_000)
+  const report = await run('advance', w.deps)
+  assert.equal(report.rolloutFailed.length, 1)
+  assert.ok(w.now() >= T0 + 35 * 60_000 && w.now() <= T0 + 40 * 60_000, `stopped polling at ${iso(w.now())}`)
+})
+
+test('rollout failed: reported, and marked checked', async () => {
+  const w = world({ rollout: 'failed', advisories: { leo_cal: [] } })
+  merged(w, T0 - 5 * 60_000)
+  const report = await run('advance', w.deps)
+  assert.equal(report.rolloutFailed.length, 1)
+  assert.deepEqual(w.seen.unverifiedMerges(), [])
+})
+
+test('rollout done: main is audited again; advisories left over are reported', async () => {
+  const w = world({ rollout: 'done' })
+  merged(w, T0 - 5 * 60_000)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('audit'), [['audit', 'leo_cal', 'main']])
+  assert.deepEqual(w.seen.unverifiedMerges(), [])
+  assert.deepEqual(report.rolloutFailed, [])
+  assert.match(report.noFix[0], /leo_cal#7.*PKSA-1/)
+})
+
+// --- dry-run, lock, summary ---------------------------------------------------------------------------------------
+
+test('dry-run: no push, createPull, merge, comment, requestReview or close, and no seen-log change', async () => {
+  const sites = [LEO, { repo: 'ruoka-admin', namespace: 'ruoka', deployment: 'ruoka-admin' }]
+  const w = world({ sites, advisories: { leo_cal: [adv()], 'ruoka-admin': [adv({ site: 'ruoka-admin' })] } })
+  w.pulls.set(`operinko-labs/ruoka-admin#3`, { state: 'open', headSha: HEAD, mergeSha: null, branch: 'security/ruoka-admin-1', reviews: [review('agy-reviewer', 'APPROVED')], comments: [], check: 'success' })
+  w.seen.savePr({ site: 'ruoka-admin', number: 3, branch: 'security/ruoka-admin-1', state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(T0 - 3600_000), openedAt: iso(T0 - 3600_000), mergedSha: null, rolloutChecked: false })
+  const report = await run('dry-run', w.deps)
+  assert.deepEqual(w.writes(), [])
+  assert.equal(w.named('pipeline').length, 0)
+  assert.deepEqual(w.findings(), [])
+  assert.equal(w.seen.scannedOn('2026-12-16'), false)
+  assert.equal(w.seen.openPr('ruoka-admin')!.state, 'pr-open')
+  assert.equal(report.mode, 'dry-run')
+  assert.equal(report.merged.length, 1)
+  assert.equal(report.opened.length, 1)
+  assert.match(w.named('ntfy')[0][1], /^\[dry-run\]/)
+})
+
+test('a second run while the lock is held exits quietly with no Forgejo calls', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  w.deps.lock = () => null
+  await run('scan', w.deps)
+  assert.deepEqual(w.writes(), [])
+  assert.equal(w.named('audit').length, 0)
+  assert.equal(w.named('ntfy').length, 0)
+})
+
+test('every run sends one summary and pings Healthchecks start and success', async () => {
+  const w = world({ advisories: { leo_cal: [] } })
+  await run('advance', w.deps)
+  assert.equal(w.named('ntfy').length, 1)
+  assert.equal(w.named('ntfy')[0][1], 'security-bot: nothing to do')
+  assert.deepEqual(w.named('hc'), [['hc', '/start'], ['hc', '']])
+})
+
+// --- helpers ------------------------------------------------------------------------------------------------------
+
+test('takeLock: one holder at a time; a dead holder is taken over', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'lock-')), 'run.lock')
+  const release = takeLock(path)
+  assert.ok(release)
+  assert.equal(readFileSync(path, 'utf8'), String(process.pid))
+  assert.equal(takeLock(path), null)
+  release()
+  const again = takeLock(path)
+  assert.ok(again)
+  again()
+  writeFileSync(path, '2147483646')
+  const stale = takeLock(path)
+  assert.ok(stale)
+  stale()
+})
+
+test('imageOf: the FROM image when pinned by digest, else null', () => {
+  const pinned = `harbor.vaderrp.com/operinko-labs/drupal-php-fpm:8.5-fpm-alpine-202612101953@sha256:${'5'.repeat(64)}`
+  assert.equal(imageOf(`# syntax\nFROM ${pinned}\nRUN x\n`), pinned)
+  assert.equal(imageOf(`FROM --platform=linux/amd64 ${pinned} AS base\n`), pinned)
+  assert.equal(imageOf('FROM php:8.5-fpm-alpine\n'), null)
+  assert.equal(imageOf(`FROM ${pinned} --evil\n`.replace(pinned, `${pinned}\tx`)), pinned)
+  assert.equal(imageOf('RUN true\n'), null)
+  assert.equal(imageOf(`FROM -v@sha256:${'5'.repeat(64)}\n`), null)
+})
+
+test('stage output readers: the shapes the prompts name, anything else throws', () => {
+  assert.deepEqual(parsePlan('{"complexity":"simple","cannotFix":null}'), { complexity: 'simple', cannotFix: null })
+  assert.deepEqual(parsePlan('{"complexity":"complex","cannotFix":"no release"}'), { complexity: 'complex', cannotFix: 'no release' })
+  for (const bad of ['', '[]', '{"complexity":"easy","cannotFix":null}', '{"complexity":"simple"}', '{"complexity":"simple","cannotFix":3}']) assert.throws(() => parsePlan(bad))
+  assert.deepEqual(parseResult('{"status":"fixed","reason":"","rationale":"r"}'), { status: 'fixed', reason: '', rationale: 'r' })
+  for (const bad of ['{"status":"done","reason":"","rationale":""}', '{"status":"fixed","rationale":"r"}']) assert.throws(() => parseResult(bad))
+  assert.deepEqual(parseReview('{"verdict":"changes","findings":[{"severity":"high","text":"x"}]}'), { verdict: 'changes', findings: [{ severity: 'high', text: 'x' }] })
+  for (const bad of ['{"verdict":"ok","findings":[]}', '{"verdict":"clean"}', '{"verdict":"changes","findings":[{"severity":"high"}]}', '{"verdict":"changes","findings":["x"]}']) assert.throws(() => parseReview(bad))
+})
