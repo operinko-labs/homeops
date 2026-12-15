@@ -66,7 +66,8 @@ way a person would.
 - **Deploy path:**
   - The merge to `main` triggers Build & Push.
   - ruoka-admin, leo_cal and ruskonkesateatteri also get a `[skip ci]` tag commit to
-    `deploy/k8s/overlays/main/helmrelease.yaml`.
+    `deploy/k8s/overlays/main/helmrelease.yaml`. kyronautopalvelu and medikabalans instead get a
+    `main-<epoch>-sha-<short>` tag that homeops' Flux image automation picks up.
   - Flux `<site>-main` then rolls the site out, and the `drupal-init` initContainer runs updb/cim/deploy:hook/cr.
 - **The agy runner pattern** (`forge/apply-agy-runner.sh`, LXC 133):
   - forgejo-runner runs in host mode as `runner`;
@@ -149,7 +150,9 @@ The `runner`/`agy` split, with one more step:
 4. **Filter.** For each site, the open findings are keyed on (site, advisory id, package, installed version). The site
    gets a fix attempt only when both hold:
    - at least one key is new, or one whose 30-day quiet period has ended;
-   - the site has no open `security-bot` PR.
+   - the site has no `security-bot` PR the bot is still waiting on. A handed-off PR doesn't block: when a new
+     attempt starts for that site, the bot closes the old PR with a comment linking the new one. *(Builder-check
+     call: otherwise one handoff would stop the bot for that site until Olli closes the PR by hand.)*
 
    A Renovate PR that is already open doesn't block the bot. Whichever merges second gets rebased by Renovate.
 5. **Fix.** This step has a cap of 5 PRs per run, one per site.
@@ -162,11 +165,17 @@ The `runner`/`agy` split, with one more step:
      - use the Composer flags above;
      - never bump Drupal core's major or minor version unless the advisory requires it;
      - write `result.json` with `fixed` or `cannot-fix`, a reason and a one-paragraph rationale.
-   - Claude's tools are limited to file reads and edits in the work directory plus `composer`, `php` and read-only
-     `git`. It gets no MCP servers and no web access.
+   - Claude's tools are limited to file reads and edits in the work directory, `composer` (always with
+     `--no-scripts --no-plugins`) and read-only `git`. It gets no bare `php`, no MCP servers and no web access.
+     *(Builder-check call: no `php`, because it would let Claude run arbitrary code.)*
    - The run has time and turn limits (start at 20 min and 40 turns per site).
 6. **Gate.** `secbot` checks the result deterministically:
    - the diff touches only `composer.json` and/or `composer.lock`;
+   - `composer.json` is parsed and compared key by key. Only `require` (and `conflict`) may change: a version
+     constraint on an existing entry, or a new `require` entry for a package that is already in the lock (to push a
+     transitive dependency up). Any change to `repositories`, `scripts`, `config` (including `allow-plugins`), `extra`
+     (including patches), `autoload` or anything else fails the gate. *(Builder-check call: site CI runs
+     `composer install` with plugins and scripts, so those keys would execute.)*
    - `composer validate` passes;
    - `composer install --no-dev --dry-run` resolves;
    - `composer audit --locked --no-dev` on the new lock is clean.
@@ -184,16 +193,18 @@ The `runner`/`agy` split, with one more step:
    - **Merge (rebase, delete branch)** only when both hold:
      - the required check on the head is `success`;
      - agy's latest review on the head is `APPROVED`.
+   - **Re-request agy once** if agy posted only a failure or quota-skip notice (a temporary state, not a verdict),
+     then keep waiting. A second such notice hands off.
    - **Hand off** in any of these cases (comment on the PR, leave it open, never merge it later on its own):
      - the check is `failure` or `error`;
      - agy's latest review is `REQUEST_CHANGES` or `COMMENT`;
-     - agy posted a comment that isn't a review (its failure or skip notices);
      - anyone other than the two bots commented;
      - the head changed under the bot.
    - **Keep waiting** otherwise.
 9. **Verify the rollout.** This runs after each merge, with a 45-minute timeout.
    - Wait until the site's Deployment runs the image built from the merge commit and the new pod's `drupal-init`
-     exited 0. For the three repos that commit image tags, that means after the tag commit.
+     exited 0. For the three repos that commit image tags, that means after the tag commit. For kyronautopalvelu
+     and medikabalans, it means after image automation updates homeops.
    - Then re-run the audit on the new `main` to confirm it's clean.
    - A failure or timeout goes out as a high-priority ntfy.
 10. **Summary.**
@@ -214,6 +225,8 @@ SQLite with one row per finding key, plus a history of PRs.
 ### Handing off
 
 A handoff means:
+
+- the PR stays open for Olli to merge or close (a later attempt on the same site closes it, step 4);
 
 - an ntfy message at priority 4 (the same topic and look as `drupal-audit`), with the site, the advisories, the reason
   and the PR link if there is one;
