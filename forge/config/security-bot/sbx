@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs a command in the site's sandbox image with the work directory's repo mounted at /app.
+# Usage: sbx [--ro] <command...>   (SBX_WORKDIR names the work directory; --ro mounts the repo read-only)
+set -euo pipefail
+
+ro=""
+if [[ "${1:-}" == "--ro" ]]; then
+    ro=1
+    shift
+fi
+if [[ $# -eq 0 ]]; then
+    echo "usage: sbx [--ro] <command...>" >&2
+    exit 2
+fi
+
+root=/var/lib/security-bot/work
+# Resolve first, so ".." and symlinks can't walk out of the work root.
+workdir=$(realpath -e -- "${SBX_WORKDIR:-}" 2>/dev/null) || {
+    echo "sbx: SBX_WORKDIR is unset or does not exist" >&2
+    exit 2
+}
+if [[ "$workdir" != "$root"/* ]]; then
+    echo "sbx: SBX_WORKDIR must be inside $root/" >&2
+    exit 2
+fi
+
+exec podman run --rm --pull=never --userns=keep-id --network=pasta \
+    -v "$workdir/repo:/app:Z${ro:+,ro}" \
+    -v /opt/security-bot/composer.phar:/usr/local/bin/composer:ro \
+    -w /app \
+    -e COMPOSER_HOME=/tmp/composer -e HTTPS_PROXY -e HTTP_PROXY \
+    "$(cat "$workdir/image")" "$@"
