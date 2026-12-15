@@ -174,9 +174,10 @@ the hour instead of the next day. *(My call: daily-only would mean one fix round
 4. **Filter.** For each site, the open findings are keyed on (site, advisory id, package, installed version). The site
    gets a fix attempt only when both hold:
    - at least one key is new, or one whose 30-day quiet period has ended;
-   - the site has no `security-bot` PR the bot is still waiting on. A handed-off PR doesn't block: when a new
-     attempt starts for that site, the bot closes the old PR with a comment linking the new one. *(Builder-check
-     call: otherwise one handoff would stop the bot for that site until Olli closes the PR by hand.)*
+   - the site has no `security-bot` PR in `pr-open` state. A PR flagged to Olli doesn't block: when a new attempt
+     starts for that site, the bot closes the old PR with a comment linking the new one, which carries every open
+     advisory. *(Builder-check call: otherwise one flagged PR would stop the bot for that site until Olli closes it by
+     hand.)*
 
    A Renovate PR that is already open doesn't block the bot. Whichever merges second gets rebased by Renovate.
 5. **Fix.** This step has a cap of 5 new PRs per day, one per site.
