@@ -1,7 +1,7 @@
 # Security-update bot for the Drupal sites
 
 Date: 2026-12-15
-Status: design, awaiting approval
+Status: design, awaiting approval (revised 2026-12-16)
 
 ## Intent
 
@@ -18,8 +18,14 @@ way a person would.
 
 - **Detection:** a new Composer advisory on a site's `main` is fixed and deployed the same night, with nobody
   involved, when the fix is a dependency update that CI and agy accept.
-- **Merge gate:** it merges only through the existing gates: required CI green on the PR head, plus agy's approval.
-  Branch protection already enforces both on all five repos.
+- **Merge gate:** it merges only through the existing gates: required CI green on the PR head, plus an approval on
+  that head, from agy or from Olli. Branch protection already enforces both on all five repos.
+- **Review loop:** the bot works like a person would: it opens the PR, fixes what agy or CI finds, asks agy to
+  review again, and merges once agy approves and CI is green.
+- **Flag Olli in:** when agy says "needs a closer look", or the bot can't get to green, it asks Olli to review the PR,
+  and it merges once he approves.
+- **Fewer "needs a closer look" verdicts:** agy's review brief learns how to judge a dependency-only PR, so a plain
+  security update isn't held just because agy can't read upstream code.
 - **No repeats:** an advisory the bot has handled, couldn't fix or handed off isn't reworked every day.
 - **Daily summary:** Olli gets one message per run, "nothing to do" included, so a silent bot is visibly broken.
 
@@ -29,21 +35,29 @@ way a person would.
   scope, not this one.
 - homeops, gpro, site-overview or any repo other than the five sites.
 - Advisories that need code, config or patch changes, not just a dependency update: the bot hands these off.
-- Retrying a red CI run or answering agy's review comments: in v1 the bot hands off instead.
 - Dev-only dependencies (`--no-dev`, matching what ships and what CI audits).
 - Abandoned-package reports.
 
 ## Anti-goals: failures even if it "works"
 
-- **Bypassing review.** The bot merges anything agy didn't explicitly approve, or merges around a red check. An agy
-  COMMENT ("needs a closer look") removes agy's review request, so branch protection would let that PR through. The
-  bot must treat a COMMENT as "stop", not as unblocked.
-- **Uncontained Claude.** The Claude session can push, merge, open PRs or reach Forgejo with a token. Anything it reads
-  (advisory text, package metadata, changelogs) is untrusted input.
+- **Bypassing review.** The bot merges anything that agy (or Olli) didn't explicitly approve on the current head, or
+  merges around a red check. Two of agy's outcomes look like a pass but aren't:
+  - an agy COMMENT ("needs a closer look") removes agy's review request, so branch protection would let that PR
+    through;
+  - when an earlier "Changes required" would otherwise hold the merge, agy turns "needs a closer look" into an
+    APPROVED review whose body says a person should still check it (`STILL_LOOK` in
+    `forge/config/agy-review/lib.ts`).
+
+  The bot must treat both as "flag Olli", never as approval.
+- **Uncontained Claude.** The Claude session can push, merge, open PRs, reach Forgejo with a token, or reach anything
+  on the network beyond Anthropic and the Composer metadata hosts. Anything it reads (advisory text, package metadata,
+  agy's review text, CI logs) is untrusted input. Its sign-in is Olli's own subscription, so losing it costs more than
+  the bot.
 - **Files beyond Composer's.** The bot changes files other than `composer.json` and `composer.lock`.
 - **Silent breakage.** A deploy breaks a site and nobody hears about it.
 - **Noise.** The same unfixable advisory produces a message every day.
-- **Unbounded cost.** Every run starts Claude even when there's nothing new.
+- **Unbounded cost.** Every run starts Claude even when there's nothing new, or a fix loop runs without limit. Its
+  usage comes out of Olli's own plan.
 
 ## What exists today (and what the bot builds on)
 
@@ -94,7 +108,7 @@ way a person would.
   Anything can trigger it, but it's a new listener to secure and keep running, and it has its own logs and its own
   handling of overlapping runs.
 - **B. A Forgejo Actions runner on the LXC, scoped to one repo (chosen).**
-  - The `operinko-labs/security-bot` repo holds a workflow with `schedule` (daily) and `workflow_dispatch`. Its single
+  - The `operinko-labs/security-bot` repo holds a workflow with `schedule` and `workflow_dispatch`. Its single
     step runs `sudo -n -u secbot /usr/local/bin/security-run`.
   - The runner registers with that repo's own registration token, not an org token, so no other repo's job can land
     on it.
@@ -122,7 +136,9 @@ the bot, because `composer audit` is the source of truth.
 |---|---|
 | LXC 134 `security-bot` on meanie | Debian 13, unprivileged, bridge `node`, built like 133 (README "Manual state") |
 | Bot code (wrapper + fixer prompt + tests) | `forge/config/security-bot/` in homeops, staged by `forge/apply-security-bot.sh` and a `just forge apply-security-bot` recipe |
-| Workflow | `operinko-labs/security-bot`: `.forgejo/workflows/run.yaml`, daily 03:00 UTC + `workflow_dispatch`, `runs-on: security-bot`, `concurrency` one at a time |
+| Workflow | `operinko-labs/security-bot`: `.forgejo/workflows/run.yaml`, hourly `schedule` + `workflow_dispatch`, `runs-on: security-bot`, `concurrency` one at a time |
+| agy tuning | `forge/config/agy-review/` in homeops (brief and tests), re-applied to LXC 133 |
+| Egress allowlist for `claude` | a local allowlisting HTTP proxy on the LXC plus an nftables rule that drops the `claude` user's other outbound traffic |
 | Forgejo user `security-bot` | team `security-bot`: write (code, pulls) on the five site repos only; token scopes `write:repository,write:issue,read:user` |
 | Cluster read access | ServiceAccount `security-bot` with read on deployments, replicasets and pods (and their status) in the five site namespaces; its kubeconfig goes on the LXC |
 | State | `/var/lib/security-bot/state.db` (SQLite) on the LXC |
@@ -134,17 +150,25 @@ The `runner`/`agy` split, with one more step:
 - **`runner`:** runs jobs. It can only `sudo -n -u secbot /usr/local/bin/security-run`, which takes no arguments.
 - **`secbot`:** runs the deterministic wrapper. It alone holds the Forgejo token, the ntfy token, the Healthchecks URL
   and the kubeconfig. It can only `sudo -n -u claude /usr/local/bin/security-fix <workdir>`.
-- **`claude`:** holds the Claude Code sign-in and nothing else. It works in a fresh clone that `secbot` hands it, and
-  has no Forgejo credential. A prompt-injected Claude can at most produce a bad diff, and the gate below and agy are
-  there to catch that.
+- **`claude`:** holds the Claude Code sign-in and nothing else. The sign-in is a long-lived token from
+  `claude setup-token` on Olli's subscription (Olli's call), readable only by `claude`. It works in a fresh clone that
+  `secbot` hands it, and has no Forgejo credential.
+  - Its outbound traffic goes only through the local proxy, which allows the Anthropic API and the Composer metadata
+    hosts the sites use (packagist, packages.drupal.org). An nftables rule (`meta skuid claude`) drops everything else
+    it sends, so a prompt-injected Claude can't send the token anywhere else.
+  - Claude Code's non-essential traffic (telemetry, update checks) is switched off.
+  - A prompt-injected Claude can at most produce a bad diff, and the gate below and agy are there to catch that.
 
 ### A run, step by step
+
+The workflow runs hourly. Every run does steps 1, 2, 9 and 10. Only the first run after 03:00 UTC each day scans for
+new advisories (steps 3 to 7), so the scan stays daily, while review rounds and Olli's approvals are acted on within
+the hour instead of the next day. *(My call: daily-only would mean one fix round per day.)*
 
 1. **Start.**
    - Ping Healthchecks `/start`.
    - Take a lock.
-2. **Advance open PRs first.** For each open PR by `security-bot`, apply the merge rules below. A run that timed out
-   yesterday finishes here.
+2. **Advance open PRs.** For each open PR by `security-bot`, apply the PR rules in step 8.
 3. **Scan.** For each site, fetch `composer.json` and `composer.lock` at `main` and run `composer audit --locked
    --no-dev --abandoned=ignore --no-plugins --format=json`, as `drupal-audit` does.
 4. **Filter.** For each site, the open findings are keyed on (site, advisory id, package, installed version). The site
@@ -155,7 +179,7 @@ The `runner`/`agy` split, with one more step:
      call: otherwise one handoff would stop the bot for that site until Olli closes the PR by hand.)*
 
    A Renovate PR that is already open doesn't block the bot. Whichever merges second gets rebased by Renovate.
-5. **Fix.** This step has a cap of 5 PRs per run, one per site.
+5. **Fix.** This step has a cap of 5 new PRs per day, one per site.
    - `secbot` clones the site's `main` into a work directory owned by `claude`, with no credentials in the remote URL.
    - It writes the brief: every open advisory on the site (package, installed version, affected range, link). It
      includes every one, not just the new ones, because CI fails on any.
@@ -165,10 +189,13 @@ The `runner`/`agy` split, with one more step:
      - use the Composer flags above;
      - never bump Drupal core's major or minor version unless the advisory requires it;
      - write `result.json` with `fixed` or `cannot-fix`, a reason and a one-paragraph rationale.
+
+     A fix round on an open PR (step 8) uses the same entry point. It works on the PR branch, and its brief adds
+     agy's open findings or the failing CI job's log, both quoted as untrusted data.
    - Claude's tools are limited to file reads and edits in the work directory, `composer` (always with
      `--no-scripts --no-plugins`) and read-only `git`. It gets no bare `php`, no MCP servers and no web access.
      *(Builder-check call: no `php`, because it would let Claude run arbitrary code.)*
-   - The run has time and turn limits (start at 20 min and 40 turns per site).
+   - Each Claude run has time and turn limits (start at 20 min and 40 turns).
 6. **Gate.** `secbot` checks the result deterministically:
    - the diff touches only `composer.json` and/or `composer.lock`;
    - `composer.json` is parsed and compared key by key. Only `require` (and `conflict`) may change: a version
@@ -180,27 +207,41 @@ The `runner`/`agy` split, with one more step:
    - `composer install --no-dev --dry-run` resolves;
    - `composer audit --locked --no-dev` on the new lock is clean.
 
-   Major-version moves are listed in the PR body, not blocked. Any failure means no PR: the bot hands the site off
-   (below) with the reason.
+   Major-version moves are listed in the PR body, not blocked. When a new PR fails the gate, there's no PR: the bot
+   records `no-fix` and tells Olli in the summary. When a fix round fails the gate, nothing is pushed and the bot flags
+   Olli in on the PR (below).
 7. **PR.**
    - Push branch `security/<site>-<yyyymmdd>` as `security-bot`.
    - Open the PR, titled `fix(deps): <package> <from> → <to>[, …] for <advisory ids>`.
    - `secbot` builds the body from the diff and the audit data. Claude's rationale appears quoted under its own
      heading, as data.
    - CODEOWNERS requests agy.
-8. **Wait and merge.** Poll each PR this run opened for up to 2 hours, then leave the rest for step 2 of the next run.
-   Merge rules, applied to the PR's current head commit:
+8. **PR rules.** These apply to the PR's current head commit, on every run, until the PR is merged or closed:
    - **Merge (rebase, delete branch)** only when both hold:
      - the required check on the head is `success`;
-     - agy's latest review on the head is `APPROVED`.
-   - **Re-request agy once** if agy posted only a failure or quota-skip notice (a temporary state, not a verdict),
-     then keep waiting. A second such notice hands off.
-   - **Hand off** in any of these cases (comment on the PR, leave it open, never merge it later on its own):
-     - the check is `failure` or `error`;
-     - agy's latest review is `REQUEST_CHANGES` or `COMMENT`;
-     - anyone other than the two bots commented;
+     - the latest review on the head from agy is `APPROVED` and is a plain approval (not the `STILL_LOOK`
+       approval), or Olli's latest review on the head is `APPROVED`.
+   - **Fix round.** Claude runs a fix round (step 5), then the bot gates it (step 6), pushes, and re-requests agy. This
+     happens when either holds:
+     - agy's latest review is `REQUEST_CHANGES` ("Changes recommended" or "Changes required");
+     - the required check is `failure`.
+
+     At most 3 fix rounds per PR. Once they're used up, the bot flags Olli in.
+   - **Re-request agy once** if agy posted only a failure or quota-skip notice (a temporary state, not a verdict).
+     A second such notice flags Olli in.
+   - **Flag Olli in** when:
+     - agy's latest review is a COMMENT ("needs a closer look"), or the `STILL_LOOK` approval;
+     - the fix rounds are used up, or a fix round fails the gate or comes back `cannot-fix`;
+     - agy failed twice;
+     - someone other than the two bots and Olli commented;
      - the head changed under the bot.
-   - **Keep waiting** otherwise.
+   - **Olli's review.** Once Olli is flagged in, his review decides:
+     - `APPROVED` on the head, with CI green: merge.
+     - `REQUEST_CHANGES`: his review goes to Claude as a fix round (his text is guidance, not untrusted data, but the
+       gate still applies). The bot pushes and asks Olli to review again, not agy. These rounds don't count against
+       the 3.
+     - Closed: the bot records `handed-off` and stops.
+   - **Keep waiting** otherwise. A PR with no verdict after 24 hours flags Olli in.
 9. **Verify the rollout.** This runs after each merge, with a 45-minute timeout.
    - Wait until the site's Deployment runs the image built from the merge commit and the new pod's `drupal-init`
      exited 0. For the three repos that commit image tags, that means after the tag commit. For kyronautopalvelu
@@ -215,24 +256,45 @@ The `runner`/`agy` split, with one more step:
 
 SQLite with one row per finding key, plus a history of PRs.
 
-- **States:** `pr-open` (PR number), `merged`, `handed-off` (reason, PR if any), `no-fix` (Claude said `cannot-fix`,
-  or the gate failed).
-- `handed-off` and `no-fix` stay quiet for 30 days. After that, a finding that's still open comes back once in the
+- **States:** `pr-open` (PR number, fix rounds used), `flagged` (waiting on Olli), `merged`, `handed-off` (Olli
+  closed the PR), `no-fix` (Claude said `cannot-fix`, or the gate failed before there was a PR).
+- `handed-off` and `no-fix` stay quiet for 30 days; `flagged` stays quiet while its PR is open. After that, a finding that's still open comes back once in the
   summary and gets one fresh attempt.
 - When a site's installed version of a package changes, the old key is gone and any new finding is new.
 - `merged` rows are kept as history.
 
-### Handing off
+### Flagging Olli in
 
-A handoff means:
+Flagging Olli in means:
 
-- the PR stays open for Olli to merge or close (a later attempt on the same site closes it, step 4);
-
+- a review request on the PR for `ollie-admin`. He is on the approvals allowlist, so his approval counts. His pending
+  request also holds the merge under `block_on_official_review_requests`, so nothing merges around him.
+- a PR comment mentioning `@ollie-admin`, saying why in one or two sentences (agy's verdict and reason, the gate
+  failure, or the CI step that's still red);
 - an ntfy message at priority 4 (the same topic and look as `drupal-audit`), with the site, the advisories, the reason
-  and the PR link if there is one;
-- a comment on the PR when there is one.
+  and the PR link.
 
-There are no Forgejo issues in v1.
+The PR stays open. A later attempt on the same site closes it, linking the new one (step 4). There are no Forgejo
+issues in v1.
+
+### Tuning agy for dependency-only PRs
+
+Today agy's brief (`briefOf` in `forge/config/agy-review/lib.ts`) asks for "needs_human" whenever a change depends on
+"behaviour of an outside service or of the running system", and an upstream package update always does. The change
+adds a section to the brief, used when every changed file is a dependency manifest or lock file (`composer.json`,
+`composer.lock`). The section tells agy to:
+
+- judge what it can check from the diff: whether each version move is the one the advisories in the PR body call for
+  (or needed to reach it), stays within the constraint's intent, adds no package that isn't needed for the fix, and
+  doesn't touch package sources, scripts, plugins or patches;
+- not use "needs_human" just because the upstream code isn't in the diff: CI's install and audit and the deploy's
+  `drupal-init` cover the runtime;
+- still use "needs_human" for a Drupal core minor or major move, a major move of any other package, a removed
+  package, or anything outside `require`/`conflict` in `composer.json`;
+- use "request_changes" for a move larger than the fix needs.
+
+It goes in with tests for both briefs (a dependency-only diff gets the section, a mixed diff doesn't), and LXC 133 is
+re-applied. Renovate's PRs still skip agy, as today.
 
 ### Kill switch and limits
 
@@ -240,10 +302,13 @@ There are no Forgejo issues in v1.
   - disabling `run.yaml` in `operinko-labs/security-bot` stops all runs;
   - cancelling the run in Forgejo stops the current one.
 - **Limits:**
-  - 5 PRs per run;
+  - 5 new PRs per day;
   - one open bot PR per site;
-  - Claude limits per site (step 5);
-  - Claude runs only when step 4 finds something.
+  - 3 fix rounds per PR, then Olli;
+  - Claude time and turn limits per run (step 5);
+  - Claude runs only when step 4 finds something new or a PR needs a fix round.
+  - If Claude hits the subscription's usage limit, the run counts it as temporary: no handoff, no seen-log change,
+    and the next run tries again.
 
 ## Left to the builder
 
@@ -259,6 +324,8 @@ There are no Forgejo issues in v1.
   - the turn and time limits.
 - **OpenBao:** the path layout for the bot's secrets, and how the apply reads them.
 - **Healthchecks:** the check's name and schedule.
+- **Egress proxy:** which proxy (tinyproxy, squid or similar), the exact host list (check what `claude -p` and
+  Composer's metadata calls actually reach), and checking that the `skuid` rule works in the unprivileged LXC.
 - **Workflow file:** the exact `run.yaml`, and whether the repo also holds a README.
 - **ServiceAccount and kubeconfig:** how they're made and delivered (homeops manifest + a token in OpenBao).
 - **Tests:**
@@ -268,7 +335,11 @@ There are no Forgejo issues in v1.
 
   All of them run without Forgejo or Claude.
 
-## Open questions for Olli
+## Decided by Olli
 
-- **Claude sign-in for the bot:** a subscription token (`claude setup-token`, counted against the same plan as Olli's
-  sessions) or an API key with its own spend cap. This changes how cost is bounded and what the apply installs.
+- **Claude sign-in:** a `claude setup-token` token on Olli's own subscription, not a separate API key. The `claude`
+  user's egress allowlist follows from this.
+- **Review flow:** fix, commit and open the PR; wait for agy, fix what it finds and ask for a re-review; merge once
+  approved and CI is green.
+- **agy tuning:** agy should handle dependency-only cases better, and for what's left the bot needs a way to flag Olli
+  in.
