@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FALLBACK_MODEL, delegateResultOf, argsOf, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { FALLBACK_MODEL, delegateResultOf, argsOf, dependencyOnly, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -611,4 +611,17 @@ test('fetchUntil gives up after its tries without waiting past the last one', as
   assert.equal(got, false)
   assert.equal(fetches, 4)
   assert.equal(waits, 3)
+})
+
+test('dependencyOnly: only composer manifests and locks', () => {
+  assert.equal(dependencyOnly(['composer.lock']), true)
+  assert.equal(dependencyOnly(['composer.json', 'composer.lock']), true)
+  assert.equal(dependencyOnly(['composer.lock', 'web/index.php']), false)
+  assert.equal(dependencyOnly(['patches.lock.json']), false)
+  assert.equal(dependencyOnly([]), false)
+})
+test('briefOf adds the dependency section only for a dependency-only diff', () => {
+  assert.match(briefOf(ev, [], ['composer.lock']), /This pull request only changes dependency versions/)
+  assert.doesNotMatch(briefOf(ev, [], ['composer.lock', 'src/a.php']), /only changes dependency versions/)
+  assert.doesNotMatch(briefOf(ev), /only changes dependency versions/)
 })

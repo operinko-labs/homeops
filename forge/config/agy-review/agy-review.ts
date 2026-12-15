@@ -125,7 +125,8 @@ async function review(
   })
   if (threads.length) process.stdout.write(`agy-review: ${threads.length} earlier finding(s), ${threads.filter(t => t.resolvedBy).length} resolved by a person.\n`)
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
-  writeFileSync(briefFile, briefOf(ev, threads), { mode: 0o600 })
+  const files = git(dir, ['diff', '--name-only', '--no-renames', `origin/${ev.base}...HEAD`, '--']).split('\n').filter(Boolean)
+  writeFileSync(briefFile, briefOf(ev, threads, files), { mode: 0o600 })
 
   // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
   // watcher writes straight to this process's stdout and is stopped, with its whole process group, once agy is done.
