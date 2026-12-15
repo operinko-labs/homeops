@@ -90,7 +90,7 @@ export function isMajorMove(m: Move): boolean {
   return a[0] === 0 && !Number.isNaN(a[1]) && !Number.isNaN(b[1]) && a[1] !== b[1]
 }
 
-const moveText = (m: Move): string => `${m.package} ${m.from ?? '(none)'} → ${m.to ?? '(removed)'}`
+const moveText = (m: Move): string => oneLine(`${m.package} ${m.from ?? '(none)'} → ${m.to ?? '(removed)'}`)
 const idsOf = (advisories: Advisory[]): string[] => [...new Set(advisories.map(a => a.advisoryId))]
 
 export function prTitleOf(moves: Move[], advisories: Advisory[]): string {

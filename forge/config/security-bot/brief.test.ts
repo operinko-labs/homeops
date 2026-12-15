@@ -103,3 +103,10 @@ test('prBodyOf drops attribution lines from the rationale only', () => {
   assert.ok(!none.includes("Fixer's rationale"))
   assert.ok(prBodyOf([adv({ title: 'Claude flaw' })], m, 'x').includes('Claude flaw'))
 })
+
+test('moves with control characters in package or version cannot start a heading', () => {
+  const m = [{ package: 'a/a\r## Injected', from: '1.0.0', to: '2.0.0\n## Injected' }]
+  const body = prBodyOf([adv()], m, 'r')
+  noHeadingLine(body)
+  assert.doesNotMatch(prTitleOf(m, [adv()]), /[\r\n]/)
+})
