@@ -21,8 +21,23 @@ const DAY_MS = 24 * 3600 * 1000
 function latestOnHead(v: PrView, user: string, states: ReviewView['state'][]): ReviewView | undefined {
   return v.reviews
     .filter(r => r.user === user && !r.dismissed && r.commitId === v.headSha && states.includes(r.state))
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
+    .sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt))
     .at(-1)
+}
+
+const ciFailed = (v: PrView) => v.check === 'failure' || v.check === 'error'
+
+function ciFix(v: PrView): PrAction {
+  return v.fixRounds >= MAX_FIX_ROUNDS
+    ? { kind: 'flag', reason: 'The required check still fails after 3 fix rounds.' }
+    : { kind: 'fix-round', trigger: 'ci', text: '' }
+}
+
+// An approval whose check hasn't passed: keep waiting, but not for ever.
+function approvedWaiting(v: PrView): PrAction {
+  return Date.parse(v.now) - Date.parse(v.pushedAt) > DAY_MS
+    ? { kind: 'flag', reason: `Approved, but the required check is ${v.check}.` }
+    : { kind: 'wait' }
 }
 
 export function prActionOf(v: PrView): PrAction {
@@ -31,7 +46,11 @@ export function prActionOf(v: PrView): PrAction {
 
   // Olli decides, even on a head the bot didn't push or a PR already flagged.
   const olli = latestOnHead(v, OLLI, ['APPROVED', 'REQUEST_CHANGES'])
-  if (olli?.state === 'APPROVED') return v.check === 'success' ? { kind: 'merge' } : { kind: 'wait' }
+  if (olli?.state === 'APPROVED') {
+    if (v.check === 'success') return { kind: 'merge' }
+    if (v.flagged) return { kind: 'wait' }
+    return ciFailed(v) ? ciFix(v) : approvedWaiting(v)
+  }
   if (olli?.state === 'REQUEST_CHANGES') return { kind: 'fix-round', trigger: 'olli', text: olli.body }
 
   if (v.flagged) return { kind: 'wait' }
@@ -39,16 +58,12 @@ export function prActionOf(v: PrView): PrAction {
   if (v.headSha !== v.pushedHead) return { kind: 'flag', reason: "The branch has a commit the bot didn't push (its head differs from the one the bot pushed)." }
   if (v.comments.some(c => c.user !== BOT && c.user !== AGY && c.user !== OLLI)) return { kind: 'flag', reason: 'Someone else commented on the PR.' }
 
-  if (v.check === 'failure' || v.check === 'error') {
-    return v.fixRounds >= MAX_FIX_ROUNDS
-      ? { kind: 'flag', reason: 'The required check still fails after 3 fix rounds.' }
-      : { kind: 'fix-round', trigger: 'ci', text: '' }
-  }
+  if (ciFailed(v)) return ciFix(v)
 
   const agy = latestOnHead(v, AGY, ['APPROVED', 'REQUEST_CHANGES', 'COMMENT'])
   if (agy?.state === 'APPROVED') {
     if (agy.body.includes(STILL_LOOK_MARK)) return { kind: 'flag', reason: 'agy approved only to lift its earlier changes request, so a person should look.' }
-    return v.check === 'success' ? { kind: 'merge' } : { kind: 'wait' }
+    return v.check === 'success' ? { kind: 'merge' } : approvedWaiting(v)
   }
   if (agy?.state === 'REQUEST_CHANGES') {
     return v.fixRounds >= MAX_FIX_ROUNDS
@@ -57,7 +72,7 @@ export function prActionOf(v: PrView): PrAction {
   }
   if (agy?.state === 'COMMENT') return { kind: 'flag', reason: 'agy says it needs a closer look.' }
 
-  if (v.comments.some(c => c.user === AGY && c.createdAt > v.pushedAt)) {
+  if (v.comments.some(c => c.user === AGY && Date.parse(c.createdAt) > Date.parse(v.pushedAt))) {
     return v.agyRerequestedFor === v.headSha
       ? { kind: 'flag', reason: "agy didn't review this head even after a second request." }
       : { kind: 'rerequest-agy' }

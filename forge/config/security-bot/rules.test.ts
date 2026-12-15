@@ -62,3 +62,30 @@ test('closed and merged', () => {
   assert.equal(kind(view({ state: 'closed' })), 'closed')
   assert.equal(kind(view({ state: 'merged' })), 'merged')
 })
+test('agy approval with a check stuck pending for 25 h flags', () => {
+  const a = prActionOf(view({ check: 'pending', pushedAt: hoursAgo(25), reviews: [review()] }))
+  assert.equal(a.kind, 'flag')
+  assert.match((a as { reason: string }).reason, /pending/)
+})
+test('agy approval with a missing check at 1 h waits', () => assert.equal(kind(view({ check: 'missing', reviews: [review()] })), 'wait'))
+test('Olli approval on an unflagged PR with a failing check gives a ci fix round', () => {
+  assert.deepEqual(prActionOf(view({ check: 'failure', reviews: [review({ user: 'ollie-admin' })] })), { kind: 'fix-round', trigger: 'ci', text: '' })
+})
+test('Olli approval with a check stuck missing for 25 h flags when unflagged, waits when flagged', () => {
+  const v = view({ check: 'missing', pushedAt: hoursAgo(25), reviews: [review({ user: 'ollie-admin' })] })
+  assert.equal(kind(v), 'flag')
+  assert.equal(kind({ ...v, flagged: true }), 'wait')
+})
+test('review times compare as instants, not strings', () => {
+  // 11:00-05:00 = 16:00Z, later than 12:00Z although it sorts lower as a string
+  const v = view({ reviews: [
+    review({ state: 'REQUEST_CHANGES', body: 'old', submittedAt: '2026-12-16T12:00:00Z' }),
+    review({ submittedAt: '2026-12-16T11:00:00-05:00' }),
+  ] })
+  assert.equal(kind(v), 'merge')
+})
+test('comment times compare as instants against pushedAt', () => {
+  // 12:30+02:00 = 10:30Z, before the 11:00Z push although it sorts higher as a string
+  const v = view({ pushedAt: '2026-12-16T11:00:00Z', comments: [comment({ createdAt: '2026-12-16T12:30:00+02:00' })] })
+  assert.equal(kind(v), 'wait')
+})
