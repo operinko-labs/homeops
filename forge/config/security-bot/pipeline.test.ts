@@ -121,3 +121,38 @@ test('rationale comes from the round that passed', async () => {
   const { deps } = fake({ reviews: [changes('x'), clean], result: [mk('first'), mk('second')] })
   assert.deepEqual(await runPipeline(deps), { kind: 'fixed', rationale: 'second', rounds: 1 })
 })
+
+for (const [reader, stage] of [['readPlan', 'coordinator'], ['readResult', 'implementer'], ['readReview', 'reviewer']] as const) {
+  test(`${reader} throwing ends the round with a fixed finding`, async () => {
+    const { deps, calls } = fake({})
+    let first = true
+    const real = deps[reader] as () => unknown
+    ;(deps as any)[reader] = () => { if (first) { first = false; throw new Error('model said: secret') } return real() }
+    assert.deepEqual(await runPipeline(deps), { kind: 'fixed', rationale: 'bumped it', rounds: 1 })
+    const next = calls.find((c, i) => i > 0 && c[0] === 'coordinator')!
+    assert.deepEqual(next[2], [`${stage} output unreadable`])
+  })
+}
+
+test('readResult throwing on the opus retry also ends the round', async () => {
+  const { deps, calls } = fake({ gates: [{ ok: false, reasons: ['a'] }, pass] })
+  let n = 0
+  const real = deps.readResult
+  deps.readResult = () => { if (++n === 2) throw new Error('x'); return real() }
+  assert.equal((await runPipeline(deps)).kind, 'fixed')
+  assert.deepEqual(calls.find((c, i) => i > 2 && c[0] === 'coordinator')![2], ['implementer output unreadable'])
+})
+
+test('readers always throwing end in cannot-fix', async () => {
+  const { deps } = fake({})
+  deps.readPlan = () => { throw new Error('x') }
+  const r = await runPipeline(deps)
+  assert.equal(r.kind, 'cannot-fix')
+  assert.match((r as { reason: string }).reason, /coordinator output unreadable/)
+})
+
+test('changes verdict with no findings gets a substitute finding', async () => {
+  const { deps, calls } = fake({ reviews: [changes(), clean] })
+  assert.equal((await runPipeline(deps)).kind, 'fixed')
+  assert.deepEqual(calls.filter(c => c[0] === 'coordinator')[1][2], ['the reviewer asked for changes without saying what'])
+})

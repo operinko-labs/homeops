@@ -26,6 +26,10 @@ export async function runPipeline(deps: PipelineDeps): Promise<PipelineResult> {
     if (o.usageLimit) return { done: { kind: 'usage-limit' } }
     return o.failed === null ? null : { findings: [`${stage} did not finish: ${o.failed}`] }
   }
+  // The readers parse files a model wrote; a throw is a finding with fixed text (the error may echo model output).
+  const read = <T>(stage: Stage, f: () => T): { v: T } | { findings: string[] } => {
+    try { return { v: f() } } catch { return { findings: [`${stage} output unreadable`] } }
+  }
   const gate = async (): Promise<GateResult> => {
     try { return await deps.gate() } catch { return { ok: false, reasons: ['the gate could not run'] } }
   }
@@ -33,19 +37,25 @@ export async function runPipeline(deps: PipelineDeps): Promise<PipelineResult> {
   const round = async (findings: string[], n: number): Promise<Round> => {
     let stop = await run('coordinator', MODELS.opus, findings)
     if (stop) return stop
-    const plan = deps.readPlan()
+    const p = read('coordinator', () => deps.readPlan())
+    if ('findings' in p) return p
+    const plan = p.v
     if (plan.cannotFix !== null) return { done: { kind: 'cannot-fix', reason: plan.cannotFix } }
 
     stop = await run('implementer', plan.complexity === 'simple' ? MODELS.sonnet : MODELS.opus, [])
     if (stop) return stop
-    let result = deps.readResult()
+    let r = read('implementer', () => deps.readResult())
+    if ('findings' in r) return r
+    let result = r.v
     if (result.status === 'cannot-fix') return { done: { kind: 'cannot-fix', reason: result.reason } }
 
     let g = await gate()
     if (!g.ok && plan.complexity === 'simple') {
       stop = await run('implementer', MODELS.opus, g.reasons)
       if (stop) return stop
-      result = deps.readResult()
+      r = read('implementer', () => deps.readResult())
+      if ('findings' in r) return r
+      result = r.v
       if (result.status === 'cannot-fix') return { done: { kind: 'cannot-fix', reason: result.reason } }
       g = await gate()
     }
@@ -53,9 +63,12 @@ export async function runPipeline(deps: PipelineDeps): Promise<PipelineResult> {
 
     stop = await run('reviewer', MODELS.opus, [])
     if (stop) return stop
-    const review = deps.readReview()
+    const rv = read('reviewer', () => deps.readReview())
+    if ('findings' in rv) return rv
+    const review = rv.v
     if (review.verdict === 'clean') return { done: { kind: 'fixed', rationale: result.rationale, rounds: n } }
-    return { findings: review.findings.map(f => f.text) }
+    const texts = review.findings.map(f => f.text)
+    return { findings: texts.length ? texts : ['the reviewer asked for changes without saying what'] }
   }
 
   let findings: string[] = []
