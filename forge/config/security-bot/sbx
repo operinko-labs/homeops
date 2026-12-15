@@ -24,9 +24,20 @@ if [[ "$workdir" != "$root"/* ]]; then
     exit 2
 fi
 
+image=$(cat "$workdir/image" 2>/dev/null) || {
+    echo "sbx: no image file in $workdir" >&2
+    exit 2
+}
+# The image reference lands where podman parses options: only a digest-pinned name may pass.
+if [[ ! "$image" =~ ^[a-z0-9][^[:space:]]*@sha256:[0-9a-f]{64}$ ]]; then
+    echo "sbx: the image file does not hold a digest-pinned image reference" >&2
+    exit 2
+fi
+
 exec podman run --rm --pull=never --userns=keep-id --network=pasta \
+    --timeout=1200 --cap-drop=all --security-opt=no-new-privileges --pids-limit=512 --memory=2g \
     -v "$workdir/repo:/app:Z${ro:+,ro}" \
     -v /opt/security-bot/composer.phar:/usr/local/bin/composer:ro \
     -w /app \
     -e COMPOSER_HOME=/tmp/composer -e HTTPS_PROXY -e HTTP_PROXY \
-    "$(cat "$workdir/image")" "$@"
+    "$image" "$@"

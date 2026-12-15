@@ -1,10 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { argsOf, claudeArgsOf, exitCodeOf, LIMITS, usageLimitHit } from './security-fix.ts'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { argsOf, claudeArgsOf, exitCodeOf, LIMITS, stdinOf, usageLimitHit } from './security-fix.ts'
 
 const W = '/var/lib/security-bot/work/x'
 const flag = (a: string[], name: string) => a[a.indexOf(name) + 1]
 const tools = (a: string[], name: string) => flag(a, name).split(',')
+const rule = (tool: string, p: string) => `${tool}(/${W}${p})` // `//` = absolute path in a permission rule
 
 test('argsOf accepts a stage, a known model and a workdir under the work root', () => {
   assert.deepEqual(argsOf(['coordinator', 'claude-opus-5-5', W]), { stage: 'coordinator', model: 'claude-opus-5-5', workdir: W })
@@ -21,32 +25,39 @@ test('argsOf rejects anything else', () => {
   assert.throws(() => argsOf(['coordinator', 'claude-opus-5-5', W, 'extra']))
 })
 
-test('the reviewer reads and inspects but has no Edit and no unscoped Write', () => {
-  const a = claudeArgsOf('reviewer', 'claude-opus-5-5', W)
-  assert.equal(flag(a, '--model'), 'claude-opus-5-5')
-  assert.equal(flag(a, '--max-turns'), '30')
-  assert.ok(a.includes('--strict-mcp-config'))
-  assert.equal(flag(a, '--mcp-config'), '{"mcpServers":{}}')
-  assert.equal(flag(a, '--permission-mode'), 'dontAsk')
-  assert.equal(flag(a, '--output-format'), 'json')
-  assert.ok(a.includes('-p'))
-  const allowed = tools(a, '--allowed-tools')
-  for (const t of ['Read', 'Grep', 'Glob', 'Bash(sbx --ro:*)']) assert.ok(allowed.includes(t), t)
-  assert.ok(!allowed.includes('Edit') && !allowed.includes('Write'))
-  assert.ok(!allowed.some(t => t.startsWith('Edit') || t === 'Bash(sbx:*)'))
-  assert.ok(allowed.includes(`Write(/${W}/out/**)`))
+const readOnly = [rule('Read', '/**'), rule('Edit', '/out/**'), 'Bash(sbx --ro:*)']
+const expected = {
+  coordinator: readOnly,
+  reviewer: readOnly,
+  implementer: [rule('Read', '/**'), rule('Edit', '/repo/composer.json'), rule('Edit', '/repo/composer.lock'), rule('Edit', '/out/**'), 'Bash(sbx:*)'],
+}
+
+test('each stage has exactly its allow list and its flags', () => {
+  for (const [s, model, turns] of [['coordinator', 'claude-opus-5-5', '30'], ['reviewer', 'claude-opus-5-5', '30'], ['implementer', 'claude-sonnet-5-5', '40']] as const) {
+    const a = claudeArgsOf(s, model, W)
+    assert.deepEqual(tools(a, '--allowed-tools'), expected[s], s)
+    assert.equal(flag(a, '--model'), model)
+    assert.equal(flag(a, '--max-turns'), turns)
+    assert.ok(a.includes('--strict-mcp-config') && a.includes('-p'))
+    assert.equal(flag(a, '--mcp-config'), '{"mcpServers":{}}')
+    assert.equal(flag(a, '--permission-mode'), 'dontAsk')
+    assert.equal(flag(a, '--output-format'), 'json')
+  }
 })
 
-test('the implementer adds edits and the full sandbox', () => {
-  const allowed = tools(claudeArgsOf('implementer', 'claude-sonnet-5-5', W), '--allowed-tools')
-  for (const t of ['Edit', 'Write', 'Bash(sbx:*)', 'Bash(git diff:*)', 'Bash(git status:*)']) assert.ok(allowed.includes(t), t)
-  assert.equal(flag(claudeArgsOf('implementer', 'claude-sonnet-5-5', W), '--max-turns'), '40')
+test('no stage has a bare file tool or any host git, and only the implementer edits the manifest', () => {
+  for (const s of Object.keys(LIMITS) as (keyof typeof LIMITS)[]) {
+    const allowed = tools(claudeArgsOf(s, 'claude-opus-5-5', W), '--allowed-tools')
+    for (const t of ['Read', 'Grep', 'Glob', 'Edit', 'Write']) assert.ok(!allowed.includes(t), `${s} has bare ${t}`)
+    assert.ok(!allowed.some(t => /git|^Write/.test(t)), s)
+    assert.equal(allowed.some(t => /composer\.(json|lock)/.test(t)), s === 'implementer', s)
+  }
 })
 
 test('every stage disallows web and subagent tools and appends its own prompt', () => {
   for (const s of Object.keys(LIMITS) as (keyof typeof LIMITS)[]) {
     const a = claudeArgsOf(s, 'claude-opus-5-5', W)
-    assert.deepEqual(tools(a, '--disallowed-tools'), ['WebFetch', 'WebSearch', 'Task'])
+    assert.deepEqual(tools(a, '--disallowed-tools'), ['WebFetch', 'WebSearch', 'Task', 'Agent'])
     assert.match(flag(a, '--append-system-prompt-file'), new RegExp(`prompts[\\\\/]${s}\\.md$`))
   }
 })
@@ -58,11 +69,27 @@ test('usageLimitHit matches the limit messages and not ordinary errors', () => {
   assert.equal(usageLimitHit('{"is_error":true,"result":"API Error: 500"}'), false)
 })
 
-test('exitCodeOf judges success from the JSON alone', () => {
-  assert.equal(exitCodeOf('{"type":"result","is_error":false,"result":"done"}'), 0)
+test('exitCodeOf judges success from the JSON alone: is_error false and subtype success', () => {
+  assert.equal(exitCodeOf('{"type":"result","subtype":"success","is_error":false,"result":"done"}'), 0)
+  assert.equal(exitCodeOf('{"type":"result","subtype":"error_max_turns","is_error":false}'), 1)
+  assert.equal(exitCodeOf('{"is_error":false,"result":"no subtype"}'), 1)
   assert.equal(exitCodeOf('{"is_error":true,"result":"API Error: 500"}'), 1)
   assert.equal(exitCodeOf('{"is_error":true,"result":"hit your limit"}'), 2)
   assert.equal(exitCodeOf(''), 1)
   assert.equal(exitCodeOf('Error: something'), 1)
   assert.equal(exitCodeOf('{"result":"no is_error field"}'), 1)
+})
+
+test('stdinOf orders brief, findings, instruction and names each stage output', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-'))
+  mkdirSync(join(dir, 'out'))
+  writeFileSync(join(dir, 'brief.md'), 'BRIEF')
+  const without = stdinOf('coordinator', dir)
+  assert.ok(without.startsWith('BRIEF\n\n') && !without.includes('FINDINGS'))
+  writeFileSync(join(dir, 'findings.md'), 'FINDINGS')
+  const s = stdinOf('coordinator', dir)
+  assert.ok(s.indexOf('BRIEF') < s.indexOf('FINDINGS') && s.indexOf('FINDINGS') < s.indexOf('out/plan.json'))
+  assert.match(s, /out\/plan\.md/)
+  assert.match(stdinOf('implementer', dir), /out\/result\.json/)
+  assert.match(stdinOf('reviewer', dir), /out\/review\.json/)
 })

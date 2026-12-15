@@ -30,18 +30,18 @@ export function argsOf(argv: string[]): { stage: Stage; model: string; workdir: 
 }
 
 export function claudeArgsOf(stage: Stage, model: string, workdir: string): string[] {
-  // Every stage writes its result under out/, so the read-only stages get a Write scoped to it (`//` = absolute path).
-  const outWrite = `Write(/${workdir}/out/**)`
+  // Scoped rules only (`//` = absolute path): a bare Read/Grep/Glob/Edit/Write is not confined to the work directory.
+  const at = (tool: string, p: string) => `${tool}(/${workdir}${p})`
   const allowed = stage === 'implementer'
-    ? ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash(sbx:*)', 'Bash(git diff:*)', 'Bash(git status:*)']
-    : ['Read', 'Grep', 'Glob', outWrite, 'Bash(sbx --ro:*)', 'Bash(git diff:*)', 'Bash(git status:*)']
+    ? [at('Read', '/**'), at('Edit', '/repo/composer.json'), at('Edit', '/repo/composer.lock'), at('Edit', '/out/**'), 'Bash(sbx:*)']
+    : [at('Read', '/**'), at('Edit', '/out/**'), 'Bash(sbx --ro:*)']
   return [
     '-p', '--max-turns', String(LIMITS[stage].turns), '--model', model, '--output-format', 'json',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--permission-mode', 'dontAsk',
     '--append-system-prompt-file', join(import.meta.dirname, 'prompts', `${stage}.md`),
     '--allowed-tools', allowed.join(','),
-    '--disallowed-tools', 'WebFetch,WebSearch,Task',
+    '--disallowed-tools', 'WebFetch,WebSearch,Task,Agent',
   ]
 }
 
@@ -58,7 +58,7 @@ export function usageLimitHit(output: string): boolean {
 /** Exit code for a finished CLI run, judged from stdout alone. */
 export function exitCodeOf(stdout: string): 0 | 1 | 2 {
   let ok = false
-  try { ok = JSON.parse(stdout)?.is_error === false } catch { /* not JSON */ }
+  try { const r = JSON.parse(stdout); ok = r?.is_error === false && r?.subtype === 'success' } catch { /* not JSON */ }
   if (ok) return 0
   return usageLimitHit(stdout) ? 2 : 1
 }
@@ -74,11 +74,12 @@ async function main(): Promise<number> {
   if (userInfo().username !== 'claude') throw new Error('security-fix must run as the claude user')
   const { stage, model, workdir } = argsOf(process.argv.slice(2))
   const token = readFileSync('/etc/security-bot/claude-token', 'utf8').trim()
+  const { homedir, uid } = userInfo()
   const proxy = 'http://192.168.7.34:3128'
   const env = {
     CLAUDE_CODE_OAUTH_TOKEN: token, HTTPS_PROXY: proxy, HTTP_PROXY: proxy,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
-    SBX_WORKDIR: workdir, PATH: '/usr/local/bin:/usr/bin:/bin',
+    SBX_WORKDIR: workdir, HOME: homedir, XDG_RUNTIME_DIR: `/run/user/${uid}`, PATH: '/usr/local/bin:/usr/bin:/bin',
   }
   const child = spawn('claude', claudeArgsOf(stage, model, workdir), { cwd: workdir, env, stdio: ['pipe', 'pipe', 'inherit'] })
   const timer = setTimeout(() => child.kill('SIGKILL'), LIMITS[stage].minutes * 60_000)
