@@ -1,7 +1,7 @@
 # Security-update bot for the Drupal sites
 
 Date: 2026-12-15
-Status: design, awaiting approval (revised 2026-12-16)
+Status: design, awaiting approval (revised 2026-12-16, second round)
 
 ## Intent
 
@@ -94,9 +94,19 @@ way a person would.
 - **Forgejo:** everything is homed there. The bot's PRs follow the site repos' conventions: a Conventional Commits
   title, no AI attribution in commits or PR text, and rebase-merge with the branch deleted, as the 2026-12-15 fix PRs
   were.
-- **Lock resolution:** done with Composer ≥ 2.11 against PHP 8.4, as CI does, using
-  `--no-install --no-scripts --no-plugins --ignore-platform-req=ext-*`. Composer 2.7 (WSL's) rewrites
-  `published-time`/`plugin-api-version` and gives 300–500 line diffs.
+- **Lock resolution:** done in the site's own runtime, so PHP's version, extensions and `lib-*` versions are the
+  real ones:
+  - each site's Dockerfile builds `FROM` `drupal-php-fpm:8.5-fpm-alpine-…` from lab-images;
+  - leo_cal also pins `config.platform.php` 8.3.0, which Composer applies on its own;
+  - there's no `--ignore-platform-req`.
+
+  Composer must be ≥ 2.11. Composer 2.7 (WSL's) rewrites `published-time`/`plugin-api-version` and gives 300–500 line
+  diffs.
+- **Two PHP versions:** site CI installs with PHP 8.4 (`setup-php`), while production runs 8.5, so a lock must
+  install on both. That mismatch predates the bot. Moving CI to 8.5 is a separate change.
+- **Composer plugins:** ruoka-admin, leo_cal and ruskonkesateatteri use `cweagans/composer-patches` 2.0 with a
+  committed `patches.lock.json`, and every site allows `composer/installers`, the Drupal scaffold and others.
+  Plugins run as each site's `allow-plugins` says, inside the sandbox (below).
 - **Secrets:** the apply recipe reads them from OpenBao, as the other `forge/` recipes now do. The bot itself keeps no
   secret in a git repo.
 - **Scope:** the bot's Forgejo account can write only to the five site repos. It isn't in `reviewers` and isn't an
@@ -136,7 +146,8 @@ the bot, because `composer audit` is the source of truth.
 |---|---|
 | LXC 134 `security-bot` on meanie | Debian 13, unprivileged, bridge `node`, built like 133 (README "Manual state") |
 | Bot code (wrapper + fixer prompt + tests) | `forge/config/security-bot/` in homeops, staged by `forge/apply-security-bot.sh` and a `just forge apply-security-bot` recipe |
-| Workflow | `operinko-labs/security-bot`: `.forgejo/workflows/run.yaml`, hourly `schedule` + `workflow_dispatch`, `runs-on: security-bot`, `concurrency` one at a time |
+| Workflow | `operinko-labs/security-bot`: `.forgejo/workflows/run.yaml`, `schedule` 03:00, 10:00 and 19:00 UTC (05:00, 12:00, 21:00 Helsinki in winter) + `workflow_dispatch`, `runs-on: security-bot`, `concurrency` one at a time |
+| PHP sandbox | rootless Podman on the LXC (`nesting=1`). Each site's work runs in a container of the image its Dockerfile's `FROM` names (pinned digest, pulled through Harbor), with the work dir mounted, no credentials, and egress only through the proxy |
 | agy tuning | `forge/config/agy-review/` in homeops (brief and tests), re-applied to LXC 133 |
 | Egress allowlist for `claude` | a local allowlisting HTTP proxy on the LXC plus an nftables rule that drops the `claude` user's other outbound traffic |
 | Forgejo user `security-bot` | team `security-bot`: write (code, pulls) on the five site repos only; token scopes `write:repository,write:issue,read:user` |
@@ -161,9 +172,10 @@ The `runner`/`agy` split, with one more step:
 
 ### A run, step by step
 
-The workflow runs hourly. Every run does steps 1, 2, 9 and 10. Only the first run after 03:00 UTC each day scans for
-new advisories (steps 3 to 7), so the scan stays daily, while review rounds and Olli's approvals are acted on within
-the hour instead of the next day. *(My call: daily-only would mean one fix round per day.)*
+The workflow runs three times a day: morning, midday and night (table above). Every run does steps 1, 2, 9 and 10.
+Only the morning run scans for new advisories (steps 3 to 7). The other two move open PRs along: fix rounds, re-reviews
+and Olli's approvals. *(Olli's call: hourly would burn too much quota.)* A run with nothing to act on starts no model at
+all.
 
 1. **Start.**
    - Ping Healthchecks `/start`.
@@ -184,19 +196,11 @@ the hour instead of the next day. *(My call: daily-only would mean one fix round
    - `secbot` clones the site's `main` into a work directory owned by `claude`, with no credentials in the remote URL.
    - It writes the brief: every open advisory on the site (package, installed version, affected range, link). It
      includes every one, not just the new ones, because CI fails on any.
-   - `security-fix` runs `claude -p` headless with that brief and the fixer rules:
-     - update only what's needed to leave `composer audit` clean, with the smallest version moves that do it;
-     - change only `composer.json` and `composer.lock`;
-     - use the Composer flags above;
-     - never bump Drupal core's major or minor version unless the advisory requires it;
-     - write `result.json` with `fixed` or `cannot-fix`, a reason and a one-paragraph rationale.
+   - It runs the fix pipeline (below). The pipeline ends `fixed` (a diff that passed the gate and a clean review) or
+     `cannot-fix` (with a reason).
 
-     A fix round on an open PR (step 8) uses the same entry point. It works on the PR branch, and its brief adds
-     agy's open findings or the failing CI job's log, both quoted as untrusted data.
-   - Claude's tools are limited to file reads and edits in the work directory, `composer` (always with
-     `--no-scripts --no-plugins`) and read-only `git`. It gets no bare `php`, no MCP servers and no web access.
-     *(Builder-check call: no `php`, because it would let Claude run arbitrary code.)*
-   - Each Claude run has time and turn limits (start at 20 min and 40 turns).
+   A fix round on an open PR (step 8) runs the same pipeline on the PR branch. The trigger goes into the brief as
+   untrusted data: agy's open findings or the failing CI job's log. A review from Olli goes in too, as guidance.
 6. **Gate.** `secbot` checks the result deterministically:
    - the diff touches only `composer.json` and/or `composer.lock`;
    - `composer.json` is parsed and compared key by key. Only `require` (and `conflict`) may change: a version
@@ -205,7 +209,8 @@ the hour instead of the next day. *(My call: daily-only would mean one fix round
      (including patches), `autoload` or anything else fails the gate. *(Builder-check call: site CI runs
      `composer install` with plugins and scripts, so those keys would execute.)*
    - `composer validate` passes;
-   - `composer install --no-dev --dry-run` resolves;
+   - `composer install --no-dev --dry-run` resolves in the site's sandbox image (PHP 8.5) and on PHP 8.4 (CI's);
+   - `patches.lock.json` is unchanged; a fix that needs a patch change goes to Olli;
    - `composer audit --locked --no-dev` on the new lock is clean.
 
    Major-version moves are listed in the PR body, not blocked. When a new PR fails the gate, there's no PR: the bot
@@ -227,12 +232,14 @@ the hour instead of the next day. *(My call: daily-only would mean one fix round
      - agy's latest review is `REQUEST_CHANGES` ("Changes recommended" or "Changes required");
      - the required check is `failure`.
 
-     At most 3 fix rounds per PR. Once they're used up, the bot flags Olli in.
+     Each fix round is one run of the fix pipeline, so the reviewer sees the change before agy does again. At most 3
+     fix rounds per PR. Once they're used up, the bot flags Olli in.
    - **Re-request agy once** if agy posted only a failure or quota-skip notice (a temporary state, not a verdict).
      A second such notice flags Olli in.
    - **Flag Olli in** when:
      - agy's latest review is a COMMENT ("needs a closer look"), or the `STILL_LOOK` approval;
-     - the fix rounds are used up, or a fix round fails the gate or comes back `cannot-fix`;
+     - the fix rounds are used up, or a fix round ends `cannot-fix` (including review findings the pipeline couldn't
+       clear);
      - agy failed twice;
      - someone other than the two bots and Olli commented;
      - the head changed under the bot.
@@ -252,6 +259,44 @@ the hour instead of the next day. *(My call: daily-only would mean one fix round
 10. **Summary.**
     - One ntfy message per run, including "nothing to do": merged, waiting, handed off, still quiet.
     - Ping Healthchecks success. A failed run pings `/fail`.
+
+### The fix pipeline
+
+This is a light version of how a person works with the superpowers skills: plan, implement, review with fresh eyes,
+then loop. `secbot` drives it as separate `claude -p` sessions, one per stage, so each stage starts with fresh context.
+The wrapper, not a model, picks each stage's model and counts rounds. *(My call over having one Claude session spawn
+subagents: the wrapper can then guarantee fresh context, enforce the caps, and gate every diff.)*
+
+1. **Coordinator: Opus 5.5.**
+   - Reads the brief, the site's `composer.json`/`composer.lock`, and the reviewer's or agy's findings from earlier
+     rounds.
+   - Investigates in the sandbox (`composer why`, `why-not`, `show`, `outdated`, `update --dry-run`).
+   - Writes `plan.md`: the cause, the version moves, any `composer.json` constraint change, and the risks.
+   - Writes `plan.json` with `complexity: simple | complex`, or `cannot-fix` with a reason. *Simple* means named
+     version moves within the existing constraints, with no `composer.json` change. Everything else is *complex*.
+   - Edits nothing.
+2. **Implementer: Sonnet 5.5 for simple, Opus 5.5 for complex.** It's a fresh session that gets the brief and the
+   plan only. It makes the change with Composer in the sandbox and writes `result.json`. A simple plan that fails the
+   gate gets one retry on Opus.
+3. **Gate.** The deterministic checks (step 6). A failure goes back to the coordinator as a finding.
+4. **Reviewer: Opus 5.5, a fresh session.**
+   - Gets the brief, the plan, the diff and the gate's output, but not the implementer's reasoning.
+   - Read-only: it can run Composer's inspection commands in the sandbox and edits nothing.
+   - Returns `findings` (each with a severity) and `verdict: clean | changes`.
+5. **Back to the coordinator.**
+   - **Clean:** the change goes on: a new PR (step 7), or a push and a re-request on an open PR.
+   - **Findings:** the coordinator plans the fix from them and the loop runs again from step 2.
+   - At most 2 internal fix rounds per pipeline run. Findings still open after that mean `cannot-fix` for a new PR,
+     and flag Olli in for an open one.
+
+**Tools by stage:**
+- Coordinator and reviewer: file reads and `sbx composer …` (inspection and `--dry-run` only).
+- Implementer: also file edits in the work directory and `sbx composer …`/`sbx php …`.
+- No stage gets MCP servers, web tools or Forgejo.
+- `sbx` runs its arguments in the site's sandbox container (see Pieces).
+
+Each stage has its own time and turn limits. Start at 10 min and 30 turns for the coordinator and the reviewer, and
+20 min and 40 turns for the implementer.
 
 ### The seen log
 
@@ -306,23 +351,22 @@ re-applied. Renovate's PRs still skip agy, as today.
   - 5 new PRs per day;
   - one open bot PR per site;
   - 3 fix rounds per PR, then Olli;
-  - Claude time and turn limits per run (step 5);
+  - per-stage time and turn limits, and 2 internal rounds per pipeline run (the fix pipeline);
   - Claude runs only when step 4 finds something new or a PR needs a fix round.
   - If Claude hits the subscription's usage limit, the run counts it as temporary: no handoff, no seen-log change,
-    and the next run tries again.
+    and the next scheduled run tries again.
 
 ## Left to the builder
 
-- **Composer on the LXC:** Debian 13's `php8.4-cli` plus a pinned `composer.phar` matching `drupal-audit`'s 2.11.x
-  (recommended: it matches CI's PHP 8.4), or Docker with `composer:2` (needs `nesting=1`). The result must keep lock
-  metadata as Composer ≥ 2.11 writes it.
+- **Sandbox:** rootless Podman in the unprivileged LXC (check it works with `nesting=1`, and how `sbx` forces the
+  proxy and drops credentials), plus a PHP 8.4 image for the gate's CI-side dry run.
 - **Language and structure:** match agy-review (TypeScript on Node 22, `node --test`) unless there's a reason not to.
 - **Claude Code wiring:**
   - exact CLI flags for headless, non-interactive runs;
-  - the tool allowlist;
+  - the per-stage tool allowlists, and the prompts for each stage;
+  - the model ids (`claude-opus-5-5`, `claude-sonnet-5-5`), kept in one config file;
   - where the sign-in lives under `~claude`;
-  - model choice;
-  - the turn and time limits.
+  - tuning the per-stage turn and time limits.
 - **OpenBao:** the path layout for the bot's secrets, and how the apply reads them.
 - **Healthchecks:** the check's name and schedule.
 - **Egress proxy:** which proxy (tinyproxy, squid or similar), the exact host list (check what `claude -p` and
@@ -330,6 +374,8 @@ re-applied. Renovate's PRs still skip agy, as today.
 - **Workflow file:** the exact `run.yaml`, and whether the repo also holds a README.
 - **ServiceAccount and kubeconfig:** how they're made and delivered (homeops manifest + a token in OpenBao).
 - **Tests:**
+  - the pipeline's control flow: complexity picks the model, a failed gate goes back to the coordinator, the round
+    cap, and `cannot-fix`;
   - the merge rules (each agy review state and comment case);
   - the gate (each rejection);
   - the seen-log filter (new, quiet, expired, version changed).
@@ -344,3 +390,10 @@ re-applied. Renovate's PRs still skip agy, as today.
   approved and CI is green.
 - **agy tuning:** agy should handle dependency-only cases better, and for what's left the bot needs a way to flag Olli
   in.
+- **Schedule:** a few runs a day (morning, midday, night), not hourly, to save quota.
+- **Platform:** don't resolve with platform checks turned off. Composer has to see each site's real PHP and library
+  versions.
+- **Usage limit:** hitting the subscription's limit is temporary: retry on the next run, no flag.
+- **Fix pipeline:** a light version of the superpowers flow: a coordinator plans, an implementer picked by complexity
+  (Sonnet for simple, Opus for complex) fixes, a fresh-context model reviews, and the loop repeats until the review is
+  clean. Only then does it go to a PR and agy.
