@@ -437,14 +437,28 @@ test('a merge Forgejo refuses on an approved, green PR flags Olli once per head'
   assert.deepEqual(second.errors, [])
 })
 
-test('a merge that fails without an HTTP refusal is an error, not a flag', async () => {
-  const w = world()
-  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
-  w.deps.forgejo.merge = async () => { throw new Error('fetch failed') }
-  const report = await run('advance', w.deps)
-  assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open')
-  assert.equal(w.named('comment').length, 0)
-  assert.match(report.errors.join('\n'), /leo_cal#7: fetch failed/)
+test('a merge that fails with a server error or no HTTP status is an error, not a flag', async () => {
+  for (const msg of ['fetch failed', 'Forgejo refused the merge: HTTP 500', 'Forgejo refused the merge: HTTP 503']) {
+    const w = world()
+    w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+    w.deps.forgejo.merge = async () => { throw new Error(msg) }
+    const report = await run('advance', w.deps)
+    assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open', msg)
+    assert.equal(w.named('comment').length, 0, msg)
+    assert.ok(report.errors.includes(`leo_cal#7: ${msg}`), msg)
+  }
+})
+
+test('a merge refused with any 4xx flags Olli', async () => {
+  for (const status of [403, 405, 422]) {
+    const w = world()
+    w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+    w.deps.forgejo.merge = async () => { throw new Error(`Forgejo refused the merge: HTTP ${status}`) }
+    const report = await run('advance', w.deps)
+    assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged', String(status))
+    assert.match(w.named('comment')[0][3], new RegExp(`\\(HTTP ${status}\\)`))
+    assert.deepEqual(report.errors, [])
+  }
 })
 
 test('flag saves the record before it comments: a failed comment still leaves the PR flagged', async () => {

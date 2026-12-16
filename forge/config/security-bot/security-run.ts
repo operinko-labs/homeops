@@ -241,8 +241,9 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string): Promise<v
   try {
     await deps.forgejo.merge(repo, rec.number, headSha)
   } catch (e) {
-    // A refusal (a conflict with main, branch protection) needs a person; anything else is an error to retry.
-    const status = /HTTP (\d{3})\b/.exec(messageOf(e))?.[1]
+    // A refusal (4xx: a conflict with main, branch protection) needs a person; a server error or no answer is an
+    // error, retried next run.
+    const status = /HTTP (4\d\d)\b/.exec(messageOf(e))?.[1]
     if (!status) throw e
     if (rec.mergeRefusedFor === headSha) ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
     else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
