@@ -89,6 +89,13 @@ test('lockProblem rejects mirrors and transport options a new or changed entry b
   assert.equal(lockProblem({ packages: [withMirrors('1.0.0')] }, { packages: [withMirrors('1.1.0')] }), null, 'mirrors the base entry already had')
 })
 
+test('lockProblem accepts the scp form only on source.url, never on dist.url or notification-url', () => {
+  const add = (extra: object) => lk(l => { l.packages.push(pkg('n/n', '1.0.0', extra)) })
+  assert.match(lockProblem(lockBase, add({ dist: { type: 'zip', url: 'x@github.com:a/a.zip' } }))!, /URL host/)
+  assert.match(lockProblem(lockBase, add({ 'notification-url': 'x@packagist.org:downloads' }))!, /notification URL/)
+  assert.equal(lockProblem(lockBase, add({ source: { type: 'git', url: 'git@github.com:n/n.git' } })), null)
+})
+
 test('lockProblem checks a new or changed notification-url', () => {
   const at = (url: string) => ({ 'notification-url': url })
   const bump = (from: string | undefined, to: string) => lockProblem({ packages: [pkg('a/a', '1.0.0', from ? at(from) : {})] }, { packages: [pkg('a/a', '1.1.0', at(to))] })

@@ -48,10 +48,11 @@ export const LOCK_HOSTS = ['api.github.com', 'github.com', 'codeload.github.com'
 // the sites name (Packagist, drupal.org's and asset-packagist's), whose entries carry their own.
 const NOTIFY_HOSTS = [...LOCK_HOSTS, 'packagist.org', 'packages.drupal.org', 'asset-packagist.org']
 
-// The host of an https URL or a `git@host:path` scp form; any other scheme (file:, http:, ssh:, git:) has none.
-function urlHost(url: string): string | null {
-  const scp = /^[\w.-]+@([\w.-]+):/.exec(url)
-  if (scp) return scp[1]
+// The host of an https URL, or of a `git@host:path` scp form where scp is allowed (a git source.url only); any other
+// scheme (file:, http:, ssh:, git:) has none.
+function urlHost(url: string, scp = false): string | null {
+  const m = scp ? /^[\w.-]+@([\w.-]+):/.exec(url) : null
+  if (m) return m[1]
   try { const u = new URL(url); return u.protocol === 'https:' ? u.hostname : null } catch { return null }
 }
 
@@ -77,9 +78,9 @@ export function lockProblem(lockBefore: any, lockAfter: any): string | null {
     }
     if (typeof p.name !== 'string' || !PACKAGE_NAME.test(p.name)) return `locked package "${safeName(p.name)}" has a name Composer does not accept`
     if (typeof p.version !== 'string' || !VERSION.test(p.version)) return `locked package "${safeName(p.name)}" has an unsafe version`
-    for (const u of [p.dist?.url, p.source?.url]) {
+    for (const [u, scp] of [[p.dist?.url, false], [p.source?.url, true]] as const) {
       if (u == null) continue
-      const host = typeof u === 'string' ? urlHost(u) : null
+      const host = typeof u === 'string' ? urlHost(u, scp) : null
       if (!host || !LOCK_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" uses a URL host that is not allowed`
     }
     // Mirrors and transport options redirect or loosen the download: only the base entry's own may stay.
@@ -87,7 +88,7 @@ export function lockProblem(lockBefore: any, lockAfter: any): string | null {
     if (!isDeepStrictEqual(p['transport-options'], b?.['transport-options'])) return `locked package "${safeName(p.name)}" carries transport options`
     const notify = p['notification-url']
     if (notify != null && notify !== b?.['notification-url']) {
-      const host = typeof notify === 'string' && !notify.startsWith('git@') ? urlHost(notify) : null
+      const host = typeof notify === 'string' ? urlHost(notify) : null
       if (!host || !NOTIFY_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" has a notification URL that is not allowed`
     }
     if (b) {
