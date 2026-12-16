@@ -130,7 +130,7 @@ spec:
               volumeMounts: *pg-mounts
               resources: *pg-resources
             - name: scale-down
-              image: registry.k8s.io/kubectl:v1.37.4@sha256:ffa73f706fa1bd37dee6b5300670334b0275a8754ac263f7623b1ff51e219c21
+              image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
               args:
                 - scale
                 - --namespace=gpro
@@ -144,7 +144,7 @@ spec:
                 limits:
                   memory: 128Mi
             - name: wait-pods-gone
-              image: registry.k8s.io/kubectl:v1.37.4@sha256:ffa73f706fa1bd37dee6b5300670334b0275a8754ac263f7623b1ff51e219c21
+              image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
               args:
                 - wait
                 - --namespace=gpro
@@ -160,7 +160,7 @@ spec:
               volumeMounts: *pg-mounts
               resources: *pg-resources
             - name: scale-up
-              image: registry.k8s.io/kubectl:v1.37.4@sha256:ffa73f706fa1bd37dee6b5300670334b0275a8754ac263f7623b1ff51e219c21
+              image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
               args:
                 - scale
                 - --namespace=gpro
@@ -170,7 +170,7 @@ spec:
               resources: *kubectl-resources
           containers:
             - name: rollout-backend
-              image: registry.k8s.io/kubectl:v1.37.4@sha256:ffa73f706fa1bd37dee6b5300670334b0275a8754ac263f7623b1ff51e219c21
+              image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
               args:
                 - rollout
                 - status
@@ -179,7 +179,7 @@ spec:
                 - --timeout=600s
               resources: *kubectl-resources
             - name: rollout-worker
-              image: registry.k8s.io/kubectl:v1.37.4@sha256:ffa73f706fa1bd37dee6b5300670334b0275a8754ac263f7623b1ff51e219c21
+              image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
               args:
                 - rollout
                 - status
