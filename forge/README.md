@@ -194,10 +194,17 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
   Forgejo, ntfy, Healthchecks and the Kubernetes API).
 - **Watching a run:**
   - The Actions run in `operinko-labs/security-bot` (the job log).
-  - ntfy: `https://ntfy.vaderrp.com/alerts` gets a summary after each run, and a higher-priority message for a flag,
-    a `no-fix` or a rollout failure.
-  - Healthchecks: the check `security-bot` gets a start and a success ping per run (three crons, grace 4 h).
-- **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). A manual run is **Run workflow** with `mode`: `auto`, `scan` or `dry-run`.
+  - ntfy: one summary per run to `https://ntfy.vaderrp.com/alerts`, at priority 5 for a rollout failure, 4 for a
+    flag, a `no-fix` or an error, otherwise 3. A run that finds the lock held sends nothing.
+  - Healthchecks: a run pings `/start`, then success, or `/fail` when the run broke (a failed ntfy send counts). A
+    run that finds the lock held pings nothing. The check's schedule (three crons, grace 4 h) is set by hand in
+    Healthchecks.
+- **Modes:** `auto` (a cron, or no `mode`) scans only on the first run of a UTC day at or after 03:00, and
+  otherwise only advances the open PRs. `scan` (`--scan`) forces a scan. `dry-run` (`--dry-run`) scans but changes
+  nothing in Forgejo, the seen log or the cluster, and skips cleanup and polling; its ntfy title starts `[dry-run]`
+  (the summary and the Healthchecks pings still go out).
+- **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
+  every cron and manual run.
 - **Try a fix by hand:** as root on 134, `sudo -u secbot node --disable-warning=ExperimentalWarning /opt/security-bot/try-fix.ts <site> <git-ref>`
   runs the pipeline for one site at a commit (`<site>` is the repo name, for example `ruoka-admin`).
 - **Apply:** `FORGEJO_RUNNER_TOKEN=… just forge apply-security-bot` (the token is the security-bot repo's runner
@@ -217,7 +224,7 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
     repos: the five site repos only), and not in `reviewers` or the owners.
   - The private repo `operinko-labs/security-bot` with `run.yaml`, `main` protected with no required checks.
   - The Healthchecks check `security-bot` (URL in `kv/infra/forge` as `security_bot_hc_url`) and `security_bot_ntfy_token`.
-  - LXC 134: a plain `pct create 134` from `debian-13-standard`: unprivileged, `features nesting=1,keyctl=1,fuse=1`,
+  - LXC 134: a plain `pct create 134` from `debian-13-standard_13.6-1`: unprivileged, `features nesting=1,keyctl=1,fuse=1`,
     bridge `node`, `192.168.7.34/24` gw `192.168.7.1`, DNS `192.168.5.8`, `rpool-zfs` 32G, 2 cores, 4 GB, root
     `authorized_keys` copied from 133, then `just forge apply-security-bot`.
 
@@ -226,7 +233,7 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
 Not automated for Forgejo and the runners (Renovate doesn't see those LXC binaries). The edge LXC's Traefik and lego are pinned in `forge/config/edge/versions.env`, which Renovate does bump; run `just forge apply-edge` after merging. Last done 2026-10-21: Forgejo 16.0.2 → 17.0.0, runners 13.0.0 → 13.2.0.
 
 - **Forgejo:** `pct snapshot 130 pre-forgejo-<ver>` on meanie (the rollback — the first start migrates the SQLite DB, so the old binary can't simply be put back), download `forgejo-<ver>-linux-amd64` + `.sha256` + `.asc` from the Codeberg release, check both (key `EB114F5E6C0DC2BCDD183550A4B61A2DC5923710`), then `systemctl stop forgejo`, install as `/opt/forgejo/forgejo-<ver>`, repoint the `/opt/forgejo/forgejo` symlink, start, and wait for `/api/healthz`. Migrations are logged as `Migration[...]` in the journal.
-- **Runners:** bump `RUNNER_VERSION` in `apply-runner.sh` and `apply-agy-runner.sh`, then `just forge apply-runner 1`, `apply-runner 2` and `apply-agy-runner`. They download the binary, `.sha256` and `.asc` from `code.forgejo.org/forgejo/runner/releases/download/v<ver>/`, check both and replace `/usr/local/bin/forgejo-runner`. Restart only when `docker ps --filter name=FORGEJO-ACTIONS-TASK` is empty: the config has no `shutdown_timeout`, so a restart cancels running jobs. The in-cluster runner (`kubernetes/apps/actions-runner-system/forgejo-runner`) is an image tag Renovate bumps.
+- **Runners:** bump `RUNNER_VERSION` in `apply-runner.sh`, `apply-agy-runner.sh` and `apply-security-bot.sh`, then `just forge apply-runner 1`, `apply-runner 2`, `apply-agy-runner` and `apply-security-bot`. They download the binary, `.sha256` and `.asc` from `code.forgejo.org/forgejo/runner/releases/download/v<ver>/`, check both and replace `/usr/local/bin/forgejo-runner`. Restart only when `docker ps --filter name=FORGEJO-ACTIONS-TASK` is empty: the config has no `shutdown_timeout`, so a restart cancels running jobs. The in-cluster runner (`kubernetes/apps/actions-runner-system/forgejo-runner`) is an image tag Renovate bumps.
 - Don't use the `/usr/bin/update` community-script helpers on the LXCs, or `update-apps.sh` on meanie, which runs them all. They fetch and run a remote script unpinned and install whichever release is newest by date. On 2026-12-12 `update-apps.sh` swapped runners 1/2 from 13.2.0 to 12.13.3, and Forgejo from 17.0.0 to 17.0.3 as a plain binary over the symlink. The runners were put back on 13.2.0 on 2026-12-15. `update-lxcs.sh`, the weekly cron, only runs apt and is fine.
 
 ## New repos
