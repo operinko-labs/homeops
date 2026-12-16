@@ -184,12 +184,13 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
 
 - **Users:** the runner's jobs run as `runner`. sudoers lets `runner` start `security-run` as `secbot` and nothing
   else. `secbot` runs the bot and alone holds the Forgejo token, the ntfy token, the Healthchecks URL and the
-  kubeconfig. It starts each Claude stage as `claude` (`security-fix`, plus `podman pull` of the site image), which
-  holds only the Claude token. Composer runs in rootless Podman, in the site's own PHP image.
+  kubeconfig. It starts each Claude stage as `claude` (`security-fix`), which holds only the Claude token. Composer
+  runs in rootless Podman, in the site's own PHP image: `secbot` pulls it by digest and pipes `podman save` into
+  `claude`'s `podman load`, and `sbx` runs it by the image ID that load reports.
 - **Egress:** the `claude` user, and its subordinate uids (35000-59999), can reach only tinyproxy on `192.168.7.34:3128`
   (`nftables-claude.nft` drops the rest). tinyproxy allows `api.anthropic.com`, `repo.packagist.org`, `packagist.org`,
-  `packages.drupal.org`, `harbor.vaderrp.com`, `asset-packagist.org` and `cdn.asset-packagist.org`, and denies
-  everything else. `forge/config/security-bot/tinyproxy.filter` is the source of truth. A site that needs another
+  `packages.drupal.org`, `asset-packagist.org` and `cdn.asset-packagist.org`, and denies everything else (Harbor
+  too: `claude` never pulls). `forge/config/security-bot/tinyproxy.filter` is the source of truth. A site that needs another
   Composer host gets one line there, then `just forge apply-security-bot`. `secbot` is not confined this way (it needs
   Forgejo, ntfy, Healthchecks and the Kubernetes API).
 - **Watching a run:**
@@ -205,6 +206,16 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
   (the summary and the Healthchecks pings still go out).
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
+- **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:
+  `pkill -u secbot -f security-run` first (with it alive, a killed stage only ends the round and it starts the next
+  one), then `pkill -u claude` (`security-fix`, the `claude` CLI and its tool calls, `sbx` and its container), then
+  `systemctl start user@$(id -u claude).service` (that `pkill` also stopped claude's user manager, which rootless
+  Podman needs). `cd / && runuser -u claude -- env XDG_RUNTIME_DIR=/run/user/$(id -u claude) podman ps -a` should list
+  nothing. A gate Composer container `secbot` started ends by itself within 10 minutes (`--timeout=600`). The next run
+  takes over the run lock (its holder is no longer a live `security-run`); Healthchecks reports the killed run late.
+- **Residual risk:** the gate checks a new lock package only for its host, and a bumped one only for its repository,
+  never the commit a lock entry points at. A lock that points at a hostile commit in an allowed repository passes the
+  gate; only the two model reviewers and agy stand in its way.
 - **Try a fix by hand:** as root on 134, `sudo -u secbot node --disable-warning=ExperimentalWarning /opt/security-bot/try-fix.ts <site> <git-ref>`
   runs the pipeline for one site at a commit (`<site>` is the repo name, for example `ruoka-admin`).
 - **Apply:** `FORGEJO_RUNNER_TOKEN=… just forge apply-security-bot` (the token is the security-bot repo's runner
