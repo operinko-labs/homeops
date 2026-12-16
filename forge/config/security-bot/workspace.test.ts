@@ -217,6 +217,16 @@ test('every sudo and podman call starts in a directory secbot, claude and root c
   for (const c of spawned) assert.equal(c.opts.cwd, ROOT, `${c.cmd} ${c.args.join(' ')}`)
 })
 
+test('podmanComposer gives the container the proxy as pasta maps the host: host.containers.internal, not the LXC address', () => {
+  const { calls, cp } = fakeSpawner()
+  podmanComposer('/var/lib/security-bot/gate/x', PINNED, ['validate'], cp)
+  const args = calls[0].args
+  assert.ok(args.includes('--network=pasta'))
+  assert.ok(args.includes('HTTPS_PROXY=http://host.containers.internal:3128'), args.join(' '))
+  assert.ok(args.includes('HTTP_PROXY=http://host.containers.internal:3128'))
+  assert.ok(!args.some(a => a.includes('192.168.7.34')))
+})
+
 test('takeLock: one live holder at a time; a recorded pid that is not a live security-run is taken over', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'lock-')), 'security-bot', 'run.lock')
   const live = (pid: number) => pid === process.pid

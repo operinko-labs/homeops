@@ -14,6 +14,9 @@ if [[ $# -eq 0 ]]; then
 fi
 
 root=/var/lib/security-bot/work
+# tinyproxy as the container reaches it. Under --network=pasta 192.168.7.34 (the host-side proxy address security-fix
+# gives claude) is the container's own address; podman (5.3 and later) maps host.containers.internal to the host.
+proxy=http://host.containers.internal:3128
 # Resolve first, so ".." and symlinks can't walk out of the work root.
 workdir=$(realpath -e -- "${SBX_WORKDIR:-}" 2>/dev/null) || {
     echo "sbx: SBX_WORKDIR is unset or does not exist" >&2
@@ -42,5 +45,5 @@ exec podman run --rm --pull=never --userns=keep-id --network=pasta \
     -v "$workdir/repo:/app:Z${ro:+,ro}" \
     -v /opt/security-bot/composer.phar:/usr/local/bin/composer:ro \
     -w /app \
-    -e COMPOSER_HOME=/tmp/composer -e HTTPS_PROXY -e HTTP_PROXY \
+    -e COMPOSER_HOME=/tmp/composer -e HTTPS_PROXY="$proxy" -e HTTP_PROXY="$proxy" \
     "$image" "$@"

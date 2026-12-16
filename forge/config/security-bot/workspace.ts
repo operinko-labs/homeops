@@ -20,7 +20,9 @@ export const CWD = ROOT
 export const STATE_DB = `${ROOT}/state.db`
 export const LOCK = '/run/security-bot/run.lock'
 const SECRETS = '/etc/security-bot'
-const PROXY = 'http://192.168.7.34:3128'
+// tinyproxy as a --network=pasta container reaches it: 192.168.7.34 inside the container is the container's own
+// address, so the proxy goes by host.containers.internal, which podman (5.3 and later) maps to the host through pasta.
+const CONTAINER_PROXY = 'http://host.containers.internal:3128'
 export const PHP84_IMAGE = 'docker.io/library/php:8.4-cli-alpine@sha256:27dfa2ee8fca616cd19da27b5e14393f0345e531a258d19182fbb0534b17353f'
 const COMPOSER_PHAR = '/opt/security-bot/composer.phar'
 const HANDOVER = '/usr/local/sbin/security-handover'
@@ -265,7 +267,7 @@ export function podmanComposer(dir: string, image: string, args: string[], cp: S
     'run', '--rm', '--pull=never', '--userns=keep-id', '--network=pasta',
     '--timeout=600', '--cap-drop=all', '--security-opt=no-new-privileges', '--pids-limit=512', '--memory=2g',
     '-v', `${dir}:/app:Z,ro`, '-v', `${COMPOSER_PHAR}:/usr/local/bin/composer:ro`, '-w', '/app',
-    '-e', 'COMPOSER_HOME=/tmp/composer', '-e', `HTTPS_PROXY=${PROXY}`, '-e', `HTTP_PROXY=${PROXY}`,
+    '-e', 'COMPOSER_HOME=/tmp/composer', '-e', `HTTPS_PROXY=${CONTAINER_PROXY}`, '-e', `HTTP_PROXY=${CONTAINER_PROXY}`,
     image, 'composer', ...args,
   ], { cwd: CWD, encoding: 'utf8', maxBuffer: BIG, timeout: 660_000, env: podmanEnv() })
   return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
