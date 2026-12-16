@@ -2,19 +2,19 @@
 // try-fix: one fix attempt end to end, by hand. As root on the bot's LXC:
 //   sudo -u secbot node --disable-warning=ExperimentalWarning /opt/security-bot/try-fix.ts <site> <git-ref>
 // It clones the site at <git-ref> (a commit or a branch), audits it, runs the pipeline and the gate, and prints the
-// diff, the PR title and the body. It writes nothing to Forgejo or the seen log, and pushes nothing.
+// diff, the PR title and the body. It writes nothing to Forgejo or the seen log, and its checkout cannot push.
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { prBodyOf, prTitleOf, scanBrief } from './brief.ts'
-import { assertUser, attemptFix, fixDeps, forgejoToken } from './security-run.ts'
 import { SITES } from './sites.ts'
+import { assertUser, attemptFix, secret, tryFixDeps } from './workspace.ts'
 
 async function main(argv: string[]): Promise<number> {
   const [repo, ref, ...rest] = argv
   const site = SITES.find(s => s.repo === repo)
   if (!site || !ref || rest.length) throw new Error(`usage: try-fix <site> <git-ref>; sites: ${SITES.map(s => s.repo).join(', ')}`)
   assertUser('secbot')
-  const deps = fixDeps(forgejoToken())
+  const deps = tryFixDeps(secret('forgejo-token'))
   const advisories = await deps.audit(site, ref)
   if (!advisories.length) {
     process.stdout.write(`${site.repo} at ${ref}: composer audit is clean, nothing to fix.\n`)
