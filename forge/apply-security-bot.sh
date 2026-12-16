@@ -121,6 +121,8 @@ fi
 mtas=()
 for p in postfix exim4 exim4-base exim4-config exim4-daemon-light exim4-daemon-heavy; do pkg_installed "$p" && mtas+=("$p"); done
 if [[ ${#mtas[@]} -gt 0 ]]; then
+  # Stop it first: the purge deletes postfix.service before stopping it, which leaves master listening on :25.
+  systemctl stop postfix.service exim4.service 2>/dev/null || true
   apt-get purge -y -qq "${mtas[@]}" >/dev/null
   apt-get autoremove -y -qq >/dev/null
   CHANGED+=("purged ${mtas[*]}")
@@ -186,6 +188,19 @@ done
 # --- egress: tinyproxy allowlist + nftables for claude and its subordinate uids --------------------
 install_if_changed "$STAGING/security-bot/tinyproxy.conf" /etc/tinyproxy/tinyproxy.conf 644 root:root
 install_if_changed "$STAGING/security-bot/tinyproxy.filter" /etc/tinyproxy/filter 644 root:root
+# tinyproxy binds 192.168.7.34, which isn't there yet when network.target is reached: at boot it exits with "Could not
+# create listening sockets" and stays down until the next apply. Wait for the network, and retry if it still loses.
+install -d -m 755 -o root -g root /etc/systemd/system/tinyproxy.service.d
+install_stdin /etc/systemd/system/tinyproxy.service.d/wait-online.conf 644 root:root <<'EOF'
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Restart=on-failure
+RestartSec=5
+EOF
+changed /etc/systemd/system/tinyproxy.service.d/wait-online.conf && systemctl daemon-reload
 systemctl enable -q tinyproxy
 if changed /etc/tinyproxy/tinyproxy.conf || changed /etc/tinyproxy/filter; then
   systemctl restart tinyproxy
