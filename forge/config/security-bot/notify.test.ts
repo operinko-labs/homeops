@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
 
-const empty = (over: Partial<RunReport> = {}): RunReport => ({ mode: 'scan', merged: [], opened: [], waiting: [], flagged: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [], ...over })
+const empty = (over: Partial<RunReport> = {}): RunReport => ({ mode: 'scan', merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [], ...over })
 
 test('nothing happened', () => {
   assert.deepEqual(summaryOf(empty()), { title: 'security-bot: nothing to do', body: '', priority: 3 })
@@ -22,6 +22,13 @@ test('flag, no-fix and errors alone give priority 4; rollout failure 5', () => {
   assert.equal(summaryOf(empty({ flagged: ['a#1'], rolloutFailed: ['b'] })).priority, 5)
   assert.match(summaryOf(empty({ flagged: ['a#1'] })).body, /^Flagged for Olli: a#1$/)
   assert.match(summaryOf(empty({ noFix: ['a'], rolloutFailed: ['b'] })).body, /No fix: a\nRollout failed: b/)
+})
+test('handed-off PRs get their own line and leave the priority alone', () => {
+  const s = summaryOf(empty({ handedOff: ['leo_cal#7'] }))
+  assert.equal(s.body, 'Handed off: leo_cal#7')
+  assert.equal(s.priority, 3)
+  assert.equal(s.title, 'security-bot: 0 merged, 0 opened, 0 flagged')
+  assert.match(summaryOf(empty({ flagged: ['a#1'], handedOff: ['b#2'] })).body, /^Flagged for Olli: a#1\nHanded off: b#2$/)
 })
 test('dry-run prefix', () => {
   assert.match(summaryOf(empty({ mode: 'dry-run' })).title, /^\[dry-run\] security-bot: /)

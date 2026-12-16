@@ -336,6 +336,7 @@ test('advance, flag: Olli requested, a comment with @ollie-admin and the reason,
   assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
   assert.equal(report.flagged.length, 1)
   assert.match(report.flagged[0], /leo_cal#7/)
+  assert.match(report.flagged[0], /https:\/\/forgejo\.vaderrp\.com\/operinko-labs\/leo_cal\/pulls\/7\b/)
 })
 
 test('advance, a review by someone else is foreign activity: flag', async () => {
@@ -382,6 +383,77 @@ test('advance, fix-round olli: Olli re-requested, fixRounds unchanged', async ()
   assert.equal(rec.fixRounds, 3)
   assert.equal(rec.pushedHead, NEW)
   assert.equal(rec.pushedAt, iso(T0))
+})
+
+test('an Olli changes request whose round found no fix is not run again: one pipeline run, one comment', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'no patched release' }, { kind: 'cannot-fix', reason: 'again' }] })
+  w.openPr({ check: 'success', reviews: [review('ollie-admin', 'REQUEST_CHANGES', 'pin it lower')] }, { state: 'flagged' })
+  await run('advance', w.deps)
+  w.setTime(T0 + 7 * 3600_000)
+  const second = await run('advance', w.deps)
+  assert.equal(w.named('pipeline').length, 1)
+  assert.equal(w.named('comment').length, 1)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.deepEqual(second.waiting, ['leo_cal#7 (on Olli)'])
+})
+
+test('a new Olli changes request after a round that found no fix runs again', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'no patched release' }] })
+  w.openPr({ check: 'success', reviews: [review('ollie-admin', 'REQUEST_CHANGES', 'pin it lower')] }, { state: 'flagged' })
+  await run('advance', w.deps)
+  w.pulls.get(`${REPO}#7`)!.reviews.push(review('ollie-admin', 'REQUEST_CHANGES', 'try 1.0.5', HEAD, T0 + 3600_000))
+  w.setTime(T0 + 7 * 3600_000)
+  await run('advance', w.deps)
+  assert.equal(w.named('pipeline').length, 2)
+  assert.match(w.named('pipeline')[1][2], /try 1\.0\.5/)
+})
+
+test('an Olli round on an unflagged PR leaves it flagged, on Olli', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('ollie-admin', 'REQUEST_CHANGES', 'pin it lower')] })
+  await run('advance', w.deps)
+  const rec = w.seen.openPr('leo_cal')!
+  assert.equal(rec.state, 'flagged')
+  assert.equal(rec.pushedHead, NEW)
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'ollie-admin']])
+})
+
+test('a merge Forgejo refuses on an approved, green PR flags Olli once per head', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('ollie-admin', 'APPROVED')] })
+  w.deps.forgejo.merge = async (repo, n, sha) => { w.calls.push(['merge', repo, n, sha]); throw new Error('Forgejo refused the merge: HTTP 409') }
+  const report = await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.deepEqual(report.errors, [])
+  assert.equal(report.flagged.length, 1)
+  const [c] = w.named('comment')
+  assert.match(c[3], /^@ollie-admin Approved and green, but Forgejo refused the merge \(HTTP 409\)\.$/)
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'ollie-admin']])
+  w.setTime(T0 + 7 * 3600_000)
+  const second = await run('advance', w.deps)
+  assert.equal(w.named('merge').length, 2)
+  assert.equal(w.named('comment').length, 1)
+  assert.deepEqual(second.flagged, [])
+  assert.deepEqual(second.errors, [])
+})
+
+test('a merge that fails without an HTTP refusal is an error, not a flag', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  w.deps.forgejo.merge = async () => { throw new Error('fetch failed') }
+  const report = await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open')
+  assert.equal(w.named('comment').length, 0)
+  assert.match(report.errors.join('\n'), /leo_cal#7: fetch failed/)
+})
+
+test('flag saves the record before it comments: a failed comment still leaves the PR flagged', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'COMMENT', 'look closer')] })
+  w.deps.forgejo.comment = async () => { throw new Error('Forgejo refused the comment: HTTP 500') }
+  const report = await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(report.errors.join('\n'), /HTTP 500/)
 })
 
 test('advance, a fix round that ends cannot-fix flags Olli', async () => {
@@ -442,6 +514,14 @@ test('a PR Olli closed: only its pr-open findings are handed off, record closed'
   assert.equal(w.seen.openPr('leo_cal'), undefined)
   assert.deepEqual(w.findings().map(f => [f.key, f.state]), [[keyOf(adv()), 'handed-off']])
   assert.deepEqual(w.writes(), [])
+})
+
+test('a PR closed by hand shows up in the summary as handed off', async () => {
+  const w = world({ advisories: { leo_cal: [] } })
+  w.openPr({ state: 'closed' })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(report.handedOff, ['leo_cal#7'])
+  assert.match(w.named('ntfy')[0][2], /^Handed off: leo_cal#7$/m)
 })
 
 test('a PR merged by hand: its pr-open findings become merged', async () => {

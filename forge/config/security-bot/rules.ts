@@ -7,11 +7,12 @@ export interface PrView {
   check: 'success' | 'failure' | 'error' | 'pending' | 'missing'
   reviews: ReviewView[]; comments: CommentView[]
   flagged: boolean; fixRounds: number; agyRerequestedFor: string | null; now: string
+  olliNoFix?: string | null // submittedAt of the Olli changes request whose fix round found no fix
 }
 export type PrAction =
   | { kind: 'merge' } | { kind: 'wait' } | { kind: 'closed' } | { kind: 'merged' }
   | { kind: 'rerequest-agy' } | { kind: 'flag'; reason: string }
-  | { kind: 'fix-round'; trigger: 'agy' | 'ci' | 'olli'; text: string }
+  | { kind: 'fix-round'; trigger: 'agy' | 'ci' | 'olli'; text: string; submittedAt?: string } // submittedAt: the Olli review's
 
 export const STILL_LOOK_MARK = 'Approved only so the earlier "Changes required" no longer holds the merge'
 const MAX_FIX_ROUNDS = 3
@@ -51,7 +52,10 @@ export function prActionOf(v: PrView): PrAction {
     if (v.flagged) return { kind: 'wait' }
     return ciFailed(v) ? ciFix(v) : approvedWaiting(v)
   }
-  if (olli?.state === 'REQUEST_CHANGES') return { kind: 'fix-round', trigger: 'olli', text: olli.body }
+  if (olli?.state === 'REQUEST_CHANGES') {
+    // A changes request already answered with no fix stays with Olli until he reviews again.
+    return olli.submittedAt === v.olliNoFix ? { kind: 'wait' } : { kind: 'fix-round', trigger: 'olli', text: olli.body, submittedAt: olli.submittedAt }
+  }
 
   if (v.flagged) return { kind: 'wait' }
 

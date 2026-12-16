@@ -24,8 +24,11 @@ const SHA = /^[0-9a-f]{40}$/
 
 type Mode = 'scan' | 'advance' | 'dry-run'
 type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'comments' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
-/** A merged record also keeps its merge time (in the record's JSON) for the rollout's 45-minute budget. */
-type Rec = PrRecord & { mergedAt?: string }
+/**
+ * Extra fields in the record's JSON: a merged record's merge time (for the rollout's 45-minute budget), the Olli
+ * changes request whose fix round found no fix (not run again), and the head whose merge Forgejo refused (flagged once).
+ */
+type Rec = PrRecord & { mergedAt?: string; olliNoFix?: string; mergeRefusedFor?: string }
 
 export interface RunDeps {
   sites: Site[]
@@ -52,6 +55,7 @@ export function modeOf(argv: string[], now: Date, scannedToday: boolean): Mode {
 }
 
 const repoOf = (site: Site) => `${OWNER}/${site.repo}`
+const urlOf = (site: Site, n: number) => `${FORGEJO}/${repoOf(site)}/pulls/${n}`
 const idsOf = (a: Advisory[]) => [...new Set(a.map(x => x.advisoryId))].join(', ')
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** Model-written text going into a PR comment or the summary: one line, short, in a code span (no mentions or links). */
@@ -71,7 +75,7 @@ function problem(ctx: Ctx, what: string, e: unknown): void {
 }
 
 export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
-  const report: RunReport = { mode, merged: [], opened: [], waiting: [], flagged: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [] }
+  const report: RunReport = { mode, merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [] }
   // The lock comes first: a run that finds it held leaves no trace, not even a Healthchecks ping.
   const release = deps.lock()
   if (!release) {
@@ -141,6 +145,7 @@ function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, rev
   return {
     state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, check, reviews, comments: all,
     flagged: rec.state === 'flagged', fixRounds: rec.fixRounds, agyRerequestedFor: rec.agyRerequestedFor, now: now.toISOString(),
+    olliNoFix: rec.olliNoFix ?? null,
   }
 }
 
@@ -205,6 +210,7 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
         deps.seen.savePr({ ...rec, state: 'closed' })
       }
       deps.log(`${tag} was closed by hand; its advisories are handed off`)
+      report.handedOff.push(tag)
       return false
     case 'fix-round':
       return fixRound(ctx, site, rec, pull.headSha, action, reviews, comments)
@@ -212,16 +218,17 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
 }
 
 async function flag(ctx: Ctx, site: Site, rec: Rec, reason: string): Promise<void> {
-  const tag = `${site.repo}#${rec.number}`
+  const tag = `${site.repo}#${rec.number}`, url = urlOf(site, rec.number)
   if (ctx.dry) {
-    ctx.report.flagged.push(`${tag} (would flag): ${reason}`)
+    ctx.report.flagged.push(`${tag} (would flag): ${reason} ${url}`)
     return
   }
   const fj = ctx.deps.forgejo, repo = repoOf(site)
+  // Saved first: a run that dies after the comment must not flag (and comment) again.
+  ctx.deps.seen.savePr({ ...rec, state: 'flagged' })
   await fj.requestReview(repo, rec.number, OLLI)
   await fj.comment(repo, rec.number, `@${OLLI} ${reason}`)
-  ctx.deps.seen.savePr({ ...rec, state: 'flagged' })
-  ctx.report.flagged.push(`${tag}: ${reason}`)
+  ctx.report.flagged.push(`${tag}: ${reason} ${url}`)
 }
 
 async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string): Promise<void> {
@@ -231,7 +238,16 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string): Promise<v
     report.merged.push(`${tag} (would merge)`)
     return
   }
-  await deps.forgejo.merge(repo, rec.number, headSha)
+  try {
+    await deps.forgejo.merge(repo, rec.number, headSha)
+  } catch (e) {
+    // A refusal (a conflict with main, branch protection) needs a person; anything else is an error to retry.
+    const status = /HTTP (\d{3})\b/.exec(messageOf(e))?.[1]
+    if (!status) throw e
+    if (rec.mergeRefusedFor === headSha) ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
+    else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+    return
+  }
   const mergedSha = await deps.forgejo.pull(repo, rec.number).then(p => p.mergeSha, () => null)
   const now = deps.now()
   deps.seen.savePr({ ...rec, state: 'merged', mergedSha, mergedAt: now.toISOString() })
@@ -269,15 +285,16 @@ async function fixRound(ctx: Ctx, site: Site, rec: Rec, headSha: string, action:
       report.usageLimit = true
       return false
     }
+    const olli = action.trigger === 'olli'
     if (r.kind === 'cannot-fix') {
-      await flag(ctx, site, rec, `A ${what} found no fix: ${quoted(r.reason)}`)
+      await flag(ctx, site, olli ? { ...rec, olliNoFix: action.submittedAt } : rec, `A ${what} found no fix: ${quoted(r.reason)}`)
       return false
     }
     const head = r.checkout.commit(prTitleOf(r.moves, advisories))
     deps.seen.setPendingPush(site.repo, { branch: rec.branch, head })
     r.checkout.push(rec.branch)
-    const olli = action.trigger === 'olli'
-    deps.seen.savePr({ ...rec, pushedHead: head, pushedAt: deps.now().toISOString(), fixRounds: rec.fixRounds + (olli ? 0 : 1) })
+    // An Olli round leaves the PR with Olli (flagged), so it never drifts to agy's 24-hour flag.
+    deps.seen.savePr({ ...rec, state: olli ? 'flagged' : rec.state, pushedHead: head, pushedAt: deps.now().toISOString(), fixRounds: rec.fixRounds + (olli ? 0 : 1) })
     await fj.requestReview(repo, rec.number, olli ? OLLI : AGY)
     deps.seen.setPendingPush(site.repo, null)
     ctx.waiting.push(olli ? `${tag} (on Olli)` : tag)

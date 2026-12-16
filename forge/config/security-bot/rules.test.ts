@@ -49,7 +49,23 @@ test('flagged: Olli approval merges on green, waits otherwise', () => {
   assert.equal(kind(view({ flagged: true, reviews, check: 'pending' })), 'wait')
 })
 test('flagged: Olli REQUEST_CHANGES gives an olli fix round', () => {
-  assert.deepEqual(prActionOf(view({ flagged: true, reviews: [review({ user: 'ollie-admin', state: 'REQUEST_CHANGES', body: 'redo' })] })), { kind: 'fix-round', trigger: 'olli', text: 'redo' })
+  assert.deepEqual(prActionOf(view({ flagged: true, reviews: [review({ user: 'ollie-admin', state: 'REQUEST_CHANGES', body: 'redo' })] })), { kind: 'fix-round', trigger: 'olli', text: 'redo', submittedAt: hoursAgo(0.5) })
+})
+test('an Olli REQUEST_CHANGES whose round already found no fix waits', () => {
+  const reviews = [review({ user: 'ollie-admin', state: 'REQUEST_CHANGES', body: 'redo' })]
+  assert.equal(kind(view({ flagged: true, reviews, olliNoFix: hoursAgo(0.5) })), 'wait')
+  assert.equal(kind(view({ flagged: true, reviews, olliNoFix: hoursAgo(3) })), 'fix-round')
+})
+test('APPROVED then REQUEST_CHANGES by the same reviewer on the same head does not merge', () => {
+  for (const user of ['agy-reviewer', 'ollie-admin']) {
+    const v = view({ reviews: [review({ user, submittedAt: hoursAgo(0.8) }), review({ user, state: 'REQUEST_CHANGES', body: 'no', submittedAt: hoursAgo(0.4) })] })
+    assert.deepEqual(prActionOf(v), { kind: 'fix-round', trigger: user === 'agy-reviewer' ? 'agy' : 'olli', text: 'no', ...(user === 'ollie-admin' ? { submittedAt: hoursAgo(0.4) } : {}) }, user)
+  }
+})
+test('APPROVED with the check missing does not merge', () => {
+  for (const user of ['agy-reviewer', 'ollie-admin']) {
+    for (const flagged of [false, true]) assert.notEqual(kind(view({ check: 'missing', flagged, reviews: [review({ user })] })), 'merge', `${user} flagged=${flagged}`)
+  }
 })
 test('flagged: agy approval waits', () => assert.equal(kind(view({ flagged: true, reviews: [review()] })), 'wait'))
 test('flagged: changed head without an Olli review waits', () => assert.equal(kind(view({ flagged: true, headSha: 'h2' })), 'wait'))
