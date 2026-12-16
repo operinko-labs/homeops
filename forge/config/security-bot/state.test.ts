@@ -109,6 +109,18 @@ test('the log survives reopening the file', () => {
   again.close()
 })
 
+test('openKeysOf lists the PR\'s keys that are still pr-open or flagged, on that site only', () => {
+  const { log } = fresh()
+  const a = adv(), b = adv({ advisoryId: 'PKSA-2' }), c = adv({ advisoryId: 'PKSA-3' }), d = adv({ site: 'ruoka-admin' })
+  log.mark([keyOf(a)], 'pr-open', d0, { pr: 7 })
+  log.mark([keyOf(b)], 'flagged', d0, { pr: 7 })
+  log.mark([keyOf(c)], 'no-fix', d0, { pr: 7 })
+  log.mark([keyOf(d)], 'pr-open', d0, { pr: 7 })
+  assert.deepEqual(log.openKeysOf('leo_cal', 7).sort(), [keyOf(a), keyOf(b)].sort())
+  assert.deepEqual(log.openKeysOf('leo_cal', 8), [])
+  log.close()
+})
+
 test('pendingPush round-trips and clears', () => {
   const { path, log } = fresh()
   assert.equal(log.pendingPush('leo_cal'), undefined)

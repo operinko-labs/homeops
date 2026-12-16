@@ -46,6 +46,12 @@ export class SeenLog {
     } catch (e) { this.db.exec('ROLLBACK'); throw e }
   }
 
+  /** The keys a PR still carries: its findings that are pr-open or flagged. */
+  openKeysOf(site: string, pr: number): string[] {
+    const rows = this.db.prepare("SELECT key FROM findings WHERE site = ? AND pr = ? AND state IN ('pr-open', 'flagged')").all(site, pr) as { key: string }[]
+    return rows.map(r => r.key)
+  }
+
   openPr(site: string): PrRecord | undefined {
     const rows = this.db.prepare('SELECT json FROM prs WHERE site = ?').all(site) as { json: string }[]
     return rows.map(r => JSON.parse(r.json) as PrRecord)
