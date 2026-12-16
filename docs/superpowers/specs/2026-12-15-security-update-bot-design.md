@@ -217,7 +217,7 @@ all.
    records `no-fix` and tells Olli in the summary. When a fix round fails the gate, nothing is pushed and the bot flags
    Olli in on the PR (below).
 7. **PR.**
-   - Push branch `security/<site>-<yyyymmdd>` as `security-bot`.
+   - Push branch `security/<site>-<utc-stamp>` as `security-bot` (the UTC time, `yyyymmddThhmmssZ`).
    - Open the PR, titled `fix(deps): <package> <from> → <to>[, …] for <advisory ids>`.
    - `secbot` builds the body from the diff and the audit data. Claude's rationale appears quoted under its own
      heading, as data.
