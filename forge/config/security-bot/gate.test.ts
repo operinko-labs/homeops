@@ -69,6 +69,37 @@ test('lockProblem rejects risky lock changes', () => {
   assert.ok(lockProblem(lockBase, lk(l => { l.packages[0] = pkg('a/a', '1.1.0', { type: 'composer-plugin' }) })))
 })
 
+test('lockProblem accepts only https URLs (and git@host: scp form) on new and changed entries', () => {
+  for (const url of ['file://github.com/a/a.zip', 'http://github.com/a/a.zip', 'ssh://git@github.com/a/a.git', 'git://github.com/a/a.git']) {
+    assert.match(lockProblem(lockBase, lk(l => { l.packages[0] = pkg('a/a', '1.1.0', { dist: { type: 'zip', url } }) }))!, /URL host that is not allowed/, url)
+    assert.match(lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', '1.0.0', { source: { type: 'git', url } })) }))!, /URL host that is not allowed/, url)
+  }
+  assert.equal(lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', '1.0.0', { source: { type: 'git', url: 'git@github.com:n/n.git' } })) })), null)
+})
+
+test('lockProblem rejects mirrors and transport options a new or changed entry brings', () => {
+  const mirrors = [{ url: 'https://evil.example/%package%/%reference%.%type%', preferred: true }]
+  const bump = (extra: any) => lockProblem(lockBase, lk(l => { l.packages[0] = pkg('a/a', '1.1.0', extra) }))
+  const added = (extra: any) => lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', '1.0.0', extra)) }))
+  assert.match(bump({ dist: { type: 'zip', url: 'https://api.github.com/repos/a/a/zipball/y', mirrors } })!, /carries mirrors/)
+  assert.match(added({ source: { type: 'git', url: 'https://github.com/n/n.git', mirrors } })!, /carries mirrors/)
+  assert.match(bump({ 'transport-options': { ssl: { verify_peer: false } } })!, /carries transport options/)
+  assert.match(added({ 'transport-options': { relative: true } })!, /carries transport options/)
+  const withMirrors = (v: string) => pkg('a/a', v, { dist: { type: 'zip', url: `https://api.github.com/repos/a/a/zipball/${v}`, mirrors } })
+  assert.equal(lockProblem({ packages: [withMirrors('1.0.0')] }, { packages: [withMirrors('1.1.0')] }), null, 'mirrors the base entry already had')
+})
+
+test('lockProblem checks a new or changed notification-url', () => {
+  const at = (url: string) => ({ 'notification-url': url })
+  const bump = (from: string | undefined, to: string) => lockProblem({ packages: [pkg('a/a', '1.0.0', from ? at(from) : {})] }, { packages: [pkg('a/a', '1.1.0', at(to))] })
+  assert.equal(bump('https://packagist.org/downloads/', 'https://packagist.org/downloads/'), null)
+  assert.equal(bump(undefined, 'https://packages.drupal.org/8/downloads'), null)
+  assert.equal(lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', '1.0.0', at('https://packagist.org/downloads/'))) })), null)
+  assert.match(bump('https://packagist.org/downloads/', 'https://evil.example/n')!, /notification URL/)
+  assert.match(bump(undefined, 'http://packagist.org/downloads/')!, /notification URL/)
+  assert.match(lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', '1.0.0', at('file://packagist.org/x'))) }))!, /notification URL/)
+})
+
 test('lockProblem allows unchanged patches on a bumped package', () => {
   const b = lk(l => { l.packages[0] = pkg('a/a', '1.0.0', { extra: { patches: { x: 'y' } } }) })
   const a = lk(l => { l.packages[0] = pkg('a/a', '1.1.0', { extra: { patches: { x: 'y' } } }) })

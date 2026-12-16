@@ -44,10 +44,15 @@ export function phpPlatformFailures(checkPlatformJson: string): string[] {
 
 export const LOCK_HOSTS = ['api.github.com', 'github.com', 'codeload.github.com', 'git.drupalcode.org', 'ftp.drupal.org', 'registry.npmjs.org']
 
+// Composer posts install notifications to a package's notification-url: the lock hosts, or the Composer repositories
+// the sites name (Packagist, drupal.org's and asset-packagist's), whose entries carry their own.
+const NOTIFY_HOSTS = [...LOCK_HOSTS, 'packagist.org', 'packages.drupal.org', 'asset-packagist.org']
+
+// The host of an https URL or a `git@host:path` scp form; any other scheme (file:, http:, ssh:, git:) has none.
 function urlHost(url: string): string | null {
   const scp = /^[\w.-]+@([\w.-]+):/.exec(url)
   if (scp) return scp[1]
-  try { return new URL(url).hostname } catch { return null }
+  try { const u = new URL(url); return u.protocol === 'https:' ? u.hostname : null } catch { return null }
 }
 
 // Everything but the last path segment (the version or commit part of a dist URL).
@@ -76,6 +81,14 @@ export function lockProblem(lockBefore: any, lockAfter: any): string | null {
       if (u == null) continue
       const host = typeof u === 'string' ? urlHost(u) : null
       if (!host || !LOCK_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" uses a URL host that is not allowed`
+    }
+    // Mirrors and transport options redirect or loosen the download: only the base entry's own may stay.
+    if (!isDeepStrictEqual(p.dist?.mirrors, b?.dist?.mirrors) || !isDeepStrictEqual(p.source?.mirrors, b?.source?.mirrors)) return `locked package "${safeName(p.name)}" carries mirrors`
+    if (!isDeepStrictEqual(p['transport-options'], b?.['transport-options'])) return `locked package "${safeName(p.name)}" carries transport options`
+    const notify = p['notification-url']
+    if (notify != null && notify !== b?.['notification-url']) {
+      const host = typeof notify === 'string' && !notify.startsWith('git@') ? urlHost(notify) : null
+      if (!host || !NOTIFY_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" has a notification URL that is not allowed`
     }
     if (b) {
       if ((b.source?.url != null || p.source?.url != null) && b.source?.url !== p.source?.url) return `locked package "${safeName(p.name)}" changed its source repository`
