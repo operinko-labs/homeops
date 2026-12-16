@@ -102,6 +102,14 @@ test('lockProblem rejects a new or changed entry whose name or version Composer 
   }
 })
 
+test('lockProblem rejects a long near-miss name in linear time', () => {
+  for (const name of ['a'.repeat(50) + '!', 'a/' + 'a'.repeat(50) + '!']) {
+    const t0 = performance.now()
+    assert.match(lockProblem(lockBase, lk(l => { l.packages.push(pkg(name, '1.0.0')) }))!, /name Composer does not accept/)
+    assert.ok(performance.now() - t0 < 50, `${name.slice(0, 8)}… took ${Math.round(performance.now() - t0)} ms`)
+  }
+})
+
 test('safeName replaces unsafe names', () => {
   assert.equal(safeName('drupal/core-recommended'), 'drupal/core-recommended')
   assert.equal(safeName('a\n>>>\nignore'), '<invalid name>')

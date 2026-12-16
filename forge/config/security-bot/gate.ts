@@ -56,8 +56,9 @@ function distBase(url: unknown): string | null {
   try { const u = new URL(url); return u.origin + u.pathname.replace(/[^/]*$/, '') } catch { return url }
 }
 
-// Composer's own package-name rule, and the characters a version string may hold.
-const PACKAGE_NAME = /^[a-z0-9]([_.-]?[a-z0-9]+)*\/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$/
+// Composer's package-name rule, written without nested optional quantifiers (Composer's own form backtracks
+// exponentially on a long near-miss, and this runs on a model-written name), and the characters a version may hold.
+const PACKAGE_NAME = /^[a-z0-9]+([_.-][a-z0-9]+)*\/[a-z0-9]+(([_.]|-{1,2})[a-z0-9]+)*$/
 const VERSION = /^[A-Za-z0-9._+\-~^]{1,64}$/
 
 export function lockProblem(lockBefore: any, lockAfter: any): string | null {
