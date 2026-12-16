@@ -24,7 +24,6 @@ COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
 # renovate: datasource=docker depName=ghcr.io/siderolabs/kubelet
 KUBECTL_VERSION=1.37.0
 KUBECTL_SHA256=6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
-PROXY=http://192.168.7.34:3128
 # The egress self-test sends a UDP datagram here (Forgejo's address, the discard port). A dropped send fails at once
 # with EPERM; a dropped TCP connect would only time out, which a slow network does too.
 PROBE_DEST=192.168.7.30/9
@@ -284,27 +283,19 @@ for f in forgejo-token ntfy-token hc-url kubeconfig; do
 done
 install_if_changed "$STAGING/claude-token" /etc/security-bot/claude-token 400 claude:claude
 
-# sudo's env_reset drops any proxy variable, so claude's Podman (the site image pull) takes tinyproxy from its own
-# containers.conf. It lives in claude's home, so claude writes it. It is a convenience, not a control: the nftables
-# rules confine claude either way.
-conf=$(printf '[engine]\nenv = ["HTTPS_PROXY=%s", "HTTP_PROXY=%s"]' "$PROXY" "$PROXY")
-if [[ "$(as_user claude cat /home/claude/.config/containers/containers.conf 2>/dev/null)" != "$conf" ]]; then
-  as_user claude sh -c 'umask 077; mkdir -p /home/claude/.config/containers && cat >/home/claude/.config/containers/containers.conf' <<<"$conf"
-  CHANGED+=("claude's containers.conf")
-fi
-
 # --- sudoers ------------------------------------------------------------------------------
 root_only_dir /etc/sudoers.d
 cat > /etc/sudoers.d/security-bot.new <<'EOF'
 # Jobs on this runner may start the bot's run as secbot in its three forms and nothing else ("" = no arguments).
-# secbot may run a Claude stage and pull the site image as claude, and hand a work directory over as root;
-# security-fix and security-handover check their own arguments. env_reset keeps the caller's environment out of each.
+# secbot may run a Claude stage as claude, load the site image it pulled into claude's podman (`podman load` with no
+# arguments reads the archive from stdin), and hand a work directory over as root; security-fix and security-handover
+# check their own arguments. env_reset keeps the caller's environment out of each.
 Defaults!/usr/local/bin/security-run env_reset
 Defaults!/usr/local/bin/security-fix env_reset
 Defaults!/usr/bin/podman env_reset
 Defaults!/usr/local/sbin/security-handover env_reset
 runner ALL=(secbot) NOPASSWD: /usr/local/bin/security-run "", /usr/local/bin/security-run --scan, /usr/local/bin/security-run --dry-run
-secbot ALL=(claude) NOPASSWD: /usr/local/bin/security-fix, /usr/bin/podman pull *
+secbot ALL=(claude) NOPASSWD: /usr/local/bin/security-fix, /usr/bin/podman load
 secbot ALL=(root) NOPASSWD: /usr/local/sbin/security-handover
 EOF
 chmod 440 /etc/sudoers.d/security-bot.new

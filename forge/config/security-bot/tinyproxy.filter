@@ -1,7 +1,8 @@
 # Hosts the `claude` user may reach through tinyproxy on the security-bot LXC (134). Anchored extended regexes, matched
 # against the host only (FilterURLs No); everything else is denied (FilterDefaultDeny Yes). The stages run
 # `composer update --no-install`, `composer audit` and Composer's inspection commands, which read metadata only, so the
-# lock's dist hosts (github.com, ...) are not here.
+# lock's dist hosts (github.com, ...) are not here. Nor is Harbor: secbot pulls the site image and hands it to claude's
+# `podman load`.
 
 # Claude Code's API (the stages' `claude -p` sessions).
 ^api\.anthropic\.com$
@@ -12,10 +13,6 @@
 
 # drupal.org's Composer repository: `repositories` in all five sites' composer.json (https://packages.drupal.org/8).
 ^packages\.drupal\.org$
-
-# Harbor: `podman pull` of the site's FROM image as claude (harbor.vaderrp.com/operinko-labs/drupal-php-fpm on all
-# five sites). Harbor serves blobs itself (disableredirect: true), so no S3 host is needed.
-^harbor\.vaderrp\.com$
 
 # asset-packagist: `repositories` in ruoka-admin's and ruskonkesateatteri's composer.json (https://asset-packagist.org),
 # read on origin/main on 2026-12-16. It answers its metadata with a 302 to cdn.asset-packagist.org.

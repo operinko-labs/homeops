@@ -28,9 +28,10 @@ image=$(cat "$workdir/image" 2>/dev/null) || {
     echo "sbx: no image file in $workdir" >&2
     exit 2
 }
-# The image reference lands where podman parses options: only a digest-pinned name may pass.
-if [[ ! "$image" =~ ^[a-z0-9][^[:space:]]*@sha256:[0-9a-f]{64}$ ]]; then
-    echo "sbx: the image file does not hold a digest-pinned image reference" >&2
+# secbot writes the image ID claude's `podman load` reported for the site's pinned image (an ID pins the content as a
+# digest does). It lands where podman parses options: only a full 64-hex ID may pass.
+if [[ ! "$image" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "sbx: the image file does not hold an image ID" >&2
     exit 2
 fi
 

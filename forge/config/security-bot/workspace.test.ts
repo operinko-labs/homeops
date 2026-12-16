@@ -1,17 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve, isAbsolute } from 'node:path'
 import { movesOf } from './brief.ts'
 import type { Site } from './sites.ts'
-import { checkoutOf, imageOf, parsePlan, parseResult, parseReview, procLive, takeLock, type Sys } from './workspace.ts'
+import { PassThrough } from 'node:stream'
+import { checkoutOf, imageOf, parsePlan, parseResult, parseReview, podmanComposer, procLive, realSysOf, takeLock, type Spawner, type Sys } from './workspace.ts'
 
 const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
 const T0 = new Date('2026-12-16T03:00:00Z')
 const BASE = 'a'.repeat(40), NEW = 'c'.repeat(40)
 const PINNED = `harbor.vaderrp.com/operinko-labs/drupal-php-fpm:8.5-fpm-alpine-202612101953@sha256:${'5'.repeat(64)}`
 const HANDOVER = '/usr/local/sbin/security-handover'
+const IMAGE_ID = '9'.repeat(64)
+const ROOT = '/var/lib/security-bot'
 const lock = (v: string) => JSON.stringify({ packages: [{ name: 'a/b', version: v }] })
 const under = (p: string, root: string) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)) }
 
@@ -20,6 +24,7 @@ type Event =
   | { kind: 'sudo'; args: string[] }
   | { kind: 'stage'; stage: string; model: string; dir: string }
   | { kind: 'pull'; image: string }
+  | { kind: 'hand'; image: string }
   | { kind: 'gate'; repoDir: string; baseSha: string; image: string }
 
 /** A fake OS: git makes the trees a clone would, the stages write what the prompts ask for, the gate passes. */
@@ -47,6 +52,7 @@ function fakeSys(opts: { dockerfile?: string } = {}) {
     sudo(args) { events.push({ kind: 'sudo', args }) },
     async runStage(stage, model, dir) {
       events.push({ kind: 'stage', stage, model, dir })
+      seen[`${stage}ImageIsTheId`] = readFileSync(join(dir, 'image'), 'utf8') === IMAGE_ID
       const out = join(dir, 'out')
       if (stage === 'coordinator') {
         writeFileSync(join(out, 'plan.json'), '{"complexity":"simple","cannotFix":null}')
@@ -67,6 +73,7 @@ function fakeSys(opts: { dockerfile?: string } = {}) {
       return 0
     },
     pull(image) { events.push({ kind: 'pull', image }) },
+    async handImage(image) { events.push({ kind: 'hand', image }); return IMAGE_ID },
     gate(repoDir, baseSha, image) {
       events.push({ kind: 'gate', repoDir, baseSha, image })
       return { ok: true, reasons: [] }
@@ -116,10 +123,13 @@ test('the real checkout: secbot never runs git in a handed-over tree, and commit
   assert.ok(gits.filter(g => g.token).every(g => ['clone', 'push'].includes(g.args.find(a => /^[a-z][a-z-]*$/.test(a))!) && (g.cwd === roots.gate || g.cwd === gateDir)), 'the token goes only to the network clone and the push')
 
   assert.deepEqual(events.filter(e => e.kind === 'gate'), [{ kind: 'gate', repoDir: gateDir, baseSha: BASE, image: PINNED }])
-  assert.ok(events.some(e => e.kind === 'sudo' && e.args.join(' ') === `-u claude /usr/bin/podman pull -q ${PINNED}`))
+  // claude never pulls: secbot pulls the pinned image and hands it over, and claude's work dirs name its image ID.
+  assert.ok(!events.some(e => e.kind === 'sudo' && e.args.includes('pull')))
+  const images = events.filter(e => e.kind === 'pull' || e.kind === 'hand').map(e => `${e.kind} ${(e as { image: string }).image}`)
+  assert.deepEqual(images.slice(0, 2), [`pull ${PINNED}`, `hand ${PINNED}`])
   const stages = events.filter((e): e is Extract<Event, { kind: 'stage' }> => e.kind === 'stage').map(e => [e.stage, e.model, e.dir])
   assert.deepEqual(stages, [['coordinator', 'claude-opus-5-5', work], ['implementer', 'claude-sonnet-5-5', work], ['reviewer', 'claude-opus-5-5', `${work}-r1`]])
-  assert.deepEqual(seen, { implementerHasPlan: true, reviewerHasPlan: true, reviewerHasDiff: true, reviewerGateOk: true, reviewerSeesGatedLock: true })
+  assert.deepEqual(seen, { coordinatorImageIsTheId: true, implementerImageIsTheId: true, reviewerImageIsTheId: true, implementerHasPlan: true, reviewerHasPlan: true, reviewerHasDiff: true, reviewerGateOk: true, reviewerSeesGatedLock: true })
 })
 
 test('the real checkout: an image not pinned by digest is cannot-fix, before any stage', async () => {
@@ -135,6 +145,60 @@ test('the real checkout: try-fix\'s checkout cannot push', async () => {
   assert.ok(!('cannotFix' in co))
   assert.throws(() => co.push('security/leo_cal-x'), /never pushes/)
   assert.equal(events.filter(e => e.kind === 'git' && e.args.includes('push')).length, 0)
+})
+
+/** A fake child_process: records every call; podman inspect, save and load answer as `opts` says. */
+function fakeSpawner(opts: { saveExit?: number; loadSays?: string } = {}) {
+  const calls: { sync: boolean; cmd: string; args: string[]; opts: any; child?: any }[] = []
+  const cp = {
+    spawnSync(cmd: string, args: string[], o: any) {
+      calls.push({ sync: true, cmd, args, opts: o })
+      return { status: 0, stdout: args[0] === 'image' ? `${IMAGE_ID}\n` : '', stderr: '' }
+    },
+    spawn(cmd: string, args: string[], o: any) {
+      const child: any = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: new PassThrough(), kill() {} })
+      calls.push({ sync: false, cmd, args, opts: o, child })
+      const load = args.at(-1) === 'load', save = args[0] === 'save'
+      setImmediate(() => {
+        if (load) child.stdout.end(opts.loadSays ?? `Loaded image: sha256:${IMAGE_ID}\n`)
+        else child.stdout.end()
+        setImmediate(() => child.emit('close', save ? opts.saveExit ?? 0 : 0))
+      })
+      return child
+    },
+  }
+  return { calls, cp: cp as unknown as Spawner }
+}
+
+test('handImage: secbot saves the pulled image by ID straight into claude\'s podman load, no shell, and checks the ID', async () => {
+  const { calls, cp } = fakeSpawner()
+  assert.equal(await realSysOf(cp).handImage(PINNED), IMAGE_ID)
+  assert.deepEqual(calls.map(c => [c.cmd, ...c.args]), [
+    ['podman', 'image', 'inspect', '--format', '{{.Id}}', PINNED],
+    ['podman', 'save', '--format', 'docker-archive', IMAGE_ID],
+    ['sudo', '-n', '-u', 'claude', '/usr/bin/podman', 'load'],
+  ])
+  const [, save, load] = calls
+  assert.equal(load.opts.stdio[0], save.child.stdout, "save's stdout is load's stdin")
+  assert.ok(calls.every(c => !c.opts.shell))
+})
+
+test('handImage: a load that names another image, or a failed save, throws', async () => {
+  await assert.rejects(realSysOf(fakeSpawner({ loadSays: `Loaded image: sha256:${'8'.repeat(64)}\n` }).cp).handImage(PINNED), /image ID/)
+  await assert.rejects(realSysOf(fakeSpawner({ saveExit: 125 }).cp).handImage(PINNED), /save exit 125/)
+})
+
+test('every sudo and podman call starts in a directory secbot, claude and root can all enter', async () => {
+  const { calls, cp } = fakeSpawner()
+  const sys = realSysOf(cp)
+  sys.sudo([HANDOVER, '/var/lib/security-bot/work/x/repo', 'claude'])
+  sys.pull(PINNED)
+  await sys.handImage(PINNED)
+  await sys.runStage('coordinator', 'claude-opus-5-5', '/var/lib/security-bot/work/x')
+  podmanComposer('/var/lib/security-bot/gate/x', PINNED, ['validate'], cp)
+  const spawned = calls.filter(c => c.cmd === 'sudo' || c.cmd === 'podman')
+  assert.equal(spawned.length, 7)
+  for (const c of spawned) assert.equal(c.opts.cwd, ROOT, `${c.cmd} ${c.args.join(' ')}`)
 })
 
 test('takeLock: one live holder at a time; a recorded pid that is not a live security-run is taken over', () => {

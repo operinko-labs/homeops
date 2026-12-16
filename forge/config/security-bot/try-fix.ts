@@ -7,9 +7,10 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { prBodyOf, prTitleOf, scanBrief } from './brief.ts'
 import { SITES } from './sites.ts'
-import { assertUser, attemptFix, secret, tryFixDeps } from './workspace.ts'
+import { CWD, assertUser, attemptFix, secret, tryFixDeps } from './workspace.ts'
 
 async function main(argv: string[]): Promise<number> {
+  process.chdir(CWD) // sudo keeps the caller's working directory, which secbot (so its podman) may not enter
   const [repo, ref, ...rest] = argv
   const site = SITES.find(s => s.repo === repo)
   if (!site || !ref || rest.length) throw new Error(`usage: try-fix <site> <git-ref>; sites: ${SITES.map(s => s.repo).join(', ')}`)

@@ -14,6 +14,9 @@ import { OWNER, type Site } from './sites.ts'
 
 export const FORGEJO = 'https://forgejo.vaderrp.com'
 const ROOT = '/var/lib/security-bot'
+// The directory every sudo and podman call starts in: secbot, claude and root can all enter it, and rootless podman
+// fails in a working directory its user can't enter (the runner's, for one).
+export const CWD = ROOT
 export const STATE_DB = `${ROOT}/state.db`
 export const LOCK = '/run/security-bot/run.lock'
 const SECRETS = '/etc/security-bot'
@@ -28,6 +31,7 @@ const KEEP_DIRS = 7 * 86400_000
 const BOT_BRANCH = /^security\/[A-Za-z0-9_.-]+$/
 // The same check as sbx: the image reference reaches podman's argument list.
 const IMAGE_REF = /^[a-z0-9][^\s]*@sha256:[0-9a-f]{64}$/
+const IMAGE_ID = /^[0-9a-f]{64}$/
 const BIG = 64 * 1024 * 1024
 
 /** Work dirs (handed in part to claude) and secbot's own gate checkouts, out of claude's reach. */
@@ -56,6 +60,7 @@ export interface Sys {
   sudo(args: string[]): void
   runStage(stage: Stage, model: string, dir: string): Promise<number> // security-fix's exit code
   pull(image: string): void // into secbot's own podman storage
+  handImage(image: string): Promise<string> // a pulled image into claude's podman storage; returns its image ID
   gate(repoDir: string, baseSha: string, siteImage: string): GateResult
 }
 
@@ -153,15 +158,16 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
   const diffText = () => sys.git(gate, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', baseSha, '--', 'composer.json', 'composer.lock'])
 
   // A plain local clone of the gate checkout lands on its detached HEAD (the base); nothing uncommitted comes along.
+  sys.pull(image)
+  const imageId = await sys.handImage(image)
+  sys.pull(PHP84_IMAGE)
+  // sbx runs the image file's ID: the one claude's podman load reported for the pinned image secbot pulled.
   const workdir = (dir: string, brief: string) => {
     mkdirSync(dir, { mode: 0o755 })
     sys.git(dir, ['-c', 'protocol.file.allow=always', 'clone', '-q', '--local', '--no-hardlinks', '--', gate, 'repo'])
-    writeOwn(join(dir, 'image'), image)
+    writeOwn(join(dir, 'image'), imageId)
     writeOwn(join(dir, 'brief.md'), brief)
   }
-  sys.sudo(['-u', 'claude', PODMAN, 'pull', '-q', image])
-  sys.pull(image)
-  sys.pull(PHP84_IMAGE)
   let started = false
 
   return {
@@ -246,50 +252,78 @@ const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'
 
 const podmanEnv = (): NodeJS.ProcessEnv => ({ ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? `/run/user/${userInfo().uid}` })
 
+/** The process calls the real OS makes, so a test can record them. */
+export interface Spawner { spawn: typeof spawn; spawnSync: typeof spawnSync }
+const NODE: Spawner = { spawn, spawnSync }
+
 /** Composer as secbot in rootless podman, with sbx's hardening and the directory mounted read-only. */
-function podmanComposer(dir: string, image: string, args: string[]): { code: number; stdout: string; stderr: string } {
-  const r = spawnSync('podman', [
+export function podmanComposer(dir: string, image: string, args: string[], cp: Spawner = NODE): { code: number; stdout: string; stderr: string } {
+  const r = cp.spawnSync('podman', [
     'run', '--rm', '--pull=never', '--userns=keep-id', '--network=pasta',
     '--timeout=600', '--cap-drop=all', '--security-opt=no-new-privileges', '--pids-limit=512', '--memory=2g',
     '-v', `${dir}:/app:Z,ro`, '-v', `${COMPOSER_PHAR}:/usr/local/bin/composer:ro`, '-w', '/app',
     '-e', 'COMPOSER_HOME=/tmp/composer', '-e', `HTTPS_PROXY=${PROXY}`, '-e', `HTTP_PROXY=${PROXY}`,
     image, 'composer', ...args,
-  ], { encoding: 'utf8', maxBuffer: BIG, timeout: 660_000, env: podmanEnv() })
+  ], { cwd: CWD, encoding: 'utf8', maxBuffer: BIG, timeout: 660_000, env: podmanEnv() })
   return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 }
 
-const gateRunner = (dir: string, siteImage: string): GateRunner => ({ exec: (image, args) => podmanComposer(dir, image === 'site' ? siteImage : PHP84_IMAGE, args) })
+const gateRunner = (dir: string, siteImage: string, cp: Spawner): GateRunner => ({ exec: (image, args) => podmanComposer(dir, image === 'site' ? siteImage : PHP84_IMAGE, args, cp) })
 
-const pulled = new Set<string>()
-
-export const realSys: Sys = {
-  /** git as secbot; with a token, it authenticates through GIT_CONFIG_* variables, never on a command line. */
-  git(cwd, args, token) {
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    if (token) Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: token ${token}` })
-    const r = spawnSync('git', [...GIT_SAFE, ...args], { cwd, env, encoding: 'utf8', maxBuffer: BIG, timeout: 600_000 })
-    if (r.status !== 0) throw new Error(`git ${args.find(a => /^[a-z][a-z-]*$/.test(a))} failed: ${(r.stderr || String(r.error ?? '')).trim().split('\n')[0]}`)
-    return r.stdout
-  },
-  sudo(args) {
-    const r = spawnSync('sudo', ['-n', ...args], { encoding: 'utf8', maxBuffer: BIG, timeout: 600_000 })
-    if (r.status !== 0) throw new Error(`sudo ${args.filter(a => a.startsWith('/')).join(' ')} failed (exit ${r.status})`)
-  },
-  runStage(stage, model, dir) {
-    return new Promise(resolve => {
-      const child = spawn('sudo', ['-n', '-u', 'claude', SECURITY_FIX, stage, model, dir], { stdio: ['ignore', 'inherit', 'inherit'] })
-      child.on('error', () => resolve(1))
-      child.on('close', code => resolve(code ?? 1))
-    })
-  },
-  pull(image) {
-    if (pulled.has(image)) return
-    const r = spawnSync('podman', ['pull', '-q', image], { encoding: 'utf8', timeout: 600_000, env: podmanEnv() })
-    if (r.status !== 0) throw new Error(`podman pull failed (exit ${r.status})`)
-    pulled.add(image)
-  },
-  gate: (repoDir, baseSha, siteImage) => runGate(repoDir, baseSha, gateRunner(repoDir, siteImage)),
+export function realSysOf(cp: Spawner = NODE): Sys {
+  const pulled = new Set<string>()
+  return {
+    /** git as secbot; with a token, it authenticates through GIT_CONFIG_* variables, never on a command line. */
+    git(cwd, args, token) {
+      const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+      if (token) Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: token ${token}` })
+      const r = cp.spawnSync('git', [...GIT_SAFE, ...args], { cwd, env, encoding: 'utf8', maxBuffer: BIG, timeout: 600_000 })
+      if (r.status !== 0) throw new Error(`git ${args.find(a => /^[a-z][a-z-]*$/.test(a))} failed: ${(r.stderr || String(r.error ?? '')).trim().split('\n')[0]}`)
+      return r.stdout
+    },
+    sudo(args) {
+      const r = cp.spawnSync('sudo', ['-n', ...args], { cwd: CWD, encoding: 'utf8', maxBuffer: BIG, timeout: 600_000 })
+      if (r.status !== 0) throw new Error(`sudo ${args.filter(a => a.startsWith('/')).join(' ')} failed (exit ${r.status})`)
+    },
+    runStage(stage, model, dir) {
+      return new Promise(resolve => {
+        const child = cp.spawn('sudo', ['-n', '-u', 'claude', SECURITY_FIX, stage, model, dir], { cwd: CWD, stdio: ['ignore', 'inherit', 'inherit'] })
+        child.on('error', () => resolve(1))
+        child.on('close', code => resolve(code ?? 1))
+      })
+    },
+    pull(image) {
+      if (pulled.has(image)) return
+      const r = cp.spawnSync('podman', ['pull', '-q', image], { cwd: CWD, encoding: 'utf8', timeout: 600_000, env: podmanEnv() })
+      if (r.status !== 0) throw new Error(`podman pull failed (exit ${r.status})`)
+      pulled.add(image)
+    },
+    /**
+     * claude has no registry access: secbot's `podman save` goes straight into claude's `podman load` (two processes,
+     * no shell). The registry digest doesn't survive save and load (the layers are packed again), the image ID (the
+     * config's digest, which pins every layer) does: claude's side runs the image by that ID.
+     */
+    async handImage(image) {
+      const inspect = cp.spawnSync('podman', ['image', 'inspect', '--format', '{{.Id}}', image], { cwd: CWD, encoding: 'utf8', timeout: 60_000, env: podmanEnv() })
+      const id = String(inspect.stdout ?? '').trim()
+      if (inspect.status !== 0 || !IMAGE_ID.test(id)) throw new Error(`podman image inspect gave no image ID (exit ${inspect.status})`)
+      const save = cp.spawn('podman', ['save', '--format', 'docker-archive', id], { cwd: CWD, env: podmanEnv(), stdio: ['ignore', 'pipe', 'inherit'] })
+      const load = cp.spawn('sudo', ['-n', '-u', 'claude', PODMAN, 'load'], { cwd: CWD, stdio: [save.stdout!, 'pipe', 'inherit'] })
+      save.stdout!.destroy() // load holds the pipe now; with our end closed, a load that dies stops the save
+      let said = ''
+      load.stdout!.setEncoding('utf8').on('data', (d: string) => { said += d })
+      const exit = (c: ReturnType<typeof spawn>) => new Promise<number>(resolve => { c.on('error', () => resolve(-1)); c.on('close', code => resolve(code ?? -1)) })
+      const timer = setTimeout(() => { save.kill('SIGKILL'); load.kill('SIGKILL') }, 600_000)
+      const [s, l] = await Promise.all([exit(save), exit(load)]).finally(() => clearTimeout(timer))
+      if (s !== 0 || l !== 0) throw new Error(`handing the site image to claude failed (save exit ${s}, load exit ${l})`)
+      if (!said.includes(id)) throw new Error("claude's podman load did not report the image ID secbot saved")
+      return id
+    },
+    gate: (repoDir, baseSha, siteImage) => runGate(repoDir, baseSha, gateRunner(repoDir, siteImage, cp)),
+  }
 }
+
+export const realSys: Sys = realSysOf()
 
 /** composer audit at a ref, as drupal-audit runs it, on the two files read through `raw`. */
 export async function auditAt(raw: (repo: string, path: string, ref: string) => Promise<string>, site: Site, ref: string): Promise<Advisory[]> {

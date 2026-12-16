@@ -13,7 +13,7 @@ import { kubectlJson, rolloutStateOf } from './rollout.ts'
 import { prActionOf, type CommentView, type PrAction, type PrView, type ReviewView } from './rules.ts'
 import { AGY, BOT, OLLI, OWNER, SITES, type Site } from './sites.ts'
 import { SeenLog, type PrRecord } from './state.ts'
-import { FORGEJO, STATE_DB, assertUser, attemptFix, auditAt, branchHeadOf, checkoutOf, cleanupOld, secret, stampOf, takeLock, type Checkout } from './workspace.ts'
+import { CWD, FORGEJO, STATE_DB, assertUser, attemptFix, auditAt, branchHeadOf, checkoutOf, cleanupOld, secret, stampOf, takeLock, type Checkout } from './workspace.ts'
 
 const NTFY_URL = 'https://ntfy.vaderrp.com/alerts'
 const MAX_NEW_PRS = 5
@@ -473,6 +473,7 @@ function realRollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed
 }
 
 async function main(argv: string[]): Promise<number> {
+  process.chdir(CWD) // sudo keeps the runner's working directory, which secbot (so its podman) can't enter
   assertUser('secbot')
   const token = secret('forgejo-token'), ntfyToken = secret('ntfy-token'), hcUrl = secret('hc-url')
   const fj = forgejo(FORGEJO, token)
