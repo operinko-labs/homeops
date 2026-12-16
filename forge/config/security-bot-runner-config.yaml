@@ -1,0 +1,14 @@
+---
+# forgejo-runner config for the security-bot LXC (134). Host mode: jobs run directly on the LXC as user `runner`, and
+# reach the bot only through `sudo -n -u secbot /usr/local/bin/security-run`. Registered to the operinko-labs/security-bot
+# repo alone, so only its run.yaml (`runs-on: security-bot`, timeout-minutes 240) lands here.
+log:
+  level: info
+runner:
+  file: /home/runner/.runner
+  capacity: 1
+  timeout: 4h
+  labels:
+    - "security-bot:host"
+cache:
+  enabled: false

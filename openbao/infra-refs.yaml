@@ -13,3 +13,4 @@ forge:
   edge_oidc_encryption_secret: "shared/traefik-oidc#encryption_secret"
   edge_gatus_token: "shared/gatus-edge#token"
   cloudflare_account_id: "shared/cloudflare-account#account_id"
+  security_bot_ntfy_token: "observability/gatus#ntfy_token"

@@ -11,6 +11,8 @@ runner1_ip := '192.168.7.31'
 runner2_ip := '192.168.7.32'
 # agy runner LXC (meanie VMID 133): host-mode forgejo-runner, label agy, for agy-reviewer PR reviews
 agy_runner_ip := '192.168.7.33'
+# security-bot LXC (meanie VMID 134): host-mode forgejo-runner, label security-bot, for the Drupal security-update bot
+security_bot_ip := '192.168.7.34'
 
 [private]
 default:
@@ -46,6 +48,42 @@ apply-agy-runner:
     bash {{ justfile_dir() }}/openbao/infra-get.sh forge agy_reviewer_token | ssh root@{{ agy_runner_ip }} 'umask 077; cat > /root/.homeops-staging/token'
     cd {{ forge_dir }} && scp -q -r config/agy-review apply-agy-runner.sh root@{{ agy_runner_ip }}:/root/.homeops-staging/
     ssh root@{{ agy_runner_ip }} "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-agy-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
+
+[doc('Apply the security-bot LXC: just forge apply-security-bot (set FORGEJO_RUNNER_TOKEN, security-bot repo scope, to register)')]
+apply-security-bot:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash {{ justfile_dir() }}/openbao/infra-get.sh forge --check
+    # The security-bot ServiceAccount's kubeconfig (kubernetes/apps/tools/security-bot): read-only on the five sites.
+    server=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    ca=$(kubectl -n tools get secret security-bot-token -o jsonpath='{.data.ca\.crt}')
+    token=$(kubectl -n tools get secret security-bot-token -o jsonpath='{.data.token}' | base64 -d)
+    [ -n "$server" ] && [ -n "$ca" ] && [ -n "$token" ] || { echo "security-bot-token is not populated yet" >&2; exit 1; }
+    # The staging directory holds secrets: it goes whether the apply succeeds or not.
+    trap 'ssh root@{{ security_bot_ip }} "rm -rf /root/.homeops-staging"' EXIT
+    ssh root@{{ security_bot_ip }} 'mkdir -p -m 700 /root/.homeops-staging'
+    for f in forgejo-token:security_bot_forgejo_token claude-token:security_bot_claude_token ntfy-token:security_bot_ntfy_token hc-url:security_bot_hc_url; do
+        bash {{ justfile_dir() }}/openbao/infra-get.sh forge "${f#*:}" | ssh root@{{ security_bot_ip }} "umask 077; cat > /root/.homeops-staging/${f%%:*}"
+    done
+    cat <<EOF | ssh root@{{ security_bot_ip }} 'umask 077; cat > /root/.homeops-staging/kubeconfig'
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: homeops
+        cluster:
+          server: "$server"
+          certificate-authority-data: "$ca"
+    users:
+      - name: security-bot
+        user:
+          token: "$token"
+    contexts:
+      - name: security-bot
+        context: { cluster: homeops, user: security-bot }
+    current-context: security-bot
+    EOF
+    cd {{ forge_dir }} && scp -q -r config/security-bot config/security-bot-runner-config.yaml apply-security-bot.sh root@{{ security_bot_ip }}:/root/.homeops-staging/
+    ssh root@{{ security_bot_ip }} "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-security-bot.sh"
 
 [doc('Apply Traefik + lego config to the edge LXC')]
 apply-edge:

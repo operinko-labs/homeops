@@ -1,0 +1,17 @@
+#!/usr/sbin/nft -f
+# Egress for the `claude` user on the security-bot LXC (134): loopback and tinyproxy only (tinyproxy.conf), so a
+# prompt-injected stage can't send the Claude token anywhere else. Every other packet claude's sockets send is dropped,
+# DNS included: the proxy resolves names for it. Other users are untouched. /etc/nftables.conf includes this file.
+
+# Create-then-delete makes a reload replace the table instead of adding a second copy of its rules.
+table inet security_bot
+delete table inet security_bot
+
+table inet security_bot {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    meta skuid "claude" oif "lo" accept
+    meta skuid "claude" ip daddr 192.168.7.34 tcp dport 3128 accept
+    meta skuid "claude" counter drop
+  }
+}
