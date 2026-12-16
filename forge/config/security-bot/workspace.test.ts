@@ -174,7 +174,7 @@ function fakeSpawner(opts: { saveExit?: number; loadSays?: string } = {}) {
     spawn(cmd: string, args: string[], o: any) {
       const child: any = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: new PassThrough(), kill() {} })
       calls.push({ sync: false, cmd, args, opts: o, child })
-      const load = args.at(-1) === 'load', save = args[0] === 'save'
+      const load = args.at(-1) === '/usr/local/bin/security-load', save = args[0] === 'save'
       setImmediate(() => {
         if (load) child.stdout.end(opts.loadSays ?? `Loaded image: sha256:${IMAGE_ID}\n`)
         else child.stdout.end()
@@ -192,7 +192,7 @@ test('handImage: secbot saves the pulled image by ID straight into claude\'s pod
   assert.deepEqual(calls.map(c => [c.cmd, ...c.args]), [
     ['podman', 'image', 'inspect', '--format', '{{.Id}}', PINNED],
     ['podman', 'save', '--format', 'docker-archive', IMAGE_ID],
-    ['sudo', '-n', '-u', 'claude', '/usr/bin/podman', 'load'],
+    ['sudo', '-n', '-u', 'claude', '/usr/local/bin/security-load'],
   ])
   const [, save, load] = calls
   assert.equal(load.opts.stdio[0], save.child.stdout, "save's stdout is load's stdin")

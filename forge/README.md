@@ -186,13 +186,16 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
   else. `secbot` runs the bot and alone holds the Forgejo token, the ntfy token, the Healthchecks URL and the
   kubeconfig. It starts each Claude stage as `claude` (`security-fix`), which holds only the Claude token. Composer
   runs in rootless Podman, in the site's own PHP image: `secbot` pulls it by digest and pipes `podman save` into
-  `claude`'s `podman load`, and `sbx` runs it by the image ID that load reports.
+  `claude`'s `podman load` (through `/usr/local/bin/security-load`, which sets the environment sudo resets), and
+  `sbx` runs it by the image ID that load reports.
 - **Egress:** the `claude` user, and its subordinate uids (35000-59999), can reach only tinyproxy on `192.168.7.34:3128`
   (`nftables-claude.nft` drops the rest). tinyproxy allows `api.anthropic.com`, `repo.packagist.org`, `packagist.org`,
   `packages.drupal.org`, `asset-packagist.org` and `cdn.asset-packagist.org`, and denies everything else (Harbor
   too: `claude` never pulls). `forge/config/security-bot/tinyproxy.filter` is the source of truth. A site that needs another
-  Composer host gets one line there, then `just forge apply-security-bot`. `secbot` is not confined this way (it needs
-  Forgejo, ntfy, Healthchecks and the Kubernetes API).
+  Composer host gets one line there, then `just forge apply-security-bot`. Containers (`--network=pasta`) reach
+  tinyproxy as `host.containers.internal:3128`, since `192.168.7.34` inside one is the container's own address; this
+  needs Podman 5.3 or later, and is a go-live check (`sbx --ro composer show -a drupal/core` from a stage's work dir).
+  `secbot` is not confined this way (it needs Forgejo, ntfy, Healthchecks and the Kubernetes API).
 - **Watching a run:**
   - The Actions run in `operinko-labs/security-bot` (the job log).
   - ntfy: one summary per run to `https://ntfy.vaderrp.com/alerts`, at priority 5 for a rollout failure, 4 for a

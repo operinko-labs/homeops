@@ -216,16 +216,17 @@ probe_blocked claude as_user claude timeout 5
 probe_blocked "claude's subordinate uid $start" as_user claude timeout 60 podman unshare setpriv --reuid=1 --regid=1 --clear-groups
 
 # --- the bot's code ---------------------------------------------------------------------
-# /opt/security-bot holds the non-test modules, prompts/ beside security-fix.ts, sbx, security-handover and composer.phar,
+# /opt/security-bot holds the non-test modules, prompts/ beside security-fix.ts, sbx, security-handover, security-load
+# and composer.phar,
 # all root's: secbot, claude and runner can read and run them, never change them.
 root_only_dir /opt
 src="$STAGING/security-bot"
 rm -rf /opt/security-bot.new && mkdir /opt/security-bot.new
 for f in "$src"/*.ts; do [[ $f == *.test.ts ]] || cp "$f" /opt/security-bot.new/; done
-cp -R "$src/prompts" "$src/sbx" "$src/security-handover" /opt/security-bot.new/
+cp -R "$src/prompts" "$src/sbx" "$src/security-handover" "$src/security-load" /opt/security-bot.new/
 [[ -f /opt/security-bot/composer.phar ]] && cp -p /opt/security-bot/composer.phar /opt/security-bot.new/
 chown -R root:root /opt/security-bot.new && chmod -R u=rwX,go=rX /opt/security-bot.new
-chmod 755 /opt/security-bot.new/{security-run.ts,try-fix.ts,sbx,security-handover}
+chmod 755 /opt/security-bot.new/{security-run.ts,try-fix.ts,sbx,security-handover,security-load}
 if ! diff -r /opt/security-bot.new /opt/security-bot >/dev/null 2>&1; then
   rm -rf /opt/security-bot && mv /opt/security-bot.new /opt/security-bot
   CHANGED+=("/opt/security-bot")
@@ -243,7 +244,8 @@ if ! sha256_ok /opt/security-bot/composer.phar "$COMPOSER_SHA256"; then
 fi
 
 # security-run.ts's shebang carries the warning flag (Node >= 22.18 strips types by default); security-fix.ts has no
-# shebang, so it gets a wrapper. security-handover runs as root: a root-owned copy, not a link into /opt.
+# shebang, so it gets a wrapper. security-handover (run as root) and security-load (a sudoers target) are root-owned
+# copies, not links into /opt.
 root_only_dir /usr/local/bin
 ln -sfn /opt/security-bot/security-run.ts /usr/local/bin/security-run
 ln -sfn /opt/security-bot/sbx /usr/local/bin/sbx
@@ -252,6 +254,7 @@ install_stdin /usr/local/bin/security-fix 755 root:root <<'EOF'
 exec /usr/bin/node --disable-warning=ExperimentalWarning /opt/security-bot/security-fix.ts "$@"
 EOF
 install_if_changed /opt/security-bot/security-handover /usr/local/sbin/security-handover 755 root:root
+install_if_changed /opt/security-bot/security-load /usr/local/bin/security-load 755 root:root
 
 # --- state and run directories ---------------------------------------------------------------
 # state.db and secbot's gate checkouts in /var/lib/security-bot (gate/ out of claude's reach); claude's work dirs in
@@ -287,15 +290,15 @@ install_if_changed "$STAGING/claude-token" /etc/security-bot/claude-token 400 cl
 root_only_dir /etc/sudoers.d
 cat > /etc/sudoers.d/security-bot.new <<'EOF'
 # Jobs on this runner may start the bot's run as secbot in its three forms and nothing else ("" = no arguments).
-# secbot may run a Claude stage as claude, load the site image it pulled into claude's podman (`podman load` with no
-# arguments reads the archive from stdin), and hand a work directory over as root; security-fix and security-handover
-# check their own arguments. env_reset keeps the caller's environment out of each.
+# secbot may run a Claude stage as claude, load the site image it pulled into claude's podman (security-load takes no
+# arguments and reads the archive from stdin), and hand a work directory over as root; security-fix and
+# security-handover check their own arguments. env_reset keeps the caller's environment out of each.
 Defaults!/usr/local/bin/security-run env_reset
 Defaults!/usr/local/bin/security-fix env_reset
-Defaults!/usr/bin/podman env_reset
+Defaults!/usr/local/bin/security-load env_reset
 Defaults!/usr/local/sbin/security-handover env_reset
 runner ALL=(secbot) NOPASSWD: /usr/local/bin/security-run "", /usr/local/bin/security-run --scan, /usr/local/bin/security-run --dry-run
-secbot ALL=(claude) NOPASSWD: /usr/local/bin/security-fix, /usr/bin/podman load
+secbot ALL=(claude) NOPASSWD: /usr/local/bin/security-fix, /usr/local/bin/security-load ""
 secbot ALL=(root) NOPASSWD: /usr/local/sbin/security-handover
 EOF
 chmod 440 /etc/sudoers.d/security-bot.new

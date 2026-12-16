@@ -27,7 +27,7 @@ export const PHP84_IMAGE = 'docker.io/library/php:8.4-cli-alpine@sha256:27dfa2ee
 const COMPOSER_PHAR = '/opt/security-bot/composer.phar'
 const HANDOVER = '/usr/local/sbin/security-handover'
 const SECURITY_FIX = '/usr/local/bin/security-fix'
-const PODMAN = '/usr/bin/podman'
+const SECURITY_LOAD = '/usr/local/bin/security-load'
 const COMMITTER = { name: 'security-bot', email: 'security-bot@noreply.vaderrp.com' }
 const KEEP_DIRS = 7 * 86400_000
 const BOT_BRANCH = /^security\/[A-Za-z0-9_.-]+$/
@@ -305,7 +305,7 @@ export function realSysOf(cp: Spawner = NODE): Sys {
     },
     /**
      * claude has no registry access: secbot's `podman save` goes straight into claude's `podman load` (two processes,
-     * no shell). The registry digest doesn't survive save and load (the layers are packed again), the image ID (the
+     * no shell; security-load sets the environment rootless podman needs, which sudo resets). The registry digest doesn't survive save and load (the layers are packed again), the image ID (the
      * config's digest, which pins every layer) does: claude's side runs the image by that ID.
      */
     async handImage(image) {
@@ -313,7 +313,7 @@ export function realSysOf(cp: Spawner = NODE): Sys {
       const id = String(inspect.stdout ?? '').trim()
       if (inspect.status !== 0 || !IMAGE_ID.test(id)) throw new Error(`podman image inspect gave no image ID (exit ${inspect.status})`)
       const save = cp.spawn('podman', ['save', '--format', 'docker-archive', id], { cwd: CWD, env: podmanEnv(), stdio: ['ignore', 'pipe', 'inherit'] })
-      const load = cp.spawn('sudo', ['-n', '-u', 'claude', PODMAN, 'load'], { cwd: CWD, stdio: [save.stdout!, 'pipe', 'inherit'] })
+      const load = cp.spawn('sudo', ['-n', '-u', 'claude', SECURITY_LOAD], { cwd: CWD, stdio: [save.stdout!, 'pipe', 'inherit'] })
       save.stdout!.destroy() // load holds the pipe now; with our end closed, a load that dies stops the save
       let said = ''
       load.stdout!.setEncoding('utf8').on('data', (d: string) => { said += d })

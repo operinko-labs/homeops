@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Loads an image archive from stdin into claude's rootless Podman: secbot pipes `podman save` of the site image it
+# pulled into `sudo -n -u claude security-load`. sudo's env_reset drops HOME and XDG_RUNTIME_DIR, which rootless
+# Podman needs to find its storage and runtime directory, so this sets them. It takes no arguments.
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+    echo "usage: security-load < image-archive" >&2
+    exit 2
+fi
+if [[ "$(id -un)" != claude ]]; then
+    echo "security-load: must run as claude" >&2
+    exit 2
+fi
+
+export HOME=/home/claude
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR
+cd /
+exec /usr/bin/podman load
