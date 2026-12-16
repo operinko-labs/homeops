@@ -34,6 +34,8 @@ if [[ ! "$image" =~ ^[a-z0-9][^[:space:]]*@sha256:[0-9a-f]{64}$ ]]; then
     exit 2
 fi
 
+# --timeout also bounds a container whose podman client died with its stage: security-fix kills claude's whole process
+# group at the stage limit, but conmon has left that group, so the container runs on until its own timeout.
 exec podman run --rm --pull=never --userns=keep-id --network=pasta \
     --timeout=1200 --cap-drop=all --security-opt=no-new-privileges --pids-limit=512 --memory=2g \
     -v "$workdir/repo:/app:Z${ro:+,ro}" \

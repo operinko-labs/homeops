@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { argsOf, claudeArgsOf, exitCodeOf, LIMITS, stdinOf, usageLimitHit } from './security-fix.ts'
+import { argsOf, claudeArgsOf, exitCodeOf, LIMITS, runBounded, stdinOf, usageLimitHit } from './security-fix.ts'
 
 const W = '/var/lib/security-bot/work/x'
 const flag = (a: string[], name: string) => a[a.indexOf(name) + 1]
@@ -69,6 +69,15 @@ test('usageLimitHit matches the limit messages and not ordinary errors', () => {
   assert.equal(usageLimitHit('{"is_error":true,"result":"API Error: 500"}'), false)
 })
 
+test('usageLimitHit reads JSON output only through is_error and a string result', () => {
+  assert.equal(usageLimitHit('{"is_error":false,"subtype":"success","result":"Bumped it; the docs mention a usage limit"}'), false)
+  assert.equal(usageLimitHit('{"is_error":true,"result":{"message":"usage limit reached"}}'), false)
+  assert.equal(usageLimitHit('{"is_error":true,"error":"Claude AI usage limit reached"}'), false)
+  assert.equal(usageLimitHit('{"result":"Claude AI usage limit reached"}'), false)
+  assert.equal(usageLimitHit('"Claude AI usage limit reached"'), false)
+  assert.equal(usageLimitHit('Error: Claude AI usage limit reached\n'), true)
+})
+
 test('exitCodeOf judges success from the JSON alone: is_error false and subtype success', () => {
   assert.equal(exitCodeOf('{"type":"result","subtype":"success","is_error":false,"result":"done"}'), 0)
   assert.equal(exitCodeOf('{"type":"result","subtype":"error_max_turns","is_error":false}'), 1)
@@ -92,4 +101,22 @@ test('stdinOf orders brief, findings, instruction and names each stage output', 
   assert.match(s, /out\/plan\.md/)
   assert.match(stdinOf('implementer', dir), /out\/result\.json/)
   assert.match(stdinOf('reviewer', dir), /out\/review\.json/)
+})
+
+test('runBounded: a timeout kills the whole process group, not only the child', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-'))
+  // The shell backgrounds a grandchild (as claude's tool calls would), prints its pid, then waits on it.
+  const t0 = Date.now()
+  const r = await runBounded('sh', ['-c', 'sleep 30 & echo $!; wait'], { cwd: dir, env: { PATH: process.env.PATH }, input: '', ms: 300 })
+  assert.ok(Date.now() - t0 < 5000, `returned after ${Date.now() - t0} ms: the grandchild held stdout open`)
+  assert.equal(r.finished, false)
+  const pid = Number(r.stdout.trim())
+  assert.ok(pid > 0)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the backgrounded grandchild outlived the timeout')
+})
+
+test('runBounded: a command that finishes returns its stdout', { skip: process.platform === 'win32' }, async () => {
+  const r = await runBounded('sh', ['-c', 'cat'], { cwd: tmpdir(), env: { PATH: process.env.PATH }, input: 'hello', ms: 5000 })
+  assert.deepEqual(r, { finished: true, stdout: 'hello' })
 })

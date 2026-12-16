@@ -45,14 +45,15 @@ export function claudeArgsOf(stage: Stage, model: string, workdir: string): stri
   ]
 }
 
-/** The CLI exits 0 on some errors, so the limit is read from the JSON's result text, or the raw output when it isn't JSON. */
+/**
+ * The CLI exits 0 on some errors, so the limit is read from the JSON: an error result whose text names it. Only output
+ * that isn't JSON at all is matched raw (a model's own result text mentioning a limit is not one).
+ */
 export function usageLimitHit(output: string): boolean {
-  let text = output
-  try {
-    const r = JSON.parse(output)?.result
-    if (typeof r === 'string') text = r
-  } catch { /* not JSON: match the raw output */ }
-  return /usage limit|hit your limit/i.test(text)
+  const LIMIT = /usage limit|hit your limit/i
+  let r: any
+  try { r = JSON.parse(output) } catch { return LIMIT.test(output) }
+  return r?.is_error === true && typeof r.result === 'string' && LIMIT.test(r.result)
 }
 
 /** Exit code for a finished CLI run, judged from stdout alone. */
@@ -70,6 +71,25 @@ export function stdinOf(stage: Stage, workdir: string): string {
   return parts.join('\n\n')
 }
 
+/**
+ * Runs `cmd` with `input` on stdin and collects stdout. It leads its own process group, and past `ms` the whole group is
+ * killed: claude's tool calls (sbx, so podman) die with it. A container podman already started is bounded by sbx's
+ * `--timeout`. `finished`: it exited on its own, with a code.
+ */
+export async function runBounded(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; input: string; ms: number }): Promise<{ finished: boolean; stdout: string }> {
+  const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'inherit'], detached: true })
+  const timer = setTimeout(() => {
+    try { process.kill(-child.pid!, 'SIGKILL') } catch { child.kill('SIGKILL') }
+  }, opts.ms)
+  let stdout = ''
+  child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d })
+  child.stdin.on('error', () => {})
+  child.stdin.end(opts.input)
+  const code = await new Promise<number | null>(resolve => { child.on('error', () => resolve(null)); child.on('close', resolve) })
+  clearTimeout(timer)
+  return { finished: code !== null && !child.signalCode, stdout }
+}
+
 async function main(): Promise<number> {
   if (userInfo().username !== 'claude') throw new Error('security-fix must run as the claude user')
   const { stage, model, workdir } = argsOf(process.argv.slice(2))
@@ -81,16 +101,9 @@ async function main(): Promise<number> {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
     SBX_WORKDIR: workdir, HOME: homedir, XDG_RUNTIME_DIR: `/run/user/${uid}`, PATH: '/usr/local/bin:/usr/bin:/bin',
   }
-  const child = spawn('claude', claudeArgsOf(stage, model, workdir), { cwd: workdir, env, stdio: ['pipe', 'pipe', 'inherit'] })
-  const timer = setTimeout(() => child.kill('SIGKILL'), LIMITS[stage].minutes * 60_000)
-  let stdout = ''
-  child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d })
-  child.stdin.on('error', () => {})
-  child.stdin.end(stdinOf(stage, workdir))
-  const code = await new Promise<number | null>(resolve => { child.on('error', () => resolve(null)); child.on('close', resolve) })
-  clearTimeout(timer)
-  if (code === null || child.signalCode) return 1
-  const exit = exitCodeOf(stdout)
+  const r = await runBounded('claude', claudeArgsOf(stage, model, workdir), { cwd: workdir, env, input: stdinOf(stage, workdir), ms: LIMITS[stage].minutes * 60_000 })
+  if (!r.finished) return 1
+  const exit = exitCodeOf(r.stdout)
   if (exit !== 0) process.stderr.write(`security-fix: ${stage} ended without a result (exit ${exit})\n`)
   return exit
 }
