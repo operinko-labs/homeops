@@ -96,7 +96,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 │   ├── nodes/*.yaml.j2         # Per-node config patches
 │   ├── secrets.sops.yaml       # SOPS-encrypted cluster secrets
 │   └── talenv.yaml             # Talos + Kubernetes version pins (Renovate-managed)
-├── forge/             # Forgejo, its runners, the edge Traefik and the agy reviewer (hosts on meanie)
+├── forge/             # Forgejo, its runners, the edge Traefik, the agy reviewer and the security bot (hosts on meanie)
 ├── vps/               # UpCloud mail relay VPS (haproxy + postfix + WireGuard)
 ├── scripts/           # Shell/Python utility scripts
 ├── docs/              # Design specs and plans

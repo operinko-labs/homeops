@@ -9,8 +9,9 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 | forgejo-runner2 | 132 | 192.168.7.32 | forgejo-runner + Docker CE |
 | edge | 120 | 192.168.0.5 | Traefik + lego (TLS termination, LAN proxy hosts, :22 stream to Forgejo), WG peer to VPS, dashboard at `edge.vaderrp.com/dashboard/` |
 | agy-runner | 133 | 192.168.7.33 | forgejo-runner in host mode (label `agy`, user `runner`) + agy CLI, for `agy-reviewer` PR reviews (see [agy reviewer](#agy-reviewer)) |
+| security-bot | 134 | 192.168.7.34 | forgejo-runner in host mode (label `security-bot`, user `runner`) + the security-update bot (`secbot`, `claude`), which fixes Composer advisories on the five Drupal sites (see [security-bot](#security-bot)) |
 
-- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-edge` — idempotent config pushes
+- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-security-bot|apply-edge` — idempotent config pushes
 - `bash forge/edge-smoke.sh 192.168.0.5 --wan` (from WSL) — checks every edge route, the dashboard, the :22 stream, the certificates and that the public path only reaches Forgejo
 - `just forge setup` — Forgejo API-level state (org creation, migration of the GitHub repos allowlisted in `setup-forgejo.sh`, push mirrors, Actions secrets)
 - **Actions cache:** one cache for runners 1 and 2. `apply-runner 1` runs `forgejo-runner cache-server` as `forgejo-runner-cache.service` on runner1 (`/root/.cache/actcache`, port 4001, `config/runner-cache-server.yaml.j2`). Both runners point `cache.external_server` at it. They share `runner_cache_secret` from `kv/infra/forge`, and the server answers 403 without it. A cache server restart doesn't touch running jobs. While it is down, cache steps miss and jobs carry on.
@@ -173,6 +174,52 @@ they got.
     own undismissed request for changes. That closer-look approval also satisfies a "1 approval" rule (torn-tracker,
     gpro), so there a person has to read the 🔵 heading rather than rely on the rule.
   - If the runner is down, a review request just queues, with no comment.
+
+## security-bot
+
+Design: `docs/superpowers/specs/2026-12-15-security-update-bot-design.md`. A bot on LXC 134 that fixes Composer
+advisories on the five Drupal sites. The `operinko-labs/security-bot` repo's `.forgejo/workflows/run.yaml` runs three
+times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only names a mode, and the job runs
+`sudo -n -u secbot /usr/local/bin/security-run` (no argument, `--scan` or `--dry-run`).
+
+- **Users:** the runner's jobs run as `runner`. sudoers lets `runner` start `security-run` as `secbot` and nothing
+  else. `secbot` runs the bot and alone holds the Forgejo token, the ntfy token, the Healthchecks URL and the
+  kubeconfig. It starts each Claude stage as `claude` (`security-fix`, plus `podman pull` of the site image), which
+  holds only the Claude token. Composer runs in rootless Podman, in the site's own PHP image.
+- **Egress:** the `claude` user, and its subordinate uids (35000-59999), can reach only tinyproxy on `192.168.7.34:3128`
+  (`nftables-claude.nft` drops the rest). tinyproxy allows `api.anthropic.com`, `repo.packagist.org`, `packagist.org`,
+  `packages.drupal.org`, `harbor.vaderrp.com`, `asset-packagist.org` and `cdn.asset-packagist.org`, and denies
+  everything else. `forge/config/security-bot/tinyproxy.filter` is the source of truth. A site that needs another
+  Composer host gets one line there, then `just forge apply-security-bot`. `secbot` is not confined this way (it needs
+  Forgejo, ntfy, Healthchecks and the Kubernetes API).
+- **Watching a run:**
+  - The Actions run in `operinko-labs/security-bot` (the job log).
+  - ntfy: `https://ntfy.vaderrp.com/alerts` gets a summary after each run, and a higher-priority message for a flag,
+    a `no-fix` or a rollout failure.
+  - Healthchecks: the check `security-bot` gets a start and a success ping per run (three crons, grace 4 h).
+- **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). A manual run is **Run workflow** with `mode`: `auto`, `scan` or `dry-run`.
+- **Try a fix by hand:** as root on 134, `sudo -u secbot node --disable-warning=ExperimentalWarning /opt/security-bot/try-fix.ts <site> <git-ref>`
+  runs the pipeline for one site at a commit (`<site>` is the repo name, for example `ruoka-admin`).
+- **Apply:** `FORGEJO_RUNNER_TOKEN=… just forge apply-security-bot` (the token is the security-bot repo's runner
+  registration token; leave it out once registered). It stages the secrets from `kv/infra/forge` and the
+  ServiceAccount kubeconfig (`kubernetes/apps/tools/security-bot`), then runs `apply-security-bot.sh` on the LXC. It
+  installs Node, forgejo-runner (pinned in the script; keep it equal to runners 1/2), Claude Code (pinned), Composer,
+  kubectl, Podman, tinyproxy, nftables, the three users and `/etc/sudoers.d/security-bot`. If nftables won't load, it
+  stops the runner and fails.
+- **Rotating the Claude token:** `claude setup-token` in your own terminal, then
+  `bao kv patch -mount=kv infra/forge security_bot_claude_token=-` (paste the token on stdin), then
+  `just forge apply-security-bot`.
+- **Tests:** `node --disable-warning=ExperimentalWarning --test 'forge/config/security-bot/*.test.ts'` (Node ≥ 22.18).
+- **Manual state:**
+  - The `security-bot` Forgejo user: `forgejo admin user create` + `generate-access-token --token-name security-bot-1
+    --scopes write:repository,write:issue,read:user` on the forge LXC (as `git`), stored as
+    `security_bot_forgejo_token`. It is in the org team `security-bot` (write on code, pulls and issues; not all
+    repos: the five site repos only), and not in `reviewers` or the owners.
+  - The private repo `operinko-labs/security-bot` with `run.yaml`, `main` protected with no required checks.
+  - The Healthchecks check `security-bot` (URL in `kv/infra/forge` as `security_bot_hc_url`) and `security_bot_ntfy_token`.
+  - LXC 134: a plain `pct create 134` from `debian-13-standard`: unprivileged, `features nesting=1,keyctl=1,fuse=1`,
+    bridge `node`, `192.168.7.34/24` gw `192.168.7.1`, DNS `192.168.5.8`, `rpool-zfs` 32G, 2 cores, 4 GB, root
+    `authorized_keys` copied from 133, then `just forge apply-security-bot`.
 
 ## Upgrades
 
