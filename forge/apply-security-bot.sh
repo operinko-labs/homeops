@@ -103,6 +103,11 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   apt-get install -y -qq "${PKGS[@]}"
   CHANGED+=("packages: ${missing[*]}")
 fi
+# Containers reach tinyproxy as host.containers.internal, which Podman maps to pasta's --map-guest-addr (the host's
+# own address, 192.168.7.34) only from 5.3 on; older Podman points it at an address that loops back into the container.
+podman_ver=$(podman version --format '{{.Client.Version}}')
+[[ "$(printf '%s\n' 5.3.0 "$podman_ver" | sort -V | head -n1)" == 5.3.0 ]] \
+  || { echo "podman $podman_ver is older than 5.3: containers could not reach tinyproxy" >&2; exit 1; }
 node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)'; }
 if ! node_ok; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
