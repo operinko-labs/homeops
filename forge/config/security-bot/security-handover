@@ -16,15 +16,19 @@ case "$2" in
         exit 2
         ;;
 esac
-# Resolve first, so ".." and symlinks can't walk out of the work root.
-dir=$(realpath -e -- "$1" 2>/dev/null) || {
+# secbot owns the work root's ancestors' entries (/var/lib/security-bot and work/), so it could swap one for a link
+# between a check on a path and a chown of that path, and root's chown follows links in a path's ancestors. So the
+# shell enters the directory first (cd -P resolves every link on the way), the check runs on the directory the shell
+# now holds (pwd -P names it), and chown works from "." alone: renaming an ancestor afterwards can't redirect it.
+cd -P -- "$1" 2>/dev/null || {
     echo "security-handover: the work directory does not exist" >&2
     exit 2
 }
-if [[ "$dir" != "$root"/* ]]; then
+real=$(pwd -P)
+if [[ "$real" != "$root"/* ]]; then
     echo "security-handover: the work directory must be inside $root/" >&2
     exit 2
 fi
 
 # -P and --no-dereference: links inside the tree are changed themselves, never followed.
-exec chown -R -P --no-dereference -- "$owner:" "$dir"
+exec chown -R -P --no-dereference -- "$owner:" .
