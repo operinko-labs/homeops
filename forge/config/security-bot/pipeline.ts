@@ -30,8 +30,14 @@ export async function runPipeline(deps: PipelineDeps): Promise<PipelineResult> {
   const read = <T>(stage: Stage, f: () => T): { v: T } | { findings: string[] } => {
     try { return { v: f() } } catch { return { findings: [`${stage} output unreadable`] } }
   }
+  // The same for the gate; its error goes to stderr (the job log) for a person.
   const gate = async (): Promise<GateResult> => {
-    try { return await deps.gate() } catch { return { ok: false, reasons: ['the gate could not run'] } }
+    try {
+      return await deps.gate()
+    } catch (e) {
+      process.stderr.write(`security-bot: the gate could not run: ${e instanceof Error ? e.message : String(e)}\n`)
+      return { ok: false, reasons: ['the gate could not run'] }
+    }
   }
 
   const round = async (findings: string[], n: number): Promise<Round> => {

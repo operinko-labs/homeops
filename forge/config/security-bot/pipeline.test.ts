@@ -60,10 +60,12 @@ test('complex, gate fails: no retry, straight to the next round', async () => {
   assert.deepEqual(calls[2][2], ['x'])
 })
 
-test('gate throwing counts as a failure', async () => {
+test('gate throwing counts as a failure; the error goes to stderr, never into a brief', async t => {
+  const err = t.mock.method(process.stderr, 'write', () => true)
   const { deps, calls } = fake({ gates: [new Error('boom'), pass] })
   assert.equal((await runPipeline(deps)).kind, 'fixed')
   assert.deepEqual(calls[2][2], ['the gate could not run'])
+  assert.deepEqual(err.mock.calls.map(c => c.arguments[0]), ['security-bot: the gate could not run: boom\n'])
 })
 
 test('review changes twice, then clean', async () => {
