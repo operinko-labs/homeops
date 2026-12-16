@@ -8,7 +8,7 @@ const view = (over: Partial<PrView> = {}): PrView => ({
   state: 'open', headSha: 'h1', pushedHead: 'h1', pushedAt: hoursAgo(1), check: 'success',
   reviews: [], comments: [], flagged: false, fixRounds: 0, agyRerequestedFor: null, now: NOW, ...over,
 })
-const review = (over: Partial<ReviewView> = {}): ReviewView => ({ user: 'agy-reviewer', state: 'APPROVED', commitId: 'h1', body: 'Looks good.', submittedAt: hoursAgo(0.5), dismissed: false, ...over })
+const review = (over: Partial<ReviewView> = {}): ReviewView => ({ id: 1, user: 'agy-reviewer', state: 'APPROVED', commitId: 'h1', body: 'Looks good.', submittedAt: hoursAgo(0.5), dismissed: false, ...over })
 const comment = (over: Partial<CommentView> = {}): CommentView => ({ user: 'agy-reviewer', body: 'could not review', createdAt: hoursAgo(0.5), ...over })
 const kind = (v: PrView) => prActionOf(v).kind
 

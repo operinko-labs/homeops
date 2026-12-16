@@ -23,7 +23,7 @@ const WRITES = ['push', 'createPull', 'merge', 'comment', 'requestReview', 'clos
 
 interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
 
-function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string } = {}) {
+function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string; inline?: Record<number, { path: string; line: number; body: string }[]> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'secrun-'))
   const dbPath = join(dir, 'seen.db')
   const seen = new SeenLog(dbPath)
@@ -47,6 +47,7 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha } },
     async reviews(repo, n) { return at(repo, n).reviews },
     async comments(repo, n) { return at(repo, n).comments },
+    async reviewComments(_repo, _n, id) { calls.push(['reviewComments', id]); return opts.inline?.[id] ?? [] },
     async check(_repo, sha) { return [...pulls.values()].find(p => p.headSha === sha)?.check ?? 'missing' },
     async failedJobLog() { return 'ci log line' },
     async createPull(repo, branch, title, body) {
@@ -110,7 +111,8 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
   return { deps, seen, calls, pulls, branches, findings, prs, named, writes, openPr, setTime: (ms: number) => { t = ms }, now: () => t }
 }
 
-const review = (user: string, state: ReviewView['state'], body = '', commitId = HEAD, at = T0 - 1800_000): ReviewView => ({ user, state, commitId, body, submittedAt: iso(at), dismissed: false })
+let reviewIds = 500
+const review = (user: string, state: ReviewView['state'], body = '', commitId = HEAD, at = T0 - 1800_000): ReviewView => ({ id: reviewIds++, user, state, commitId, body, submittedAt: iso(at), dismissed: false })
 
 // --- modeOf -------------------------------------------------------------------------------------------------------
 
@@ -363,6 +365,43 @@ test('advance, fix-round agy: pipeline on the PR head with the round brief, push
   assert.equal(rec.pushedAt, iso(T0))
   assert.equal(rec.state, 'pr-open')
   assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+})
+
+test('advance, fix-round agy: the review\'s inline comments follow its body, inside the fence', async () => {
+  const r = review('agy-reviewer', 'REQUEST_CHANGES', 'two problems')
+  const w = world({ inline: { [r.id]: [{ path: 'composer.json', line: 12, body: 'pin c/d to ^2.1' }, { path: 'composer.lock', line: 40, body: 'e/f moved too far' }] } })
+  w.openPr({ check: 'success', reviews: [r] })
+  await run('advance', w.deps)
+  assert.match(w.named('pipeline')[0][2], /<<<AGY-REVIEW\ntwo problems\n\ncomposer\.json:12\npin c\/d to \^2\.1\n\ncomposer\.lock:40\ne\/f moved too far\nAGY-REVIEW>>>/)
+})
+
+test('advance, fix-round olli: the triggering review\'s inline comments go into the brief', async () => {
+  const r = review('ollie-admin', 'REQUEST_CHANGES', 'see inline')
+  const w = world({ inline: { [r.id]: [{ path: 'composer.json', line: 7, body: 'keep drupal/core at 11.2' }] } })
+  w.openPr({ check: 'success', reviews: [r] }, { state: 'flagged' })
+  await run('advance', w.deps)
+  assert.match(w.named('pipeline')[0][2], /see inline\n\ncomposer\.json:7\nkeep drupal\/core at 11\.2/)
+  assert.deepEqual(w.named('reviewComments'), [['reviewComments', r.id]])
+})
+
+test('a review request that failed after the push is made on the next run, once, and the pending push cleared', async () => {
+  const w = world()
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'REQUEST_CHANGES', 'move c/d too')] })
+  const real = w.deps.forgejo.requestReview
+  let fail = true
+  w.deps.forgejo.requestReview = async (repo, n, login) => {
+    if (fail) { fail = false; throw new Error('Forgejo refused the review request: HTTP 502') }
+    return real(repo, n, login)
+  }
+  const first = await run('advance', w.deps)
+  assert.match(first.errors.join('\n'), /HTTP 502/)
+  assert.equal(w.seen.openPr('leo_cal')!.pushedHead, NEW)
+  assert.deepEqual(w.seen.pendingPush('leo_cal'), { branch: BRANCH, head: NEW })
+  w.setTime(T0 + 7 * 3600_000)
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'agy-reviewer']])
+  assert.equal(w.seen.pendingPush('leo_cal'), undefined)
+  assert.equal(w.seen.openPr('leo_cal')!.fixRounds, 1)
 })
 
 test('advance, fix-round ci: the failed job log goes into the brief', async () => {

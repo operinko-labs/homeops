@@ -1,6 +1,6 @@
 import { AGY, BOT, OLLI } from './sites.ts'
 
-export interface ReviewView { user: string; state: 'APPROVED' | 'REQUEST_CHANGES' | 'COMMENT' | 'REQUEST_REVIEW'; commitId: string; body: string; submittedAt: string; dismissed: boolean }
+export interface ReviewView { id: number; user: string; state: 'APPROVED' | 'REQUEST_CHANGES' | 'COMMENT' | 'REQUEST_REVIEW'; commitId: string; body: string; submittedAt: string; dismissed: boolean }
 export interface CommentView { user: string; body: string; createdAt: string }
 export interface PrView {
   state: 'open' | 'closed' | 'merged'; headSha: string; pushedHead: string; pushedAt: string

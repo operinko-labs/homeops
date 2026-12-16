@@ -23,7 +23,7 @@ const ROLLOUT_BUDGET = 45 * 60_000
 const SHA = /^[0-9a-f]{40}$/
 
 type Mode = 'scan' | 'advance' | 'dry-run'
-type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'comments' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
+type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
 /**
  * Extra fields in the record's JSON: a merged record's merge time (for the rollout's 45-minute budget), the Olli
  * changes request whose fix round found no fix (not run again), and the head whose merge Forgejo refused (flagged once).
@@ -155,10 +155,13 @@ async function adoptPendingPush(ctx: Ctx, site: Site, rec: Rec, headSha: string)
   const p = seen.pendingPush(site.repo)
   if (!p || p.branch !== rec.branch) return rec
   let next = rec
-  if (headSha === p.head && rec.pushedHead !== p.head) {
+  if (headSha === p.head) {
+    // The record may already be saved (the review request failed after it): then only the request is redone.
     const olli = rec.state === 'flagged'
-    next = { ...rec, pushedHead: p.head, pushedAt: ctx.deps.now().toISOString(), fixRounds: rec.fixRounds + (olli ? 0 : 1) }
-    seen.savePr(next)
+    if (rec.pushedHead !== p.head) {
+      next = { ...rec, pushedHead: p.head, pushedAt: ctx.deps.now().toISOString(), fixRounds: rec.fixRounds + (olli ? 0 : 1) }
+      seen.savePr(next)
+    }
     await ctx.deps.forgejo.requestReview(repoOf(site), rec.number, olli ? OLLI : AGY)
   }
   seen.setPendingPush(site.repo, null)
@@ -275,10 +278,14 @@ async function fixRound(ctx: Ctx, site: Site, rec: Rec, headSha: string, action:
   try {
     const since = (c: CommentView) => Date.parse(c.createdAt) > Date.parse(rec.pushedAt)
     const bodies = (user: string) => comments.filter(c => c.user === user && since(c)).map(c => c.body)
+    // A review's findings are partly inline comments: each follows the review's body as `path:line` and its text.
+    const withInline = async (r: ReviewView) => [r.body, ...(await fj.reviewComments(repo, rec.number, r.id)).map(c => `${c.path}:${c.line}\n${c.body}`)]
+    const reviewTexts = async (rs: ReviewView[]) => (await Promise.all(rs.map(withInline))).flat()
+    const olliReview = reviews.filter(r => r.user === OLLI && r.submittedAt === action.submittedAt)
     const text =
       action.trigger === 'ci' ? await fj.failedJobLog(repo, headSha)
-      : action.trigger === 'agy' ? [...reviews.filter(r => r.user === AGY && !r.dismissed && r.commitId === headSha).map(r => r.body), ...bodies(AGY)].filter(Boolean).join('\n\n')
-      : [action.text, ...bodies(OLLI)].filter(Boolean).join('\n\n')
+      : action.trigger === 'agy' ? [...await reviewTexts(reviews.filter(r => r.user === AGY && !r.dismissed && r.commitId === headSha)), ...bodies(AGY)].filter(Boolean).join('\n\n')
+      : [...(olliReview.length ? await reviewTexts(olliReview) : [action.text]), ...bodies(OLLI)].filter(Boolean).join('\n\n')
     // R4: the round's advisories are main's current ones.
     const advisories = await deps.audit(site, 'main')
     const r = await attemptFix(site, headSha, roundBrief(site, advisories, { kind: action.trigger, text }), deps)
