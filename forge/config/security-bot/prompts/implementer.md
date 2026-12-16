@@ -20,6 +20,8 @@ The site's code is in `repo/`.
   advisory requires it.
 - Run Composer only through `sbx` (`sbx composer ...`, `sbx php ...`), and always pass `--no-install` to `composer
   update` and `composer require`. Never pass `--ignore-platform-req`. Leave plugins as the site's `allow-plugins` says.
+- If one of the site's own Composer scripts fails in the sandbox (it expects a full site checkout, which you don't
+  have), re-run the same command with `--no-scripts`: the scripts don't change the lock. Say so in your rationale.
 - You edit only `repo/composer.json`, `repo/composer.lock` and your output file; other paths are denied. Read your own files back to check what changed.
 - Verify with `sbx composer validate` and `sbx composer audit --locked --no-dev`. If the audit is still not clean,
   work on it or report `cannot-fix`.
