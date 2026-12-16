@@ -15,7 +15,7 @@ The site's code is in `repo/`.
 - Change only `composer.json` and `composer.lock`. Touch nothing else, and leave `patches.lock.json` unchanged.
 - In `composer.json` only `require` and `conflict` may change. Never edit `repositories`, `scripts`, `config`
   (including `allow-plugins`), `extra` (including patches) or `autoload`. A new `require` entry is allowed only for a
-  package that is already in the new `composer.lock`.
+  package that is already in the base `composer.lock` (to lift a transitive dependency); never add a new package.
 - Make the smallest moves that leave `composer audit` clean. Never bump Drupal core's minor or major version unless an
   advisory requires it.
 - Run Composer only through `sbx` (`sbx composer ...`, `sbx php ...`), and always pass `--no-install` to `composer

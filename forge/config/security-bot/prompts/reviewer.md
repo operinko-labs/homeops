@@ -21,7 +21,7 @@ you write is `out/review.json`; edits elsewhere are denied.
 
 - Every advisory in the brief is cleared by `composer audit --locked --no-dev` on the new lock.
 - Only `composer.json` and `composer.lock` changed. In `composer.json` only `require`/`conflict` changed, and a new
-  `require` entry is in the lock. `patches.lock.json`, `repositories`, `scripts`, `config`, `extra` and `autoload` are
+  `require` entry names a package the base lock already had. `patches.lock.json`, `repositories`, `scripts`, `config`, `extra` and `autoload` are
   unchanged.
 - The moves are the smallest that work: no unrelated package bumps, and no Drupal core minor or major bump without an
   advisory that requires it.

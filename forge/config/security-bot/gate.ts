@@ -21,16 +21,17 @@ export function filesProblem(changed: string[]): string | null {
 }
 
 // Only require/conflict may change: any other key can run code in site CI (plugins, scripts, patches) or pull code from elsewhere.
-export function composerJsonProblem(before: any, after: any, lockAfter: any): string | null {
+// A new require entry may only lift a package the base lock already has (a transitive dependency), never bring one in.
+export function composerJsonProblem(before: any, after: any, lockBefore: any): string | null {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])
   for (const k of keys) {
     if (FREE_KEYS.has(k)) continue
     if (!isDeepStrictEqual(before?.[k], after?.[k])) return `composer.json key "${safeName(k)}" changed`
   }
   const oldReq = before?.require ?? {}, newReq = after?.require ?? {}
-  const locked = new Set([...(lockAfter?.packages ?? []), ...(lockAfter?.['packages-dev'] ?? [])].map((p: any) => p.name))
+  const locked = new Set([...(lockBefore?.packages ?? []), ...(lockBefore?.['packages-dev'] ?? [])].map((p: any) => p.name))
   for (const name of Object.keys(oldReq)) if (!(name in newReq)) return `require entry "${safeName(name)}" was removed`
-  for (const name of Object.keys(newReq)) if (!(name in oldReq) && !locked.has(name)) return `new require entry "${safeName(name)}" is not in composer.lock`
+  for (const name of Object.keys(newReq)) if (!(name in oldReq) && !locked.has(name)) return `new require entry "${safeName(name)}" is not in the base composer.lock`
   return null
 }
 
@@ -55,6 +56,10 @@ function distBase(url: unknown): string | null {
   try { const u = new URL(url); return u.origin + u.pathname.replace(/[^/]*$/, '') } catch { return url }
 }
 
+// Composer's own package-name rule, and the characters a version string may hold.
+const PACKAGE_NAME = /^[a-z0-9]([_.-]?[a-z0-9]+)*\/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$/
+const VERSION = /^[A-Za-z0-9._+\-~^]{1,64}$/
+
 export function lockProblem(lockBefore: any, lockAfter: any): string | null {
   const all = (l: any): any[] => [...(l?.packages ?? []), ...(l?.['packages-dev'] ?? [])]
   const before = new Map(all(lockBefore).map(p => [p.name, p]))
@@ -64,6 +69,8 @@ export function lockProblem(lockBefore: any, lockAfter: any): string | null {
       if (!isDeepStrictEqual(b, p)) return `locked package "${safeName(p.name)}" changed without a version change`
       continue
     }
+    if (typeof p.name !== 'string' || !PACKAGE_NAME.test(p.name)) return `locked package "${safeName(p.name)}" has a name Composer does not accept`
+    if (typeof p.version !== 'string' || !VERSION.test(p.version)) return `locked package "${safeName(p.name)}" has an unsafe version`
     for (const u of [p.dist?.url, p.source?.url]) {
       if (u == null) continue
       const host = typeof u === 'string' ? urlHost(u) : null
@@ -148,7 +155,7 @@ export function runGate(repoDir: string, baseRef: string, run: GateRunner): Gate
     try {
       const before = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.json`))
       const lockBefore = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.lock`))
-      const cp = composerJsonProblem(before, after, lockAfter)
+      const cp = composerJsonProblem(before, after, lockBefore)
       if (cp) reasons.push(cp)
       const lp = lockProblem(lockBefore, lockAfter)
       if (lp) reasons.push(lp)

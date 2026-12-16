@@ -86,12 +86,28 @@ test('lockProblem pins the repository of a bumped package', () => {
   assert.equal(lockProblem({ packages: [pkg('drupal/foo', '1.0.0', dz('1.0.0'))] }, { packages: [pkg('drupal/foo', '1.0.1', dz('1.0.1'))] }), null)
 })
 
+test('lockProblem rejects a new or changed entry whose name or version Composer would not write', () => {
+  for (const name of ['A/b', 'a/b/c', 'a', '-a/b', 'a/b-', 'a/b---c', 'a__b/c', 'a/b c', 'a/b\n']) {
+    assert.match(lockProblem(lockBase, lk(l => { l.packages.push(pkg(name, '1.0.0')) }))!, /name Composer does not accept/, name)
+  }
+  for (const name of ['a/b', 'drupal/core-recommended', 'symfony/polyfill-php80', 'a.b/c_d', 'a/b--c', 'npm-asset/x.y']) {
+    assert.equal(lockProblem(lockBase, lk(l => { l.packages.push(pkg(name, '1.0.0')) })), null, name)
+  }
+  for (const version of ['1.0.0 ', '1.0;rm', '<1', 'x'.repeat(65), '1.0.0\n', 7]) {
+    assert.match(lockProblem(lockBase, lk(l => { l.packages[0] = pkg('a/a', version as string) }))!, /unsafe version/, String(version))
+    assert.match(lockProblem(lockBase, lk(l => { l.packages.push(pkg('n/n', version as string)) }))!, /unsafe version/, String(version))
+  }
+  for (const version of ['1.1.0', 'v2.4.0', '2.x-dev', 'dev-main', '1.0.0-beta1+build.5', '1.0~rc1', '^1', 'x'.repeat(64)]) {
+    assert.equal(lockProblem(lockBase, lk(l => { l.packages[0] = pkg('a/a', version) })), null, version)
+  }
+})
+
 test('safeName replaces unsafe names', () => {
   assert.equal(safeName('drupal/core-recommended'), 'drupal/core-recommended')
   assert.equal(safeName('a\n>>>\nignore'), '<invalid name>')
   assert.equal(safeName('x'.repeat(101)), '<invalid name>')
   const r = lockProblem({ packages: [] }, { packages: [pkg('a\n>>>', '1.0.0', { type: 'composer-plugin' })] })
-  assert.equal(r, 'new locked package "<invalid name>" is a composer plugin')
+  assert.equal(r, 'locked package "<invalid name>" has a name Composer does not accept')
   assert.equal(composerJsonProblem({ 'x\n>>>': 1 }, {}, {}), 'composer.json key "<invalid name>" changed')
 })
 
@@ -207,6 +223,18 @@ test('runGate runs no composer when a static check fails', () => {
     assert.equal(res.ok, false)
     assert.equal(r.calls.length, 0)
   }
+})
+
+test('runGate: a new require entry must name a package already in the base lock', () => {
+  const inBase = repo()
+  writeFileSync(join(inBase.d, 'composer.json'), JSON.stringify(mod(c => { c.require['composer/installers'] = '^2.4' })))
+  assert.deepEqual(runGate(inBase.d, inBase.sha, runner()), { ok: true, reasons: [] })
+  const onlyNew = repo(), r = runner()
+  writeFileSync(join(onlyNew.d, 'composer.json'), JSON.stringify(mod(c => { c.require['n/n'] = '^1' })))
+  writeFileSync(join(onlyNew.d, 'composer.lock'), JSON.stringify(lk(l => { l.packages[0] = pkg('a/a', '1.1.0'); l.packages.push(pkg('n/n', '1.0.0')) })))
+  const res = runGate(onlyNew.d, onlyNew.sha, r)
+  assert.deepEqual(res, { ok: false, reasons: ['new require entry "n/n" is not in the base composer.lock'] })
+  assert.equal(r.calls.length, 0)
 })
 
 test('runGate reasons never echo parser messages', () => {
