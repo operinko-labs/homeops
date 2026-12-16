@@ -108,6 +108,8 @@ fi
 podman_ver=$(podman version --format '{{.Client.Version}}')
 [[ "$(printf '%s\n' 5.3.0 "$podman_ver" | sort -V | head -n1)" == 5.3.0 ]] \
   || { echo "podman $podman_ver is older than 5.3: containers could not reach tinyproxy" >&2; exit 1; }
+# pasta needs /dev/net/tun, which an unprivileged CT has only if Proxmox passes it in (pct set 134 --dev0 /dev/net/tun).
+[[ -c /dev/net/tun ]] || { echo "/dev/net/tun is missing: on meanie, pct set 134 --dev0 /dev/net/tun and reboot the CT" >&2; exit 1; }
 node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)'; }
 if ! node_ok; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null

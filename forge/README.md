@@ -239,8 +239,9 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
   - The private repo `operinko-labs/security-bot` with `run.yaml`, `main` protected with no required checks.
   - The Healthchecks check `security-bot` (URL in `kv/infra/forge` as `security_bot_hc_url`) and `security_bot_ntfy_token`.
   - LXC 134: a plain `pct create 134` from `debian-13-standard_13.6-1`: unprivileged, `features nesting=1,keyctl=1,fuse=1`,
-    bridge `node`, `192.168.7.34/24` gw `192.168.7.1`, DNS `192.168.5.8`, `rpool-zfs` 32G, 2 cores, 4 GB, root
-    `authorized_keys` copied from 133, then `just forge apply-security-bot`.
+    `dev0 /dev/net/tun` (Podman's pasta needs it), bridge `node`, `192.168.7.34/24` gw `192.168.7.1`, DNS
+    `192.168.5.8`, `rpool-zfs` 32G, 2 cores, 4 GB, onboot, root `authorized_keys` copied from 133 (the key lines only:
+    `pct create --ssh-public-keys` refuses the comment lines), then `just forge apply-security-bot`.
 
 ## Upgrades
 
