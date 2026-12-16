@@ -19,7 +19,7 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
   const call = async (method: string, path: string, what: string, body?: unknown, accept = 'application/json'): Promise<Response> => {
     const headers: Record<string, string> = { Authorization: `token ${token}`, Accept: accept }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
-    const res = await fetchImpl(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    const res = await fetchImpl(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000) })
     if (!res.ok) throw new Error(`Forgejo refused ${what}: HTTP ${res.status}`)
     return res
   }
@@ -84,7 +84,12 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
     },
     async reviews(repo: string, n: number): Promise<ReviewView[]> {
       const reviews = await paged(`${repoPath(repo)}/pulls/${n}/reviews`, 'the reviews')
-      return reviews.map(r => ({ user: String(r.user?.login), state: r.state, commitId: String(r.commit_id), body: String(r.body ?? ''), submittedAt: r.submitted_at, dismissed: Boolean(r.dismissed) }))
+      return reviews.map(r => ({ id: Number(r.id), user: String(r.user?.login), state: r.state, commitId: String(r.commit_id), body: String(r.body ?? ''), submittedAt: r.submitted_at, dismissed: Boolean(r.dismissed) }))
+    },
+    /** A review's inline comments. Forgejo has no `line`: `position` is the new side's line, `original_position` an outdated one's. */
+    async reviewComments(repo: string, n: number, reviewId: number): Promise<{ path: string; line: number; body: string }[]> {
+      const comments = await paged(`${repoPath(repo)}/pulls/${n}/reviews/${Number(reviewId)}/comments`, 'the review comments')
+      return comments.map(c => ({ path: String(c.path ?? ''), line: Number(c.position) || Number(c.original_position) || 0, body: String(c.body ?? '') }))
     },
     async comments(repo: string, n: number): Promise<CommentView[]> {
       const comments = await paged(`${repoPath(repo)}/issues/${n}/comments`, 'the comments')

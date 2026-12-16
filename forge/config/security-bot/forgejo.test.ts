@@ -73,14 +73,39 @@ test('pull reports merged when merged, else the API state', async () => {
 })
 
 test('reviews maps the fields and follows pagination', async () => {
-  const one = (i: number) => ({ user: { login: 'agy-reviewer' }, state: 'APPROVED', commit_id: `c${i}`, body: `b${i}`, submitted_at: '2026-12-16T10:00:00Z', dismissed: i === 0 })
+  const one = (i: number) => ({ id: 900 + i, user: { login: 'agy-reviewer' }, state: 'APPROVED', commit_id: `c${i}`, body: `b${i}`, submitted_at: '2026-12-16T10:00:00Z', dismissed: i === 0 })
   const { api, calls } = make([[/page=2/, [one(50)]], [/page=1/, Array.from({ length: 50 }, (_, i) => one(i))]])
   const reviews = await api.reviews(REPO, 7)
   assert.equal(reviews.length, 51)
-  assert.deepEqual(reviews[0], { user: 'agy-reviewer', state: 'APPROVED', commitId: 'c0', body: 'b0', submittedAt: '2026-12-16T10:00:00Z', dismissed: true })
+  assert.deepEqual(reviews[0], { id: 900, user: 'agy-reviewer', state: 'APPROVED', commitId: 'c0', body: 'b0', submittedAt: '2026-12-16T10:00:00Z', dismissed: true })
   assert.equal(reviews[1].dismissed, false)
   assert.equal(calls[0].url, `${API}/pulls/7/reviews?limit=50&page=1`)
   assert.equal(calls[1].url, `${API}/pulls/7/reviews?limit=50&page=2`)
+})
+
+test('reviewComments lists a review\'s inline comments as path, line and body, following pages', async () => {
+  const one = (i: number) => ({ id: i, path: 'composer.json', position: i + 1, original_position: 99, body: `c${i}`, user: { login: 'agy-reviewer' } })
+  const { api, calls } = make([[/page=2/, [{ id: 50, path: 'composer.lock', position: 0, original_position: 12, body: 'old line' }]], [/page=1/, Array.from({ length: 50 }, (_, i) => one(i))]])
+  const comments = await api.reviewComments(REPO, 7, 901)
+  assert.equal(comments.length, 51)
+  assert.deepEqual(comments[0], { path: 'composer.json', line: 1, body: 'c0' })
+  assert.deepEqual(comments[50], { path: 'composer.lock', line: 12, body: 'old line' })
+  assert.equal(calls[0].url, `${API}/pulls/7/reviews/901/comments?limit=50&page=1`)
+})
+
+test('every call carries a 60-second abort signal', async () => {
+  const { api, calls } = make([[/./, { number: 3, state: 'open', head: { sha: 'abc' } }]])
+  const timeout = AbortSignal.timeout
+  const made: number[] = []
+  AbortSignal.timeout = ((ms: number) => { made.push(ms); return timeout.call(AbortSignal, ms) }) as typeof AbortSignal.timeout
+  try {
+    await api.pull(REPO, 3)
+    await api.comment(REPO, 3, 'x')
+  } finally {
+    AbortSignal.timeout = timeout
+  }
+  assert.deepEqual(made, [60_000, 60_000])
+  assert.ok(calls.every(c => c.init.signal instanceof AbortSignal))
 })
 
 test('reviews stops after a short first page', async () => {
