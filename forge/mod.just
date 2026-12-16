@@ -82,8 +82,12 @@ apply-security-bot:
         context: { cluster: homeops, user: security-bot }
     current-context: security-bot
     EOF
+    # The registration token goes over stdin into a 600 file, never onto a command line here or on the LXC.
+    if [ -n "${FORGEJO_RUNNER_TOKEN:-}" ]; then
+        printf '%s' "$FORGEJO_RUNNER_TOKEN" | ssh root@{{ security_bot_ip }} 'umask 077; cat > /root/.homeops-staging/runner-token'
+    fi
     cd {{ forge_dir }} && scp -q -r config/security-bot config/security-bot-runner-config.yaml apply-security-bot.sh root@{{ security_bot_ip }}:/root/.homeops-staging/
-    ssh root@{{ security_bot_ip }} "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-security-bot.sh"
+    ssh root@{{ security_bot_ip }} 'bash /root/.homeops-staging/apply-security-bot.sh'
 
 [doc('Apply Traefik + lego config to the edge LXC')]
 apply-edge:

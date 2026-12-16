@@ -1,21 +1,36 @@
 #!/usr/bin/env bash
 # Idempotent apply for the security-bot LXC (134). Three users: `runner` runs forgejo-runner's jobs (host mode), `secbot`
 # runs the bot (security-run) and alone holds the Forgejo token, the ntfy token, the Healthchecks URL and the
-# kubeconfig, and `claude` runs the Claude stages (security-fix) and holds only the Claude token. claude's traffic leaves
-# only through tinyproxy's allowlist (nftables drops the rest), and Composer runs in rootless Podman. Pass
-# FORGEJO_RUNNER_TOKEN (the operinko-labs/security-bot repo's registration token) to register.
+# kubeconfig, and `claude` runs the Claude stages (security-fix) and holds only the Claude token. claude's traffic, and
+# that of its subordinate uids, leaves only through tinyproxy's allowlist (nftables drops the rest), and Composer runs in
+# rootless Podman. To register the runner, the recipe stages the security-bot repo's registration token as runner-token.
+#
+# Root never writes under a directory another user can write: every install goes into a root-only directory, and what
+# lives in secbot's or claude's own directories is made by that user (runuser), so a planted link can't redirect it.
 set -euo pipefail
 STAGING="$(cd "$(dirname "$0")" && pwd)"
 RUNNER_VERSION=13.2.0  # keep equal to apply-runner.sh (forge/README.md "Upgrades")
 FORGEJO_KEY=EB114F5E6C0DC2BCDD183550A4B61A2DC5923710
-CLAUDE_CODE_VERSION=2.1.334  # security-fix.ts's CLI flags were checked on this version
+# Each sha256 below must be bumped together with its version: the apply refuses a download that doesn't match.
+# Claude Code stays pinned (security-fix.ts's CLI flags were checked on this version); Renovate never automerges it.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+CLAUDE_CODE_VERSION=2.1.334
+# getcomposer.org/download/<version>/composer.phar.sha256sum
+# renovate: datasource=github-releases depName=composer/composer
 COMPOSER_VERSION=2.11.4
-COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  # getcomposer.org/download/<v>/composer.phar.sha256sum
-KUBECTL_VERSION=1.37.0  # the cluster's (talos/talenv.yaml); rollout.ts runs kubectl
-KUBECTL_SHA256=6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f  # dl.k8s.io/release/v<v>/bin/linux/amd64/kubectl.sha256
+COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
+# The cluster's version: the same dependency as talos/talenv.yaml's kubernetesVersion, so they move together.
+# dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256
+# renovate: datasource=docker depName=ghcr.io/siderolabs/kubelet
+KUBECTL_VERSION=1.37.0
+KUBECTL_SHA256=6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
 PROXY=http://192.168.7.34:3128
+# The egress self-test sends a UDP datagram here (Forgejo's address, the discard port). A dropped send fails at once
+# with EPERM; a dropped TCP connect would only time out, which a slow network does too.
+PROBE_DEST=192.168.7.30/9
 # Subordinate ids for rootless Podman, <start>:<count>. An unprivileged LXC maps only ids 0-65535, so the ranges sit
-# inside that, above the real users' ids, below nobody (65534) and apart from each other.
+# inside that, above the real users' ids, below nobody (65534) and apart from each other. claude's range is also in
+# nftables-claude.nft's claude_uids: a container uid is a host uid too, and must be confined like claude.
 declare -A SUBIDS=([secbot]=10000:25000 [claude]=35000:25000)
 CHANGED=()
 RESTART=()  # only runner binary/config/unit/registration changes restart it: a restart kills a running job
@@ -23,7 +38,21 @@ MIGRATE=()  # users whose subordinate ids changed: their Podman storage needs `p
 export DEBIAN_FRONTEND=noninteractive
 
 pkg_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" == installed ]]; }
+# <dir>: owned by root, and no one else can add, remove or replace its entries (a group-writable directory passes only
+# when its group is root or has no members), so nothing in it can be a link another user planted.
+root_only_dir() {
+  local uid gid mode
+  read -r uid gid mode < <(stat -c '%u %g %a' "$1" 2>/dev/null || echo "- - 0")
+  if [[ -d "$1" && ! -L "$1" && $uid == 0 ]] && (((8#$mode & 8#002) == 0)) \
+    && { (((8#$mode & 8#020) == 0)) || [[ $gid == 0 ]] \
+      || { [[ -z "$(getent group "$gid" | cut -d: -f4)" ]] && ! awk -F: -v g="$gid" '$4 == g { f = 1 } END { exit !f }' /etc/passwd; }; }; then
+    return 0
+  fi
+  echo "refusing to write under $1: it is not a root-only directory" >&2
+  exit 1
+}
 install_if_changed() {  # <src> <dest> <mode> <owner>
+  root_only_dir "$(dirname "$2")"
   if ! cmp -s "$1" "$2" 2>/dev/null; then
     install -m "$3" -o "${4%%:*}" -g "${4##*:}" "$1" "$2"
     CHANGED+=("$2")
@@ -41,12 +70,23 @@ install_stdin() {  # <dest> <mode> <owner>: install_if_changed for the content o
 }
 changed() { [[ " ${CHANGED[*]} " == *" $1 "* ]]; }  # <dest>: did this run change it?
 sha256_ok() { [[ -f "$1" ]] && echo "$2  $1" | sha256sum -c --quiet >/dev/null 2>&1; }  # <file> <sha256>
+as_user() { local u=$1; shift; (cd / && runuser -u "$u" -- env HOME="/home/$u" XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" "$@"); }
 # Never run the bot with claude unconfined: stop the runner, so no job starts, and fail the apply.
 egress_unconfined() {
   [[ -n "${1:-}" ]] && echo "$1" >&2
   systemctl disable -q --now forgejo-runner 2>/dev/null || true
   echo "nftables could not load — egress is NOT confined; stopping" >&2
   exit 1
+}
+# <who> <command...>: the command, run with `bash -c '<send a datagram to PROBE_DEST>'` appended, must fail with EPERM,
+# which only the nftables drop gives.
+probe_blocked() {
+  local who=$1 out
+  shift
+  if out=$("$@" bash -c "echo probe >/dev/udp/$PROBE_DEST" 2>&1); then
+    egress_unconfined "$who sent a datagram to $PROBE_DEST past the rules"
+  fi
+  [[ $out == *"Operation not permitted"* ]] || egress_unconfined "$who: the send to $PROBE_DEST failed without EPERM: $out"
 }
 
 # --- staged secrets (from the recipe) -------------------------------------------------
@@ -72,6 +112,21 @@ if ! node_ok; then
   CHANGED+=("nodejs $(node --version)")
 fi
 
+# Local relays: anything that carries data out for another user escapes the skuid rule. A mail transfer agent (the
+# Proxmox Debian template ships postfix) takes claude's `sendmail` and sends it on as postfix, so none may stay.
+mtas=()
+for p in postfix exim4 exim4-base exim4-config exim4-daemon-light exim4-daemon-heavy; do pkg_installed "$p" && mtas+=("$p"); done
+if [[ ${#mtas[@]} -gt 0 ]]; then
+  apt-get purge -y -qq "${mtas[@]}" >/dev/null
+  apt-get autoremove -y -qq >/dev/null
+  CHANGED+=("purged ${mtas[*]}")
+fi
+mta=$(dpkg-query -W -f='${db:Status-Status} ${Package} ${Provides}\n' 2>/dev/null | awk '$1 == "installed" && /mail-transport-agent/ { print $2 }')
+[[ -z "$mta" && ! -e /usr/sbin/sendmail && ! -e /usr/lib/sendmail ]] || { echo "a mail transfer agent is still installed: ${mta:-sendmail}" >&2; exit 1; }
+# systemd-resolved would answer any user's lookups (varlink, D-Bus): a DNS relay past the rules. Proxmox writes
+# resolv.conf with the LAN resolver, so the CT doesn't need it.
+! pkg_installed systemd-resolved || { echo "systemd-resolved is installed: it relays DNS for claude; remove it" >&2; exit 1; }
+
 # --- Claude Code (pinned; security-fix turns its updater off) ------------------------------
 cc_version() { npm ls -g --depth=0 --json @anthropic-ai/claude-code 2>/dev/null | jq -r '.dependencies["@anthropic-ai/claude-code"].version // empty'; }
 if [[ "$(cc_version)" != "$CLAUDE_CODE_VERSION" ]]; then
@@ -84,13 +139,13 @@ PATH=/usr/local/bin:/usr/bin:/bin command -v claude >/dev/null || { echo "claude
 if [[ "$(/usr/local/bin/kubectl version --client -o json 2>/dev/null | jq -r .clientVersion.gitVersion)" != "v$KUBECTL_VERSION" ]]; then
   tmp=$(mktemp)
   curl -fsSL -o "$tmp" "https://dl.k8s.io/release/v$KUBECTL_VERSION/bin/linux/amd64/kubectl"
-  sha256_ok "$tmp" "$KUBECTL_SHA256" || { echo "kubectl v$KUBECTL_VERSION: sha256 mismatch" >&2; rm -f "$tmp"; exit 1; }
-  install -m 755 -o root -g root "$tmp" /usr/local/bin/kubectl
+  sha256_ok "$tmp" "$KUBECTL_SHA256" || { echo "kubectl v$KUBECTL_VERSION: sha256 mismatch (bump KUBECTL_SHA256 with the version)" >&2; rm -f "$tmp"; exit 1; }
+  install_if_changed "$tmp" /usr/local/bin/kubectl 755 root:root
   rm -f "$tmp"
-  CHANGED+=("kubectl v$KUBECTL_VERSION")
 fi
 
 # --- users ------------------------------------------------------------------------------
+root_only_dir /home
 for u in runner secbot claude; do
   id "$u" >/dev/null 2>&1 || { useradd --create-home --shell /bin/bash "$u"; CHANGED+=("user $u"); }
   chmod 700 "/home/$u"
@@ -121,10 +176,10 @@ for u in secbot claude; do
   systemctl start "user@$(id -u "$u").service"
 done
 for u in $(printf '%s\n' "${MIGRATE[@]}" | sort -u); do
-  (cd / && runuser -u "$u" -- env HOME="/home/$u" XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" podman system migrate)
+  as_user "$u" podman system migrate
 done
 
-# --- egress: tinyproxy allowlist + nftables for claude ----------------------------------------
+# --- egress: tinyproxy allowlist + nftables for claude and its subordinate uids --------------------
 install_if_changed "$STAGING/security-bot/tinyproxy.conf" /etc/tinyproxy/tinyproxy.conf 644 root:root
 install_if_changed "$STAGING/security-bot/tinyproxy.filter" /etc/tinyproxy/filter 644 root:root
 systemctl enable -q tinyproxy
@@ -135,7 +190,12 @@ else
 fi
 systemctl is-active -q tinyproxy || { echo "tinyproxy is not running" >&2; exit 1; }
 
-install -d -m 755 /etc/nftables.d
+# The rules name claude's subordinate range literally: it must be the one SUBIDS gives claude.
+start=${SUBIDS[claude]%%:*} count=${SUBIDS[claude]##*:}
+grep -qxF "define claude_uids = { \"claude\", $start-$((start + count - 1)) }" "$STAGING/security-bot/nftables-claude.nft" \
+  || egress_unconfined "nftables-claude.nft's claude_uids does not match claude's subordinate ids ($start-$((start + count - 1)))"
+root_only_dir /etc
+install -d -m 755 -o root -g root /etc/nftables.d
 install_if_changed "$STAGING/security-bot/nftables-claude.nft" /etc/nftables.d/security-bot.nft 644 root:root
 install_stdin /etc/nftables.conf 755 root:root <<'EOF'
 #!/usr/sbin/nft -f
@@ -143,7 +203,7 @@ install_stdin /etc/nftables.conf 755 root:root <<'EOF'
 flush ruleset
 include "/etc/nftables.d/security-bot.nft"
 EOF
-claude_rules_loaded() { grep -Eq 'skuid .*drop' <<<"$(nft list chain inet security_bot output 2>/dev/null)"; }
+claude_rules_loaded() { grep -Eq "skuid \\{ [0-9]+, $start-$((start + count - 1)) \\} .*drop" <<<"$(nft list chain inet security_bot output 2>/dev/null)"; }
 systemctl enable -q nftables
 if ! systemctl is-active -q nftables; then
   systemctl start nftables || egress_unconfined
@@ -151,14 +211,15 @@ elif changed /etc/nftables.conf || changed /etc/nftables.d/security-bot.nft || !
   systemctl reload nftables || egress_unconfined  # reload, not restart: a restart would restart the runner too
 fi
 claude_rules_loaded || egress_unconfined "the inet security_bot table is missing after the load"
-# Loaded is not enough: claude must not reach Forgejo directly (the drop fails connect() at once).
-if (cd / && runuser -u claude -- timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.7.30/3000') 2>/dev/null; then
-  egress_unconfined "claude opened a connection to 192.168.7.30:3000 past the rules"
-fi
+# Loaded is not enough: neither claude nor a uid from its subordinate range (uid 1 in `podman unshare` is the range's
+# first id) may send anywhere but the proxy.
+probe_blocked claude as_user claude timeout 5
+probe_blocked "claude's subordinate uid $start" as_user claude timeout 60 podman unshare setpriv --reuid=1 --regid=1 --clear-groups
 
 # --- the bot's code ---------------------------------------------------------------------
 # /opt/security-bot holds the non-test modules, prompts/ beside security-fix.ts, sbx, security-handover and composer.phar,
 # all root's: secbot, claude and runner can read and run them, never change them.
+root_only_dir /opt
 src="$STAGING/security-bot"
 rm -rf /opt/security-bot.new && mkdir /opt/security-bot.new
 for f in "$src"/*.ts; do [[ $f == *.test.ts ]] || cp "$f" /opt/security-bot.new/; done
@@ -177,14 +238,14 @@ fi
 if ! sha256_ok /opt/security-bot/composer.phar "$COMPOSER_SHA256"; then
   tmp=$(mktemp)
   curl -fsSL -o "$tmp" "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar"
-  sha256_ok "$tmp" "$COMPOSER_SHA256" || { echo "composer $COMPOSER_VERSION: sha256 mismatch" >&2; rm -f "$tmp"; exit 1; }
-  install -m 755 -o root -g root "$tmp" /opt/security-bot/composer.phar
+  sha256_ok "$tmp" "$COMPOSER_SHA256" || { echo "composer $COMPOSER_VERSION: sha256 mismatch (bump COMPOSER_SHA256 with the version)" >&2; rm -f "$tmp"; exit 1; }
+  install_if_changed "$tmp" /opt/security-bot/composer.phar 755 root:root
   rm -f "$tmp"
-  CHANGED+=("composer $COMPOSER_VERSION")
 fi
 
 # security-run.ts's shebang carries the warning flag (Node >= 22.18 strips types by default); security-fix.ts has no
 # shebang, so it gets a wrapper. security-handover runs as root: a root-owned copy, not a link into /opt.
+root_only_dir /usr/local/bin
 ln -sfn /opt/security-bot/security-run.ts /usr/local/bin/security-run
 ln -sfn /opt/security-bot/sbx /usr/local/bin/sbx
 install_stdin /usr/local/bin/security-fix 755 root:root <<'EOF'
@@ -194,9 +255,11 @@ EOF
 install_if_changed /opt/security-bot/security-handover /usr/local/sbin/security-handover 755 root:root
 
 # --- state and run directories ---------------------------------------------------------------
-# state.db and secbot's gate checkouts in /var/lib/security-bot (gate/ out of claude's reach); claude's work dirs in work/.
-install -d -m 755 -o secbot -g secbot /var/lib/security-bot /var/lib/security-bot/work
-install -d -m 700 -o secbot -g secbot /var/lib/security-bot/gate
+# state.db and secbot's gate checkouts in /var/lib/security-bot (gate/ out of claude's reach); claude's work dirs in
+# work/. Root makes only the top directory (in root's /var/lib); secbot makes what goes inside it.
+root_only_dir /var/lib
+install -d -m 755 -o secbot -g secbot /var/lib/security-bot
+as_user secbot sh -c 'cd /var/lib/security-bot && mkdir -p work gate && chmod 755 work && chmod 700 gate'
 # The run lock (/run/security-bot/run.lock); /run is a tmpfs, so tmpfiles makes the directory again at boot.
 install_stdin /etc/tmpfiles.d/security-bot.conf 644 root:root <<'EOF'
 d /run/security-bot 0750 secbot secbot -
@@ -221,14 +284,17 @@ for f in forgejo-token ntfy-token hc-url kubeconfig; do
 done
 install_if_changed "$STAGING/claude-token" /etc/security-bot/claude-token 400 claude:claude
 
-# sudo's env_reset drops any proxy variable, so claude's Podman (the site image pull) takes tinyproxy from here.
-install -d -m 700 -o claude -g claude /home/claude/.config /home/claude/.config/containers
-install_stdin /home/claude/.config/containers/containers.conf 644 claude:claude <<EOF
-[engine]
-env = ["HTTPS_PROXY=$PROXY", "HTTP_PROXY=$PROXY"]
-EOF
+# sudo's env_reset drops any proxy variable, so claude's Podman (the site image pull) takes tinyproxy from its own
+# containers.conf. It lives in claude's home, so claude writes it. It is a convenience, not a control: the nftables
+# rules confine claude either way.
+conf=$(printf '[engine]\nenv = ["HTTPS_PROXY=%s", "HTTP_PROXY=%s"]' "$PROXY" "$PROXY")
+if [[ "$(as_user claude cat /home/claude/.config/containers/containers.conf 2>/dev/null)" != "$conf" ]]; then
+  as_user claude sh -c 'umask 077; mkdir -p /home/claude/.config/containers && cat >/home/claude/.config/containers/containers.conf' <<<"$conf"
+  CHANGED+=("claude's containers.conf")
+fi
 
 # --- sudoers ------------------------------------------------------------------------------
+root_only_dir /etc/sudoers.d
 cat > /etc/sudoers.d/security-bot.new <<'EOF'
 # Jobs on this runner may start the bot's run as secbot in its three forms and nothing else ("" = no arguments).
 # secbot may run a Claude stage and pull the site image as claude, and hand a work directory over as root;
@@ -267,18 +333,22 @@ if [[ "$(/usr/local/bin/forgejo-runner --version 2>/dev/null)" != *"v$RUNNER_VER
 fi
 
 # --- runner config + registration ------------------------------------------------------------
-mkdir -p /etc/forgejo-runner
+install -d -m 755 -o root -g root /etc/forgejo-runner
 install_if_changed "$STAGING/security-bot-runner-config.yaml" /etc/forgejo-runner/config.yaml 644 root:root
 changed /etc/forgejo-runner/config.yaml && RESTART+=(config)
 if [[ ! -s /home/runner/.runner ]]; then
-  : "${FORGEJO_RUNNER_TOKEN:?set FORGEJO_RUNNER_TOKEN (the registration token of the security-bot repo) to register}"
-  su - runner -c "forgejo-runner register --no-interactive --config /etc/forgejo-runner/config.yaml \
-    --instance https://forgejo.vaderrp.com --token '$FORGEJO_RUNNER_TOKEN' --name security-bot --labels security-bot:host"
+  [[ -s "$STAGING/runner-token" ]] || { echo "set FORGEJO_RUNNER_TOKEN (the registration token of the security-bot repo) to register" >&2; exit 1; }
+  # The token goes in on stdin, never on a command line any user could read in /proc. Interactive register reads the
+  # instance, the token and the name; the label comes from config.yaml.
+  { echo https://forgejo.vaderrp.com; cat "$STAGING/runner-token"; echo; echo security-bot; } \
+    | su - runner -c 'rm -f .runner && forgejo-runner register --config /etc/forgejo-runner/config.yaml'
+  [[ -s /home/runner/.runner ]] || { echo "forgejo-runner register did not write ~runner/.runner" >&2; exit 1; }
   CHANGED+=("registered runner"); RESTART+=(registration)
 fi
 
 # --- systemd unit ---------------------------------------------------------------------------
 # Requires=nftables.service: if claude's egress rules fail to load at boot, the runner (so the bot) stays down.
+root_only_dir /etc/systemd/system
 cat > /etc/systemd/system/forgejo-runner.service.new <<'EOF'
 [Unit]
 Description=Forgejo Runner (host mode, label security-bot)
@@ -311,5 +381,16 @@ else
   systemctl start forgejo-runner  # back up after an earlier apply stopped it on an egress failure
 fi
 systemctl is-active -q forgejo-runner || { echo "forgejo-runner is not running" >&2; exit 1; }
+
+# --- listeners ------------------------------------------------------------------------------
+# Only sshd (or systemd holding its socket) on :22 and tinyproxy on :3128 may listen. claude reaches neither but the
+# proxy; anything else listening is a relay nobody planned for.
+listeners=$(ss -Hltnup)
+unknown=$(awk '{
+  port = $5; sub(/.*:/, "", port)
+  name = $0; sub(/.*users:\(\("/, "", name); sub(/".*/, "", name)
+  if (!((port == "22" && (name ~ /^sshd/ || name == "systemd")) || (port == "3128" && name == "tinyproxy"))) print
+}' <<<"$listeners")
+[[ -z "$unknown" ]] || { printf 'unexpected listeners:\n%s\nall listeners:\n%s\n' "$unknown" "$listeners" >&2; exit 1; }
 
 if [[ ${#CHANGED[@]} -eq 0 ]]; then echo "security-bot: no changes"; else printf 'security-bot changed: %s\n' "${CHANGED[@]}"; fi

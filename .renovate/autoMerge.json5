@@ -138,5 +138,10 @@
       matchPackageNames: ["/siderolabs/"],
       automerge: false,
     },
+    {
+      description: "The security bot's Claude Code pin is never auto-merged - its CLI flags are checked per version",
+      matchPackageNames: ["@anthropic-ai/claude-code"],
+      automerge: false,
+    },
   ],
 }
