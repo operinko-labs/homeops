@@ -1,0 +1,153 @@
+---
+# Read-only access for the security-update bot, which runs off-cluster on an LXC with a kubeconfig
+# built from security-bot-token. It reads Deployments, ReplicaSets and Pods in the five Drupal site
+# namespaces to check a rollout. No secrets, no exec, no logs, no writes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: security-bot
+  namespace: tools
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: security-bot-token
+  namespace: tools
+  annotations:
+    kubernetes.io/service-account.name: security-bot
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: kyronautopalvelu
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: kyronautopalvelu
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: medikabalans
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: medikabalans
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: ruoka
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: ruoka
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: leo-cal
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: leo-cal
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: ruskonkesateatteri
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: ruskonkesateatteri
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io

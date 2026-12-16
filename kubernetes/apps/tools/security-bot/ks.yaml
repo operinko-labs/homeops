@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: security-bot
+  namespace: flux-system
+spec:
+  # No targetNamespace: the app spans namespaces (a Role and RoleBinding in each Drupal
+  # site namespace), so every object in app/ sets its own namespace.
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: security-bot
+  path: "./kubernetes/apps/tools/security-bot/app"
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  wait: false
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
