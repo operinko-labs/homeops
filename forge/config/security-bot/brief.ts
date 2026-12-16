@@ -26,7 +26,7 @@ const RULES = [
   '- Touch only composer.json and composer.lock. Leave patches.lock.json and everything else alone.',
   '- In composer.json only the require and conflict sections may change.',
   '- Update with Composer in the site\'s own PHP image, with --no-install and without --ignore-platform-req.',
-  '- Do not add new packages unless the fix needs them; a new require entry must already be in the new lock.',
+  '- Do not add new packages unless the fix needs them; a new require entry may only name a package the base lock already has.',
 ]
 
 export function scanBrief(site: Site, advisories: Advisory[]): string {

@@ -149,15 +149,21 @@ export function importComposerFiles(modelRepo: string, gateRepo: string): string
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 2 * MAX_BYTES })
 const NO_RUN = ['--no-plugins', '--no-scripts']
 
-// repoDir must be secbot's own checkout at baseRef (a full SHA); never the model's clone.
-export function runGate(repoDir: string, baseRef: string, run: GateRunner): GateResult {
-  if (!/^[0-9a-f]{40}$/.test(baseRef)) return { ok: false, reasons: ['Base ref is not a full commit SHA.'] }
-  if (git(repoDir, 'rev-parse', 'HEAD').trim() !== baseRef) return { ok: false, reasons: ['Gate checkout is not at the base commit.'] }
+// repoDir must be secbot's own checkout at headRef (a full SHA); never the model's clone. What merges is the whole
+// diff from baseRef (the PR's base: the merge base with main; for a new PR, the head itself), so that is what the
+// checks judge; a round must still change something against the head.
+export function runGate(repoDir: string, baseRef: string, headRef: string, run: GateRunner): GateResult {
+  if (!/^[0-9a-f]{40}$/.test(baseRef) || !/^[0-9a-f]{40}$/.test(headRef)) return { ok: false, reasons: ['Base or head ref is not a full commit SHA.'] }
+  if (git(repoDir, 'rev-parse', 'HEAD').trim() !== headRef) return { ok: false, reasons: ['Gate checkout is not at the head commit.'] }
   const reasons: string[] = []
   const lines = (s: string) => s.split('\n').filter(Boolean)
-  const changed = [...lines(git(repoDir, 'diff', '--name-only', '--no-renames', baseRef, '--')), ...lines(git(repoDir, 'ls-files', '--others', '--exclude-standard'))]
-  const fp = filesProblem(changed)
-  if (fp) reasons.push(fp)
+  const untracked = lines(git(repoDir, 'ls-files', '--others', '--exclude-standard'))
+  const changedSince = (ref: string) => [...lines(git(repoDir, 'diff', '--name-only', '--no-renames', ref, '--')), ...untracked]
+  if (!changedSince(headRef).length) reasons.push('no changes')
+  else {
+    const fp = filesProblem(changedSince(baseRef))
+    if (fp) reasons.push(fp)
+  }
 
   const read = (name: string): any => {
     const buf = readRegular(repoDir, name, 'the gate checkout')

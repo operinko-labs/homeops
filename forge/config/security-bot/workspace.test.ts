@@ -7,7 +7,7 @@ import { basename, join, relative, resolve, isAbsolute } from 'node:path'
 import { movesOf } from './brief.ts'
 import type { Site } from './sites.ts'
 import { PassThrough } from 'node:stream'
-import { checkoutOf, imageOf, parsePlan, parseResult, parseReview, podmanComposer, procLive, realSysOf, takeLock, type Spawner, type Sys } from './workspace.ts'
+import { attemptFix, checkoutOf, imageOf, parsePlan, parseResult, parseReview, podmanComposer, procLive, realSysOf, takeLock, type Spawner, type Sys } from './workspace.ts'
 
 const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
 const T0 = new Date('2026-12-16T03:00:00Z')
@@ -25,18 +25,20 @@ type Event =
   | { kind: 'stage'; stage: string; model: string; dir: string }
   | { kind: 'pull'; image: string }
   | { kind: 'hand'; image: string }
-  | { kind: 'gate'; repoDir: string; baseSha: string; image: string }
+  | { kind: 'gate'; repoDir: string; baseSha: string; headSha: string; image: string }
 
 /** A fake OS: git makes the trees a clone would, the stages write what the prompts ask for, the gate passes. */
-function fakeSys(opts: { dockerfile?: string } = {}) {
+// `head`: the commit checked out (a PR head; main's tip, BASE, by default); merge-base with main is always BASE, where
+// the lock has a/b 1.0.0. `treeLock`: a/b's version in the checked-out tree. `implement`: the implementer's edit.
+function fakeSys(opts: { dockerfile?: string; head?: string; treeLock?: string; implement?: (repo: string) => void } = {}) {
   const events: Event[] = []
   const seen: Record<string, boolean> = {}
-  let head = BASE
+  let head = opts.head ?? BASE
   const tree = (dir: string) => {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'Dockerfile'), opts.dockerfile ?? `FROM ${PINNED}\n`)
     writeFileSync(join(dir, 'composer.json'), '{"require":{"a/b":"^1.0"}}')
-    writeFileSync(join(dir, 'composer.lock'), lock('1.0.0'))
+    writeFileSync(join(dir, 'composer.lock'), lock(opts.treeLock ?? '1.0.0'))
   }
   const sys: Sys = {
     git(cwd, args, token) {
@@ -44,7 +46,8 @@ function fakeSys(opts: { dockerfile?: string } = {}) {
       const cmd = args.find(a => /^[a-z][a-z-]*$/.test(a))
       if (cmd === 'clone') tree(resolve(cwd, args.at(-1)!))
       if (cmd === 'rev-parse') return `${head}\n`
-      if (cmd === 'show') return lock('1.0.0')
+      if (cmd === 'merge-base') return `${BASE}\n`
+      if (cmd === 'show') return args.includes(`${BASE}:composer.lock`) ? lock('1.0.0') : lock(opts.treeLock ?? '1.0.0')
       if (cmd === 'diff') return 'diff --git a/composer.lock b/composer.lock\n'
       if (cmd === 'commit') head = NEW
       return ''
@@ -60,7 +63,8 @@ function fakeSys(opts: { dockerfile?: string } = {}) {
       }
       if (stage === 'implementer') {
         seen.implementerHasPlan = existsSync(join(out, 'plan.json'))
-        writeFileSync(join(dir, 'repo', 'composer.lock'), lock('1.1.0'))
+        if (opts.implement) opts.implement(join(dir, 'repo'))
+        else writeFileSync(join(dir, 'repo', 'composer.lock'), lock('1.1.0'))
         writeFileSync(join(out, 'result.json'), '{"status":"fixed","reason":"","rationale":"a/b to 1.1.0"}')
       }
       if (stage === 'reviewer') {
@@ -74,8 +78,8 @@ function fakeSys(opts: { dockerfile?: string } = {}) {
     },
     pull(image) { events.push({ kind: 'pull', image }) },
     async handImage(image) { events.push({ kind: 'hand', image }); return IMAGE_ID },
-    gate(repoDir, baseSha, image) {
-      events.push({ kind: 'gate', repoDir, baseSha, image })
+    gate(repoDir, baseSha, headSha, image) {
+      events.push({ kind: 'gate', repoDir, baseSha, headSha, image })
       return { ok: true, reasons: [] }
     },
   }
@@ -122,7 +126,7 @@ test('the real checkout: secbot never runs git in a handed-over tree, and commit
   assert.ok(push.args.includes('HEAD:refs/heads/security/leo_cal-20261216T030000Z'))
   assert.ok(gits.filter(g => g.token).every(g => ['clone', 'push'].includes(g.args.find(a => /^[a-z][a-z-]*$/.test(a))!) && (g.cwd === roots.gate || g.cwd === gateDir)), 'the token goes only to the network clone and the push')
 
-  assert.deepEqual(events.filter(e => e.kind === 'gate'), [{ kind: 'gate', repoDir: gateDir, baseSha: BASE, image: PINNED }])
+  assert.deepEqual(events.filter(e => e.kind === 'gate'), [{ kind: 'gate', repoDir: gateDir, baseSha: BASE, headSha: BASE, image: PINNED }])
   // claude never pulls: secbot pulls the pinned image and hands it over, and claude's work dirs name its image ID.
   assert.ok(!events.some(e => e.kind === 'sudo' && e.args.includes('pull')))
   const images = events.filter(e => e.kind === 'pull' || e.kind === 'hand').map(e => `${e.kind} ${(e as { image: string }).image}`)
@@ -130,6 +134,18 @@ test('the real checkout: secbot never runs git in a handed-over tree, and commit
   const stages = events.filter((e): e is Extract<Event, { kind: 'stage' }> => e.kind === 'stage').map(e => [e.stage, e.model, e.dir])
   assert.deepEqual(stages, [['coordinator', 'claude-opus-5-5', work], ['implementer', 'claude-sonnet-5-5', work], ['reviewer', 'claude-opus-5-5', `${work}-r1`]])
   assert.deepEqual(seen, { coordinatorImageIsTheId: true, implementerImageIsTheId: true, reviewerImageIsTheId: true, implementerHasPlan: true, reviewerHasPlan: true, reviewerHasDiff: true, reviewerGateOk: true, reviewerSeesGatedLock: true })
+})
+
+test('a fix round gates the PR head against its merge base with main: a composer.json-only round on a PR that moved a version is fixed', async () => {
+  const PR_HEAD = 'e'.repeat(40)
+  const { sys, events } = fakeSys({ head: PR_HEAD, treeLock: '1.1.0', implement: repo => writeFileSync(join(repo, 'composer.json'), '{"require":{"a/b":"^1.1"}}') })
+  const roots = freshRoots()
+  const r = await attemptFix(LEO, PR_HEAD, '# round', { checkout: (site, rev) => checkoutOf(site, rev, { token: 'tok', now: T0, sys, roots }) })
+  assert.equal(r.kind, 'fixed')
+  assert.deepEqual((r as Extract<typeof r, { kind: 'fixed' }>).moves, [{ package: 'a/b', from: '1.0.0', to: '1.1.0' }])
+  const gateDir = join(roots.gate, 'leo_cal-20261216T030000Z')
+  assert.deepEqual(events.filter(e => e.kind === 'gate'), [{ kind: 'gate', repoDir: gateDir, baseSha: BASE, headSha: PR_HEAD, image: PINNED }])
+  assert.ok(events.some(e => e.kind === 'git' && e.cwd === gateDir && e.args.join(' ') === 'merge-base HEAD origin/main'), "the merge base comes from secbot's gate checkout")
 })
 
 test('the real checkout: an image not pinned by digest is cannot-fix, before any stage', async () => {

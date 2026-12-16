@@ -40,7 +40,7 @@ export const ROOTS: Roots = { work: `${ROOT}/work`, gate: `${ROOT}/gate` }
 
 /** One fix attempt's working copies: the model's, and secbot's own gate checkout, which commits and pushes. */
 export interface Checkout {
-  baseSha: string
+  baseSha: string // the PR's base: the merge base of the checked-out head with main
   lockBefore: unknown
   pipeline(brief: string): Promise<PipelineResult>
   lockAfter(): unknown
@@ -61,7 +61,7 @@ export interface Sys {
   runStage(stage: Stage, model: string, dir: string): Promise<number> // security-fix's exit code
   pull(image: string): void // into secbot's own podman storage
   handImage(image: string): Promise<string> // a pulled image into claude's podman storage; returns its image ID
-  gate(repoDir: string, baseSha: string, siteImage: string): GateResult
+  gate(repoDir: string, baseSha: string, headSha: string, siteImage: string): GateResult
 }
 
 export const stampOf = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z') // 20261216T030000Z
@@ -150,17 +150,20 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
   mkdirSync(roots.gate, { recursive: true, mode: 0o700 })
   sys.git(roots.gate, ['clone', '-q', '--no-checkout', '--', `${FORGEJO}/${OWNER}/${site.repo}.git`, gate], opts.token)
   sys.git(gate, ['checkout', '-q', '--detach', isSha ? rev : `origin/${rev}`])
-  const baseSha = sys.git(gate, ['rev-parse', 'HEAD']).trim()
+  const headSha = sys.git(gate, ['rev-parse', 'HEAD']).trim()
+  // What merges is the whole diff from the PR's base, so the gate, the moves and the reviewer's diff are taken from
+  // there: the merge base with main, from secbot's own checkout. On main itself (a new PR) it is the head.
+  const baseSha = sys.git(gate, ['merge-base', 'HEAD', 'origin/main']).trim()
   const dockerfile = readRegular(gate, 'Dockerfile', 'the checkout')
   const image = typeof dockerfile === 'string' ? null : imageOf(dockerfile.toString('utf8'))
   if (!image) return { cannotFix: 'Dockerfile FROM is not pinned by digest' }
   const lockBefore = JSON.parse(sys.git(gate, ['show', `${baseSha}:composer.lock`]))
   const diffText = () => sys.git(gate, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', baseSha, '--', 'composer.json', 'composer.lock'])
 
-  // A plain local clone of the gate checkout lands on its detached HEAD (the base); nothing uncommitted comes along.
   sys.pull(image)
   const imageId = await sys.handImage(image)
   sys.pull(PHP84_IMAGE)
+  // A plain local clone of the gate checkout lands on its detached HEAD (the head); nothing uncommitted comes along.
   // sbx runs the image file's ID: the one claude's podman load reported for the pinned image secbot pulled.
   const workdir = (dir: string, brief: string) => {
     mkdirSync(dir, { mode: 0o755 })
@@ -237,7 +240,7 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
         readReview: () => readOut(reviewDir, 'review.json', parseReview),
         gate() {
           const why = importComposerFiles(join(work, 'repo'), gate)
-          lastGate = why ? { ok: false, reasons: [why] } : sys.gate(gate, baseSha, image)
+          lastGate = why ? { ok: false, reasons: [why] } : sys.gate(gate, baseSha, headSha, image)
           return lastGate
         },
       }
@@ -319,7 +322,7 @@ export function realSysOf(cp: Spawner = NODE): Sys {
       if (!said.includes(id)) throw new Error("claude's podman load did not report the image ID secbot saved")
       return id
     },
-    gate: (repoDir, baseSha, siteImage) => runGate(repoDir, baseSha, gateRunner(repoDir, siteImage, cp)),
+    gate: (repoDir, baseSha, headSha, siteImage) => runGate(repoDir, baseSha, headSha, gateRunner(repoDir, siteImage, cp)),
   }
 }
 

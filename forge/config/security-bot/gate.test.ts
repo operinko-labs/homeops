@@ -154,9 +154,9 @@ test('runGate handles a lock over 1 MiB and words file problems for its own chec
   const { d, sha } = repo()
   const big = lk(l => { l.packages[0] = pkg('a/a', '1.1.0'); l.pad = 'x'.repeat(2 * 1024 * 1024) })
   writeFileSync(join(d, 'composer.lock'), JSON.stringify(big))
-  assert.equal(runGate(d, sha, runner()).ok, true)
+  assert.equal(runGate(d, sha, sha, runner()).ok, true)
   rmSync(join(d, 'composer.json')); mkdirSync(join(d, 'composer.json'))
-  const res = runGate(d, sha, runner())
+  const res = runGate(d, sha, sha, runner())
   assert.ok(res.reasons.some(x => /composer\.json in the gate checkout/.test(x)))
   assert.ok(!res.reasons.some(x => /fixer/.test(x)))
 })
@@ -214,22 +214,24 @@ const runner = (over: (args: string[], image: string) => Partial<ReturnType<Gate
 
 test('runGate ok', () => {
   const { d, sha } = repo(), r = runner()
-  assert.deepEqual(runGate(d, sha, r), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(d, sha, sha, r), { ok: true, reasons: [] })
   assert.equal(r.calls.length, 4)
   assert.deepEqual(r.calls[0], ['site', 'validate', '--no-check-publish', '--no-plugins', '--no-scripts'])
 })
 
 test('runGate requires a 40-hex sha equal to HEAD', () => {
   const { d, sha } = repo(), r = runner()
-  assert.equal(runGate(d, 'HEAD', r).ok, false)
-  assert.equal(runGate(d, 'a'.repeat(40), r).ok, false)
+  assert.equal(runGate(d, 'HEAD', 'HEAD', r).ok, false)
+  assert.equal(runGate(d, 'a'.repeat(40), 'a'.repeat(40), r).ok, false)
+  assert.equal(runGate(d, sha, 'HEAD', r).ok, false)
+  assert.equal(runGate(d, 'HEAD', sha, r).ok, false)
   assert.equal(r.calls.length, 0)
-  assert.equal(runGate(d, sha, r).ok, true)
+  assert.equal(runGate(d, sha, sha, r).ok, true)
 })
 
 test('runGate audit failure', () => {
   const { d, sha } = repo()
-  const res = runGate(d, sha, runner(a => a[0] === 'audit' ? { code: 1 } : undefined))
+  const res = runGate(d, sha, sha, runner(a => a[0] === 'audit' ? { code: 1 } : undefined))
   assert.equal(res.ok, false)
   assert.ok(res.reasons.some(x => x.includes('composer audit')))
 })
@@ -238,13 +240,13 @@ test('runGate php84 platform', () => {
   const j = (name: string) => JSON.stringify([{ name, version: '8.4.1', status: 'failed', failed_requirement: { constraint: '^8.5' } }])
   const fake = (name: string) => runner((a, i) => i === 'php84' ? { stdout: j(name) } : undefined)
   const { d, sha } = repo()
-  assert.equal(runGate(d, sha, fake('php')).ok, false)
-  assert.equal(runGate(d, sha, fake('ext-gd')).ok, true)
+  assert.equal(runGate(d, sha, sha, fake('php')).ok, false)
+  assert.equal(runGate(d, sha, sha, fake('ext-gd')).ok, true)
 })
 
 test('runGate collects all composer failures', () => {
   const { d, sha } = repo()
-  const res = runGate(d, sha, runner(() => ({ code: 1 })))
+  const res = runGate(d, sha, sha, runner(() => ({ code: 1 })))
   assert.equal(res.ok, false)
   assert.ok(res.reasons.some(x => x.includes('composer validate')))
   assert.ok(res.reasons.some(x => x.includes('composer audit')))
@@ -258,7 +260,7 @@ test('runGate runs no composer when a static check fails', () => {
   ]) {
     const { d, sha } = repo(), r = runner()
     mutate(d)
-    const res = runGate(d, sha, r)
+    const res = runGate(d, sha, sha, r)
     assert.equal(res.ok, false)
     assert.equal(r.calls.length, 0)
   }
@@ -267,18 +269,48 @@ test('runGate runs no composer when a static check fails', () => {
 test('runGate: a new require entry must name a package already in the base lock', () => {
   const inBase = repo()
   writeFileSync(join(inBase.d, 'composer.json'), JSON.stringify(mod(c => { c.require['composer/installers'] = '^2.4' })))
-  assert.deepEqual(runGate(inBase.d, inBase.sha, runner()), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(inBase.d, inBase.sha, inBase.sha, runner()), { ok: true, reasons: [] })
   const onlyNew = repo(), r = runner()
   writeFileSync(join(onlyNew.d, 'composer.json'), JSON.stringify(mod(c => { c.require['n/n'] = '^1' })))
   writeFileSync(join(onlyNew.d, 'composer.lock'), JSON.stringify(lk(l => { l.packages[0] = pkg('a/a', '1.1.0'); l.packages.push(pkg('n/n', '1.0.0')) })))
-  const res = runGate(onlyNew.d, onlyNew.sha, r)
+  const res = runGate(onlyNew.d, onlyNew.sha, onlyNew.sha, r)
   assert.deepEqual(res, { ok: false, reasons: ['new require entry "n/n" is not in the base composer.lock'] })
+  assert.equal(r.calls.length, 0)
+})
+
+/** A PR branch: base commit, one earlier round committed on top (head), and the working tree for the next round. */
+function prRepo(round1: { json?: any; lock?: any }): { d: string; base: string; head: string } {
+  const { d, sha } = repo()
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: d, encoding: 'utf8' })
+  writeFileSync(join(d, 'composer.json'), JSON.stringify(round1.json ?? base))
+  writeFileSync(join(d, 'composer.lock'), JSON.stringify(round1.lock ?? lk(l => { l.packages[0] = pkg('a/a', '1.1.0') })))
+  git('commit', '-q', '-am', 'round 1')
+  return { d, base: sha, head: git('rev-parse', 'HEAD').trim() }
+}
+
+test('runGate on a fix round judges the cumulative diff against the PR base: undoing an earlier round\'s require passes', () => {
+  const withReq = mod(c => { c.require['composer/installers'] = '^2.4' })
+  const { d, base, head } = prRepo({ json: withReq })
+  writeFileSync(join(d, 'composer.json'), JSON.stringify(mod(() => {})))
+  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [] })
+})
+
+test('runGate on a fix round: a composer.json-only round passes when the PR moves a version', () => {
+  const { d, base, head } = prRepo({})
+  writeFileSync(join(d, 'composer.json'), JSON.stringify(mod(c => { c.conflict = { 'e/e': '<1' } })))
+  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [] })
+})
+
+test('runGate on a fix round: a round that changes nothing against the head fails, with no Composer run', () => {
+  const { d, base, head } = prRepo({})
+  const r = runner()
+  assert.deepEqual(runGate(d, base, head, r), { ok: false, reasons: ['no changes'] })
   assert.equal(r.calls.length, 0)
 })
 
 test('runGate reasons never echo parser messages', () => {
   const { d, sha } = repo()
   writeFileSync(join(d, 'composer.json'), '{ nope')
-  const res = runGate(d, sha, runner())
+  const res = runGate(d, sha, sha, runner())
   assert.deepEqual(res.reasons, ['composer.json is not valid JSON.'])
 })
