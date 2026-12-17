@@ -15,7 +15,7 @@ spec:
     - name: site-overview
       rules:
         - alert: SiteDependencyAdvisory
-          expr: label_replace(site_overview_finding{source=~"composer-advisory|npm-advisory"}, "namespace", "$1", "site", "(.*)")
+          expr: label_replace(site_overview_finding{source=~"composer-advisory|npm-advisory|pypi-advisory|go-advisory"}, "namespace", "$1", "site", "(.*)")
           labels:
             app: site-overview
           annotations:
