@@ -19,16 +19,23 @@ test('a new key is due', () => {
   log.close()
 })
 
-for (const state of ['no-fix', 'handed-off'] as const) {
-  test(`${state} is quiet for 30 days`, () => {
-    const { log } = fresh()
-    const a = adv()
-    log.mark([keyOf(a)], state, d0)
-    assert.deepEqual(log.due([a], days(29)), [])
-    assert.deepEqual(log.due([a], days(31)), [a])
-    log.close()
-  })
-}
+test('handed-off is quiet for 30 days', () => {
+  const { log } = fresh()
+  const a = adv()
+  log.mark([keyOf(a)], 'handed-off', d0)
+  assert.deepEqual(log.due([a], days(29)), [])
+  assert.deepEqual(log.due([a], days(31)), [a])
+  log.close()
+})
+
+test('no-fix is quiet for 12 hours, then due at the next scan', () => {
+  const { log } = fresh()
+  const a = adv()
+  log.mark([keyOf(a)], 'no-fix', d0)
+  assert.deepEqual(log.due([a], new Date(d0.getTime() + 11 * 3600000)), [])
+  assert.deepEqual(log.due([a], new Date(d0.getTime() + 13 * 3600000)), [a])
+  log.close()
+})
 
 test('pr-open and flagged are never due', () => {
   const { log } = fresh()
@@ -50,7 +57,7 @@ test('merged is due again when the key reappears', () => {
 test('a different installed version is a new key', () => {
   const { log } = fresh()
   const a = adv(), b = adv({ installed: '1.0.1' })
-  log.mark([keyOf(a)], 'no-fix', d0)
+  log.mark([keyOf(a)], 'handed-off', d0)
   assert.deepEqual(log.due([a, b], days(1)), [b])
   log.close()
 })
@@ -75,13 +82,15 @@ test('savePr upserts and unverifiedMerges lists merged unchecked', () => {
   log.close()
 })
 
-test('newPrsOn counts PRs opened that UTC day', () => {
+test('newPrsOn counts the site\'s PRs opened that UTC day', () => {
   const { log } = fresh()
   log.savePr(pr({ number: 1, openedAt: '2026-12-01T05:00:00Z' }))
   log.savePr(pr({ number: 2, openedAt: '2026-12-01T20:00:00Z' }))
   log.savePr(pr({ number: 3, openedAt: '2026-12-02T01:00:00Z' }))
-  assert.equal(log.newPrsOn('2026-12-01'), 2)
-  assert.equal(log.newPrsOn('2026-12-03'), 0)
+  log.savePr(pr({ site: 'other', number: 4, openedAt: '2026-12-01T06:00:00Z' }))
+  assert.equal(log.newPrsOn('leo_cal', '2026-12-01'), 2)
+  assert.equal(log.newPrsOn('other', '2026-12-01'), 1)
+  assert.equal(log.newPrsOn('leo_cal', '2026-12-03'), 0)
   log.close()
 })
 
@@ -103,7 +112,7 @@ test('the log survives reopening the file', () => {
   log.markScanned('2026-12-01')
   log.close()
   const again = new SeenLog(path)
-  assert.deepEqual(again.due([a], days(1)), [])
+  assert.deepEqual(again.due([a], new Date(d0.getTime() + 3600000)), [])
   assert.equal(again.openPr('leo_cal')?.number, 1)
   assert.equal(again.scannedOn('2026-12-01'), true)
   again.close()

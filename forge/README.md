@@ -179,7 +179,7 @@ they got.
 
 Design: `docs/superpowers/specs/2026-12-15-security-update-bot-design.md`. A bot on LXC 134 that fixes Composer
 advisories on the five Drupal sites. The `operinko-labs/security-bot` repo's `.forgejo/workflows/run.yaml` runs three
-times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only names a mode, and the job runs
+times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the `security-bot` runner. It only names a mode, and the job runs
 `sudo -n -u secbot /usr/local/bin/security-run` (no argument, `--scan` or `--dry-run`).
 
 - **Users:** the runner's jobs run as `runner`. sudoers lets `runner` start `security-run` as `secbot` and nothing
@@ -202,11 +202,16 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
     flag, a `no-fix` or an error, otherwise 3. A run that finds the lock held sends nothing.
   - Healthchecks: a run pings `/start`, then success, or `/fail` when the run broke (a failed ntfy send counts). A
     run that finds the lock held pings nothing. The check's schedule (three crons, grace 4 h) is set by hand in
-    Healthchecks.
-- **Modes:** `auto` (a cron, or no `mode`) scans only on the first run of a UTC day at or after 03:00, and
-  otherwise only advances the open PRs. `scan` (`--scan`) forces a scan. `dry-run` (`--dry-run`) scans but changes
+    Healthchecks; the Wednesday 22:30 run's pings fall between them, which the check accepts.
+- **Modes:** `auto` (a cron, or no `mode`) scans on the first run of a UTC day at or after 03:00, and again on the
+  first run after 22:00 UTC on a Wednesday (after Drupal's security release window, 16:00-22:00 UTC), and otherwise
+  only advances the open PRs. `scan` (`--scan`) forces a scan. `dry-run` (`--dry-run`) scans but changes
   nothing in Forgejo, the seen log or the cluster, and skips cleanup and polling; its ntfy title starts `[dry-run]`
   (the summary and the Healthchecks pings still go out).
+- **PRs:** each site gets at most 3 new PRs per UTC day (a brake on a fix that never sticks). An advisory with no
+  fix is tried again at the first scan 12 hours later, and each summary names it while it lasts. A fix that moves a
+  package to another source or dist repository (the project moved home) is not a gate failure: the bot opens the PR
+  and hands it to Olli, and agy's approval never merges such a head (`merge()` checks the lock before merging).
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
 - **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:
@@ -216,8 +221,8 @@ times a day (03:00, 10:00 and 19:00 UTC) on the `security-bot` runner. It only n
   Podman needs). `cd / && runuser -u claude -- env XDG_RUNTIME_DIR=/run/user/$(id -u claude) podman ps -a` should list
   nothing. A gate Composer container `secbot` started ends by itself within 10 minutes (`--timeout=600`). The next run
   takes over the run lock (its holder is no longer a live `security-run`); Healthchecks reports the killed run late.
-- **Residual risk:** the gate checks a new lock package only for its host, and a bumped one only for its repository,
-  never the commit a lock entry points at. A lock that points at a hostile commit in an allowed repository passes the
+- **Residual risk:** the gate checks a new lock package only for its host, and a bumped one for its repository (a move
+  goes to Olli), never the commit a lock entry points at. A lock that points at a hostile commit in an allowed repository passes the
   gate; only the two model reviewers and agy stand in its way.
 - **Try a fix by hand:** as root on 134, `sudo -u secbot node --disable-warning=ExperimentalWarning /opt/security-bot/try-fix.ts <site> <git-ref>`
   runs the pipeline for one site at a commit (`<site>` is the repo name, for example `ruoka-admin`).

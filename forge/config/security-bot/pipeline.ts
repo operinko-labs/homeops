@@ -13,7 +13,7 @@ export interface PipelineDeps {
   gate(): GateResult
 }
 export type PipelineResult =
-  | { kind: 'fixed'; rationale: string; rounds: number }
+  | { kind: 'fixed'; rationale: string; rounds: number; review?: string[] } // review: the gate's items for Olli
   | { kind: 'cannot-fix'; reason: string }
   | { kind: 'usage-limit' }
 
@@ -72,7 +72,7 @@ export async function runPipeline(deps: PipelineDeps): Promise<PipelineResult> {
     const rv = read('reviewer', () => deps.readReview())
     if ('findings' in rv) return rv
     const review = rv.v
-    if (review.verdict === 'clean') return { done: { kind: 'fixed', rationale: result.rationale, rounds: n } }
+    if (review.verdict === 'clean') return { done: { kind: 'fixed', rationale: result.rationale, rounds: n, ...(g.review?.length ? { review: g.review } : {}) } }
     const texts = review.findings.map(f => f.text)
     return { findings: texts.length ? texts : ['the reviewer asked for changes without saying what'] }
   }

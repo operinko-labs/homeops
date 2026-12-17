@@ -148,6 +148,27 @@ test('a fix round gates the PR head against its merge base with main: a composer
   assert.ok(events.some(e => e.kind === 'git' && e.cwd === gateDir && e.args.join(' ') === 'merge-base HEAD origin/main'), "the merge base comes from secbot's gate checkout")
 })
 
+test('a second implementer run starts from the attempt\'s composer files, not the first run\'s', async () => {
+  const { sys, events } = fakeSys({ implement: repo => writeFileSync(join(repo, 'composer.lock'), lock('1.1.0')) })
+  const roots = freshRoots()
+  const work = join(roots.work, 'leo_cal-20261216T030000Z'), gateDir = join(roots.gate, 'leo_cal-20261216T030000Z')
+  const startLocks: string[] = []
+  const runStage = sys.runStage
+  sys.runStage = async (stage, model, dir) => {
+    if (stage === 'implementer') startLocks.push(readFileSync(join(dir, 'repo', 'composer.lock'), 'utf8'))
+    return runStage(stage, model, dir)
+  }
+  let gates = 0
+  sys.gate = () => (++gates === 1 ? { ok: false, reasons: ['composer audit failed'] } : { ok: true, reasons: [] })
+  const co = await checkoutOf(LEO, 'main', { token: 'tok', now: T0, sys, roots })
+  assert.ok(!('cannotFix' in co))
+  assert.equal((await co.pipeline('# brief')).kind, 'fixed')
+  assert.deepEqual(startLocks, [lock('1.0.0'), lock('1.0.0')])
+  const handed = events.filter((e): e is Extract<Event, { kind: 'sudo' }> => e.kind === 'sudo' && e.args[1] === join(work, 'repo')).map(e => e.args[2])
+  assert.deepEqual(handed, ['claude', 'secbot', 'claude'])
+  assert.ok(events.some(e => e.kind === 'git' && e.cwd === gateDir && e.args.join(' ') === `show ${BASE}:composer.lock`), "the files come from secbot's checkout at the head")
+})
+
 test('the real checkout: an image not pinned by digest is cannot-fix, before any stage', async () => {
   const { sys, events } = fakeSys({ dockerfile: 'FROM php:8.5-fpm-alpine\n' })
   const co = await checkoutOf(LEO, 'main', { token: 'tok', now: T0, sys, roots: freshRoots() })

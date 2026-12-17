@@ -33,6 +33,11 @@ test('simple, clean first time', async () => {
   assert.deepEqual(calls.map(c => c[2]), [[], [], []])
 })
 
+test("a passing gate's items for Olli come back with the fix", async () => {
+  const { deps } = fake({ gates: [{ ok: true, reasons: [], review: ['"a/b" moved its source repository'] }] })
+  assert.deepEqual(await runPipeline(deps), { kind: 'fixed', rationale: 'bumped it', rounds: 0, review: ['"a/b" moved its source repository'] })
+})
+
 test('complex plan implements on opus', async () => {
   const { deps, calls } = fake({ plan: { complexity: 'complex', cannotFix: null } })
   await runPipeline(deps)

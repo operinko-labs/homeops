@@ -9,7 +9,7 @@ import { keyOf, type Advisory } from './audit.ts'
 import type { Site } from './sites.ts'
 import type { PipelineResult } from './pipeline.ts'
 import type { CommentView, PrView, ReviewView } from './rules.ts'
-import { modeOf, run, type RunDeps } from './security-run.ts'
+import { modeOf, run, scanSlotOf, type RunDeps } from './security-run.ts'
 
 const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
 const REPO = 'operinko-labs/leo_cal'
@@ -116,30 +116,42 @@ const review = (user: string, state: ReviewView['state'], body = '', commitId = 
 
 // --- modeOf -------------------------------------------------------------------------------------------------------
 
+const never = () => false, always = () => true
+
 test('modeOf: no arguments at 03:00 UTC before a scan today → scan', () => {
-  assert.equal(modeOf([], new Date('2026-12-16T03:00:00Z'), false), 'scan')
+  assert.equal(modeOf([], new Date('2026-12-16T03:00:00Z'), never), 'scan')
 })
 
 test('modeOf: no arguments at 10:00 UTC after a scan today → advance', () => {
-  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), true), 'advance')
+  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), slot => slot === '2026-12-16'), 'advance')
 })
 
 test('modeOf: no arguments at 10:00 UTC when the morning scan failed → scan', () => {
-  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), false), 'scan')
+  assert.equal(modeOf([], new Date('2026-12-16T10:00:00Z'), never), 'scan')
 })
 
 test('modeOf: no arguments before 03:00 UTC → advance', () => {
-  assert.equal(modeOf([], new Date('2026-12-16T01:00:00Z'), false), 'advance')
+  assert.equal(modeOf([], new Date('2026-12-16T01:00:00Z'), never), 'advance')
+})
+
+test('modeOf: a Wednesday run from 22:00 UTC owes a second scan, after the Drupal release window', () => {
+  const scannedMorning = (slot: string) => slot === '2026-12-16'
+  assert.equal(scanSlotOf(new Date('2026-12-16T22:30:00Z')), '2026-12-16 late')
+  assert.equal(modeOf([], new Date('2026-12-16T22:30:00Z'), scannedMorning), 'scan')
+  assert.equal(modeOf([], new Date('2026-12-16T22:30:00Z'), always), 'advance')
+  assert.equal(modeOf([], new Date('2026-12-16T21:59:00Z'), scannedMorning), 'advance')
+  // Other days have no late scan.
+  assert.equal(modeOf([], new Date('2026-12-17T22:30:00Z'), slot => slot === '2026-12-17'), 'advance')
 })
 
 test('modeOf: --scan and --dry-run', () => {
-  assert.equal(modeOf(['--scan'], new Date('2026-12-16T01:00:00Z'), true), 'scan')
-  assert.equal(modeOf(['--dry-run'], new Date('2026-12-16T03:00:00Z'), false), 'dry-run')
+  assert.equal(modeOf(['--scan'], new Date('2026-12-16T01:00:00Z'), always), 'scan')
+  assert.equal(modeOf(['--dry-run'], new Date('2026-12-16T03:00:00Z'), never), 'dry-run')
 })
 
 test('modeOf: anything else throws', () => {
   for (const argv of [['--evil'], ['--scan', '--dry-run'], ['scan'], ['--scan', 'x'], ['']]) {
-    assert.throws(() => modeOf(argv, new Date(T0), false), /usage/)
+    assert.throws(() => modeOf(argv, new Date(T0), () => false), /usage/)
   }
 })
 
@@ -167,6 +179,14 @@ test('scan, one new advisory: pipeline fixed, push, PR opened, saved pr-open and
   assert.equal(w.seen.pendingPush('leo_cal'), undefined)
   assert.deepEqual(report.opened, ['leo_cal#100'])
   assert.equal(w.seen.scannedOn('2026-12-16'), true)
+})
+
+test('a late Wednesday scan marks its own slot, not the day', async () => {
+  const w = world()
+  w.setTime(Date.parse('2026-12-16T22:30:00Z'))
+  await run('scan', w.deps)
+  assert.equal(w.seen.scannedOn('2026-12-16 late'), true)
+  assert.equal(w.seen.scannedOn('2026-12-16'), false)
 })
 
 test('scan, the same advisory the next day: no pipeline call', async () => {
@@ -215,23 +235,23 @@ test('scan with a pending push that never reached Forgejo: starts over', async (
   assert.equal(w.named('createPull')[0][2], 'security/leo_cal-20261216T030000Z')
 })
 
-test('cap: six sites due means only five attempts', async () => {
-  const sites = [1, 2, 3, 4, 5, 6].map(i => ({ repo: `s${i}`, namespace: `s${i}`, deployment: `s${i}` }))
+test('cap: every site due gets its attempt, however many there are', async () => {
+  const sites = Array.from({ length: 13 }, (_, i) => ({ repo: `s${i}`, namespace: `s${i}`, deployment: `s${i}` }))
   const advisories = Object.fromEntries(sites.map(s => [s.repo, [adv({ site: s.repo })]]))
   const w = world({ sites, advisories })
   const report = await run('scan', w.deps)
-  assert.equal(w.named('pipeline').length, 5)
-  assert.equal(w.named('createPull').length, 5)
-  assert.equal(report.opened.length, 5)
+  assert.equal(w.named('pipeline').length, 13)
+  assert.equal(w.named('createPull').length, 13)
+  assert.equal(report.opened.length, 13)
 })
 
-test('cap: PRs already opened today count against the five', async () => {
-  const sites = [1, 2, 3, 4, 5].map(i => ({ repo: `s${i}`, namespace: `s${i}`, deployment: `s${i}` }))
-  const advisories = Object.fromEntries(sites.map(s => [s.repo, [adv({ site: s.repo })]]))
-  const w = world({ sites, advisories })
-  for (const n of [1, 2, 3]) w.seen.savePr({ site: 'other', number: n, branch: 'x', state: 'merged', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(T0 - 60_000), openedAt: iso(T0 - 60_000), mergedSha: MERGE, rolloutChecked: true })
-  await run('scan', w.deps)
-  assert.equal(w.named('pipeline').length, 2)
+test("cap: three PRs opened today on a site stop a fourth there, not on the other sites", async () => {
+  const sites = [LEO, { repo: 's2', namespace: 's2', deployment: 's2' }]
+  const w = world({ sites, advisories: { leo_cal: [adv()], s2: [adv({ site: 's2' })] } })
+  for (const n of [1, 2, 3]) w.seen.savePr({ site: 'leo_cal', number: n, branch: 'x', state: 'merged', fixRounds: 0, agyRerequestedFor: null, pushedHead: HEAD, pushedAt: iso(T0 - 60_000), openedAt: iso(T0 - 60_000), mergedSha: MERGE, rolloutChecked: true })
+  const report = await run('scan', w.deps)
+  assert.deepEqual(w.named('pipeline').map(c => c[1]), ['s2'])
+  assert.ok(report.waiting.includes('leo_cal (over its daily PR cap)'))
 })
 
 test('an open pr-open PR on the site blocks a new attempt', async () => {
@@ -304,7 +324,47 @@ test('a fixed pipeline with no version change opens no PR', async () => {
   assert.match(report.noFix[0], /no version change/)
 })
 
+test('a no-fix finding is tried again at the next day\'s scan', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'no patched release' }, { kind: 'cannot-fix', reason: 'no patched release' }] })
+  await run('scan', w.deps)
+  w.setTime(T0 + 86400_000)
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('pipeline').length, 2)
+  assert.match(report.noFix[0], /no patched release/)
+})
+
+test('a fix that moves a package to another repository opens its PR and hands it to Olli', async () => {
+  const items = ['"a/b" moved its source repository from https://github.com/a/b.git to https://github.com/new/b.git']
+  const w = world({ results: [{ kind: 'fixed', rationale: 'moved a/b', rounds: 0, review: items }] })
+  const report = await run('scan', w.deps)
+  assert.equal(w.named('createPull').length, 1)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 100, 'ollie-admin']])
+  const [c] = w.named('comment')
+  assert.equal(c[2], 100)
+  assert.match(c[3], /^@ollie-admin This fix needs your review before it merges: "a\/b" moved its source repository/)
+  assert.deepEqual(report.opened, ['leo_cal#100'])
+  assert.equal(report.flagged.length, 1)
+})
+
 // --- advance ------------------------------------------------------------------------------------------------------
+
+test('agy\'s approval never merges a head that moves a package to another repository: it goes to Olli', async () => {
+  const w = world()
+  const moved = (url: string, v: string) => JSON.stringify({ packages: [{ name: 'a/b', version: v, source: { type: 'git', url } }] })
+  w.deps.forgejo.raw = async (_repo, _path, ref) => (ref === 'main' ? moved('https://github.com/a/b.git', '1.0.0') : moved('https://github.com/new/b.git', '1.1.0'))
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [])
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(w.named('comment')[0][3], /needs your review before it merges: "a\/b" moved its source repository from https:\/\/github.com\/a\/b.git to https:\/\/github.com\/new\/b.git/)
+  assert.equal(report.flagged.length, 1)
+
+  // Olli's approval of the same head merges it.
+  w.pulls.get(`${REPO}#7`)!.reviews.push(review('ollie-admin', 'APPROVED'))
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [['merge', REPO, 7, HEAD]])
+})
 
 test('advance, merge: merged, saved merged with mergedSha, findings merged', async () => {
   const w = world()

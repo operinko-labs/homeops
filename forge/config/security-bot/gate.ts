@@ -3,7 +3,9 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFi
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-export interface GateResult { ok: boolean; reasons: string[] }
+// `review`: what the fix does that only Olli may approve (a package that moved to another repository). It doesn't fail
+// the gate: the bot opens the PR and hands it to him instead of merging it on agy's approval.
+export interface GateResult { ok: boolean; reasons: string[]; review?: string[] }
 export interface GateRunner { exec(image: 'site' | 'php84', args: string[]): { code: number; stdout: string; stderr: string } }
 
 const ALLOWED_FILES = new Set(['composer.json', 'composer.lock'])
@@ -91,15 +93,31 @@ export function lockProblem(lockBefore: any, lockAfter: any): string | null {
       const host = typeof notify === 'string' ? urlHost(notify) : null
       if (!host || !NOTIFY_HOSTS.includes(host)) return `locked package "${safeName(p.name)}" has a notification URL that is not allowed`
     }
-    if (b) {
-      if ((b.source?.url != null || p.source?.url != null) && b.source?.url !== p.source?.url) return `locked package "${safeName(p.name)}" changed its source repository`
-      if ((b.dist?.url != null || p.dist?.url != null) && distBase(b.dist?.url) !== distBase(p.dist?.url)) return `locked package "${safeName(p.name)}" changed its dist repository`
-    }
     if (!isDeepStrictEqual(p.extra?.patches, b?.extra?.patches)) return `locked package "${safeName(p.name)}" carries patches`
     if (!b && p.type === 'composer-plugin') return `new locked package "${safeName(p.name)}" is a composer plugin`
     if (b && b.type !== p.type) return `locked package "${safeName(p.name)}" changed type`
   }
   return null
+}
+
+// A URL as it may appear in a PR comment or a prompt: lockProblem has already held its host to LOCK_HOSTS.
+const safeUrl = (u: unknown) => (typeof u === 'string' && /^[A-Za-z0-9._~:/@+-]{1,200}$/.test(u) ? u : '<invalid URL>')
+
+/** Packages whose version moved to a release from another source or dist repository: the project moved home, or a fork. */
+export function reviewItemsOf(lockBefore: any, lockAfter: any): string[] {
+  const all = (l: any): any[] => [...(l?.packages ?? []), ...(l?.['packages-dev'] ?? [])]
+  const before = new Map(all(lockBefore).map(p => [p.name, p]))
+  const items: string[] = []
+  for (const p of all(lockAfter)) {
+    const b = before.get(p.name)
+    if (!b || b.version === p.version) continue
+    if ((b.source?.url != null || p.source?.url != null) && b.source?.url !== p.source?.url) {
+      items.push(`"${safeName(p.name)}" moved its source repository from ${safeUrl(b.source?.url)} to ${safeUrl(p.source?.url)}`)
+    } else if ((b.dist?.url != null || p.dist?.url != null) && distBase(b.dist?.url) !== distBase(p.dist?.url)) {
+      items.push(`"${safeName(p.name)}" moved its dist repository from ${safeUrl(distBase(b.dist?.url))} to ${safeUrl(distBase(p.dist?.url))}`)
+    }
+  }
+  return items
 }
 
 const MAX_BYTES = 5 * 1024 * 1024
@@ -172,6 +190,7 @@ export function runGate(repoDir: string, baseRef: string, headRef: string, run: 
     try { return JSON.parse(buf.toString('utf8')) } catch { reasons.push(`${name} is not valid JSON.`); return undefined }
   }
   const after = read('composer.json'), lockAfter = read('composer.lock')
+  let review: string[] = []
   if (after !== undefined && lockAfter !== undefined) {
     try {
       const before = JSON.parse(git(repoDir, 'show', `${baseRef}:composer.json`))
@@ -180,12 +199,13 @@ export function runGate(repoDir: string, baseRef: string, headRef: string, run: 
       if (cp) reasons.push(cp)
       const lp = lockProblem(lockBefore, lockAfter)
       if (lp) reasons.push(lp)
+      review = reviewItemsOf(lockBefore, lockAfter)
     } catch {
       reasons.push('Base composer.json or composer.lock is unreadable.')
     }
   }
   // Model-written repositories or URLs must never be fetched: no composer run after a static failure.
-  if (reasons.length) return { ok: false, reasons }
+  if (reasons.length) return { ok: false, reasons, review }
 
   const step = (image: 'site' | 'php84', label: string, args: string[]) => {
     const r = run.exec(image, [...args, ...NO_RUN])
@@ -201,5 +221,5 @@ export function runGate(repoDir: string, baseRef: string, headRef: string, run: 
     reasons.push('PHP 8.4 platform check output unreadable')
   }
   step('site', 'composer audit', ['audit', '--locked', '--no-dev', '--abandoned=ignore'])
-  return { ok: reasons.length === 0, reasons }
+  return { ok: reasons.length === 0, reasons, review }
 }

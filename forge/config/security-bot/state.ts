@@ -8,7 +8,10 @@ export interface PrRecord {
   mergedSha: string | null; rolloutChecked: boolean
 }
 
-const QUIET_MS = 30 * 86400000
+// A finding handed off to a person stays quiet for 30 days. One with no fix is tried again at the next scan after 12
+// hours: a patched release can come out any day, and the summary names it again each time it still has none.
+const HANDED_OFF_QUIET_MS = 30 * 86400000
+const NO_FIX_QUIET_MS = 12 * 3600000
 
 export class SeenLog {
   private db: DatabaseSync
@@ -32,7 +35,8 @@ export class SeenLog {
       const row = get.get(keyOf(a)) as { state: FindingState; at: string } | undefined
       if (!row) return true
       if (row.state === 'merged') return true
-      if (row.state === 'handed-off' || row.state === 'no-fix') return now.getTime() - Date.parse(row.at) > QUIET_MS
+      if (row.state === 'handed-off') return now.getTime() - Date.parse(row.at) > HANDED_OFF_QUIET_MS
+      if (row.state === 'no-fix') return now.getTime() - Date.parse(row.at) > NO_FIX_QUIET_MS
       return false
     })
   }
@@ -83,5 +87,5 @@ export class SeenLog {
 
   markScanned(dayUtc: string): void { this.db.prepare('INSERT OR IGNORE INTO runs (day) VALUES (?)').run(dayUtc) }
 
-  newPrsOn(dayUtc: string): number { return this.allPrs().filter(p => p.openedAt.startsWith(dayUtc)).length }
+  newPrsOn(site: string, dayUtc: string): number { return this.allPrs().filter(p => p.site === site && p.openedAt.startsWith(dayUtc)).length }
 }

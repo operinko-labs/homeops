@@ -10,7 +10,7 @@ export interface PrView {
   olliNoFix?: string | null // submittedAt of the Olli changes request whose fix round found no fix
 }
 export type PrAction =
-  | { kind: 'merge' } | { kind: 'wait' } | { kind: 'closed' } | { kind: 'merged' }
+  | { kind: 'merge'; by: 'olli' | 'agy' } | { kind: 'wait' } | { kind: 'closed' } | { kind: 'merged' }
   | { kind: 'rerequest-agy' } | { kind: 'flag'; reason: string }
   | { kind: 'fix-round'; trigger: 'agy' | 'ci' | 'olli'; text: string; submittedAt?: string } // submittedAt: the Olli review's
 
@@ -48,7 +48,7 @@ export function prActionOf(v: PrView): PrAction {
   // Olli decides, even on a head the bot didn't push or a PR already flagged.
   const olli = latestOnHead(v, OLLI, ['APPROVED', 'REQUEST_CHANGES'])
   if (olli?.state === 'APPROVED') {
-    if (v.check === 'success') return { kind: 'merge' }
+    if (v.check === 'success') return { kind: 'merge', by: 'olli' }
     if (v.flagged) return { kind: 'wait' }
     return ciFailed(v) ? ciFix(v) : approvedWaiting(v)
   }
@@ -67,7 +67,7 @@ export function prActionOf(v: PrView): PrAction {
   const agy = latestOnHead(v, AGY, ['APPROVED', 'REQUEST_CHANGES', 'COMMENT'])
   if (agy?.state === 'APPROVED') {
     if (agy.body.includes(STILL_LOOK_MARK)) return { kind: 'flag', reason: 'agy approved only to lift its earlier changes request, so a person should look.' }
-    return v.check === 'success' ? { kind: 'merge' } : approvedWaiting(v)
+    return v.check === 'success' ? { kind: 'merge', by: 'agy' } : approvedWaiting(v)
   }
   if (agy?.state === 'REQUEST_CHANGES') {
     return v.fixRounds >= MAX_FIX_ROUNDS

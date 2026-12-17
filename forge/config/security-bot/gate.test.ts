@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { filesProblem, composerJsonProblem, phpPlatformFailures, runGate, importComposerFiles, lockProblem, safeName, LOCK_HOSTS, type GateRunner } from './gate.ts'
+import { filesProblem, composerJsonProblem, phpPlatformFailures, runGate, importComposerFiles, lockProblem, reviewItemsOf, safeName, LOCK_HOSTS, type GateRunner } from './gate.ts'
 
 test('filesProblem', () => {
   assert.equal(filesProblem(['composer.lock']), null)
@@ -114,14 +114,19 @@ test('lockProblem allows unchanged patches on a bumped package', () => {
 })
 
 const gh = (repo: string, v: string) => ({ dist: { type: 'zip', url: `https://api.github.com/repos/${repo}/zipball/${v}` }, source: { type: 'git', url: `https://github.com/${repo}.git` } })
-test('lockProblem pins the repository of a bumped package', () => {
+test('a bumped package from another repository is for Olli to review, not a gate failure', () => {
   const b = { packages: [pkg('composer/installers', 'v2.3.0', gh('composer/installers', 'aaa'))] }
   const bump = (e: any) => ({ packages: [pkg('composer/installers', 'v2.4.0', e)] })
   assert.equal(lockProblem(b, bump(gh('composer/installers', 'bbb'))), null)
-  assert.ok(lockProblem(b, bump(gh('evil/installers', 'bbb'))))
-  assert.ok(lockProblem(b, bump({ dist: gh('composer/installers', 'bbb').dist, source: { type: 'git', url: 'https://github.com/evil/installers.git' } })))
+  assert.deepEqual(reviewItemsOf(b, bump(gh('composer/installers', 'bbb'))), [])
+  assert.equal(lockProblem(b, bump(gh('evil/installers', 'bbb'))), null)
+  assert.deepEqual(reviewItemsOf(b, bump(gh('evil/installers', 'bbb'))), ['"composer/installers" moved its source repository from https://github.com/composer/installers.git to https://github.com/evil/installers.git'])
+  assert.deepEqual(reviewItemsOf(b, bump({ dist: { type: 'zip', url: 'https://api.github.com/repos/evil/installers/zipball/bbb' }, source: gh('composer/installers', 'bbb').source })), ['"composer/installers" moved its dist repository from https://api.github.com/repos/composer/installers/zipball/ to https://api.github.com/repos/evil/installers/zipball/'])
+  // The new home is still held to the allowed hosts: that stays a failure.
+  assert.match(lockProblem(b, bump({ ...gh('composer/installers', 'bbb'), source: { type: 'git', url: 'https://evil.example/installers.git' } }))!, /URL host that is not allowed/)
   const dz = (v: string) => ({ dist: { type: 'zip', url: `https://ftp.drupal.org/files/projects/foo-${v}.zip` } })
   assert.equal(lockProblem({ packages: [pkg('drupal/foo', '1.0.0', dz('1.0.0'))] }, { packages: [pkg('drupal/foo', '1.0.1', dz('1.0.1'))] }), null)
+  assert.deepEqual(reviewItemsOf({ packages: [pkg('drupal/foo', '1.0.0', dz('1.0.0'))] }, { packages: [pkg('drupal/foo', '1.0.1', dz('1.0.1'))] }), [])
 })
 
 test('lockProblem rejects a new or changed entry whose name or version Composer would not write', () => {
@@ -221,7 +226,7 @@ const runner = (over: (args: string[], image: string) => Partial<ReturnType<Gate
 
 test('runGate ok', () => {
   const { d, sha } = repo(), r = runner()
-  assert.deepEqual(runGate(d, sha, sha, r), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(d, sha, sha, r), { ok: true, reasons: [], review: [] })
   assert.equal(r.calls.length, 4)
   assert.deepEqual(r.calls[0], ['site', 'validate', '--no-check-publish', '--no-plugins', '--no-scripts'])
 })
@@ -276,12 +281,12 @@ test('runGate runs no composer when a static check fails', () => {
 test('runGate: a new require entry must name a package already in the base lock', () => {
   const inBase = repo()
   writeFileSync(join(inBase.d, 'composer.json'), JSON.stringify(mod(c => { c.require['composer/installers'] = '^2.4' })))
-  assert.deepEqual(runGate(inBase.d, inBase.sha, inBase.sha, runner()), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(inBase.d, inBase.sha, inBase.sha, runner()), { ok: true, reasons: [], review: [] })
   const onlyNew = repo(), r = runner()
   writeFileSync(join(onlyNew.d, 'composer.json'), JSON.stringify(mod(c => { c.require['n/n'] = '^1' })))
   writeFileSync(join(onlyNew.d, 'composer.lock'), JSON.stringify(lk(l => { l.packages[0] = pkg('a/a', '1.1.0'); l.packages.push(pkg('n/n', '1.0.0')) })))
   const res = runGate(onlyNew.d, onlyNew.sha, onlyNew.sha, r)
-  assert.deepEqual(res, { ok: false, reasons: ['new require entry "n/n" is not in the base composer.lock'] })
+  assert.deepEqual(res, { ok: false, reasons: ['new require entry "n/n" is not in the base composer.lock'], review: [] })
   assert.equal(r.calls.length, 0)
 })
 
@@ -299,19 +304,19 @@ test('runGate on a fix round judges the cumulative diff against the PR base: und
   const withReq = mod(c => { c.require['composer/installers'] = '^2.4' })
   const { d, base, head } = prRepo({ json: withReq })
   writeFileSync(join(d, 'composer.json'), JSON.stringify(mod(() => {})))
-  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [], review: [] })
 })
 
 test('runGate on a fix round: a composer.json-only round passes when the PR moves a version', () => {
   const { d, base, head } = prRepo({})
   writeFileSync(join(d, 'composer.json'), JSON.stringify(mod(c => { c.conflict = { 'e/e': '<1' } })))
-  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [] })
+  assert.deepEqual(runGate(d, base, head, runner()), { ok: true, reasons: [], review: [] })
 })
 
 test('runGate on a fix round: a round that changes nothing against the head fails, with no Composer run', () => {
   const { d, base, head } = prRepo({})
   const r = runner()
-  assert.deepEqual(runGate(d, base, head, r), { ok: false, reasons: ['no changes'] })
+  assert.deepEqual(runGate(d, base, head, r), { ok: false, reasons: ['no changes'], review: [] })
   assert.equal(r.calls.length, 0)
 })
 

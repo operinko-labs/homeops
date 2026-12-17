@@ -1,7 +1,8 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // security-run: the security bot's run, as secbot. The runner starts it three times a day
-// (`sudo -n -u secbot /usr/local/bin/security-run [--scan|--dry-run]`). It advances the bot's open PRs, checks that merged
-// fixes reached the sites, scans for advisories on the first run of a UTC day at or after 03:00, and sends one summary.
+// (`sudo -n -u secbot /usr/local/bin/security-run [--scan|--dry-run]`), and a fourth time late on Wednesdays. It advances
+// the bot's open PRs, checks that merged fixes reached the sites, scans for advisories on the first run of a UTC day at or
+// after 03:00 and on the first run after 22:00 UTC on a Wednesday, and sends one summary.
 // The OS side (checkouts, Claude stages, Composer, lock, cleanup) is in workspace.ts.
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -13,10 +14,12 @@ import { kubectlJson, rolloutStateOf } from './rollout.ts'
 import { prActionOf, type CommentView, type PrAction, type PrView, type ReviewView } from './rules.ts'
 import { AGY, BOT, OLLI, OWNER, SITES, type Site } from './sites.ts'
 import { SeenLog, type PrRecord } from './state.ts'
+import { reviewItemsOf } from './gate.ts'
 import { CWD, FORGEJO, STATE_DB, assertUser, attemptFix, auditAt, branchHeadOf, checkoutOf, cleanupOld, secret, stampOf, takeLock, type Checkout } from './workspace.ts'
 
 const NTFY_URL = 'https://ntfy.vaderrp.com/alerts'
-const MAX_NEW_PRS = 5
+// A brake on a site that keeps getting new PRs (a fix that never sticks), not a budget: each site gets its own.
+const MAX_NEW_PRS_PER_SITE = 3
 const POLL_EVERY = 3 * 60_000
 const POLL_FOR = 90 * 60_000
 const ROLLOUT_BUDGET = 45 * 60_000
@@ -47,8 +50,21 @@ export interface RunDeps {
   log(line: string): void
 }
 
-export function modeOf(argv: string[], now: Date, scannedToday: boolean): Mode {
-  if (argv.length === 0) return now.getUTCHours() >= 3 && !scannedToday ? 'scan' : 'advance'
+/**
+ * The scan a run at `now` owes: the day's, from 03:00 UTC, and on Wednesdays from 22:00 UTC a second one, after
+ * Drupal's security release window (16:00-22:00 UTC: contrib every Wednesday, core on the third). Null before 03:00.
+ */
+export function scanSlotOf(now: Date): string | null {
+  const day = now.toISOString().slice(0, 10), hour = now.getUTCHours()
+  if (hour < 3) return null
+  return now.getUTCDay() === 3 && hour >= 22 ? `${day} late` : day
+}
+
+export function modeOf(argv: string[], now: Date, scanned: (slot: string) => boolean): Mode {
+  if (argv.length === 0) {
+    const slot = scanSlotOf(now)
+    return slot !== null && !scanned(slot) ? 'scan' : 'advance'
+  }
   if (argv.length === 1 && argv[0] === '--scan') return 'scan'
   if (argv.length === 1 && argv[0] === '--dry-run') return 'dry-run'
   throw new Error('usage: security-run [--scan | --dry-run]')
@@ -195,7 +211,7 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
       await flag(ctx, site, rec, action.reason)
       return false
     case 'merge':
-      await merge(ctx, site, rec, pull.headSha)
+      await merge(ctx, site, rec, pull.headSha, action.by)
       return false
     case 'merged':
       // Merged by hand, or by a run that ended before recording it: the PR's findings are merged all the same.
@@ -234,9 +250,19 @@ async function flag(ctx: Ctx, site: Site, rec: Rec, reason: string): Promise<voi
   ctx.report.flagged.push(`${tag}: ${reason} ${url}`)
 }
 
-async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string): Promise<void> {
+async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli' | 'agy'): Promise<void> {
   const { deps, report } = ctx
   const tag = `${site.repo}#${rec.number}`, repo = repoOf(site)
+  // A package that moved repository merges only on Olli's approval. Checked here, on the head that would merge, so no
+  // path to agy's approval (a fix round, a run that died before flagging) gets past it.
+  if (by === 'agy') {
+    const [before, after] = await Promise.all([deps.forgejo.raw(repo, 'composer.lock', 'main'), deps.forgejo.raw(repo, 'composer.lock', headSha)])
+    const items = reviewItemsOf(JSON.parse(before), JSON.parse(after))
+    if (items.length) {
+      await flag(ctx, site, rec, needsOlli(items))
+      return
+    }
+  }
   if (ctx.dry) {
     report.merged.push(`${tag} (would merge)`)
     return
@@ -363,13 +389,11 @@ async function verify(ctx: Ctx): Promise<boolean> {
 async function scan(ctx: Ctx): Promise<void> {
   const { deps, report, dry } = ctx
   const now = deps.now(), today = now.toISOString().slice(0, 10)
-  let opened = deps.seen.newPrsOn(today), complete = true
+  let complete = true
   for (const site of deps.sites) {
     try {
       const advisories = await deps.audit(site, 'main')
-      const resumed = await resumePending(ctx, site, advisories)
-      if (resumed === 'opened') opened++
-      if (resumed !== 'none') continue
+      if ((await resumePending(ctx, site, advisories)) !== 'none') continue
       if (!deps.seen.due(advisories, now).length) continue
       const open = deps.seen.openPr(site.repo)
       if (open?.state === 'pr-open') continue
@@ -378,8 +402,8 @@ async function scan(ctx: Ctx): Promise<void> {
         ctx.notes.push(`${site.repo} (its PR was acted on in this run)`)
         continue
       }
-      if (opened >= MAX_NEW_PRS) {
-        ctx.notes.push(`${site.repo} (over the daily PR cap)`)
+      if (deps.seen.newPrsOn(site.repo, today) >= MAX_NEW_PRS_PER_SITE) {
+        ctx.notes.push(`${site.repo} (over its daily PR cap)`)
         continue
       }
       if (report.usageLimit) {
@@ -388,20 +412,19 @@ async function scan(ctx: Ctx): Promise<void> {
       }
       if (dry) {
         report.opened.push(`${site.repo} (would fix ${idsOf(advisories)})`)
-        opened++
         continue
       }
-      const outcome = await openFix(ctx, site, advisories, open)
-      if (outcome === 'opened') opened++
-      if (outcome === 'usage-limit') complete = false
+      if ((await openFix(ctx, site, advisories, open)) === 'usage-limit') complete = false
     } catch (e) {
       problem(ctx, site.repo, e)
       complete = false
     }
   }
   // Only a whole scan counts: otherwise the next run scans again.
-  if (complete && ctx.mode === 'scan') deps.seen.markScanned(today)
+  if (complete && ctx.mode === 'scan') deps.seen.markScanned(scanSlotOf(now) ?? today)
 }
+
+const needsOlli = (items: string[]) => `This fix needs your review before it merges: ${items.join('; ')}.`
 
 function noFix(ctx: Ctx, site: Site, advisories: Advisory[], reason: string): void {
   ctx.deps.seen.mark(advisories.map(keyOf), 'no-fix', ctx.deps.now(), { reason: reason.slice(0, 1000) })
@@ -425,7 +448,8 @@ async function openFix(ctx: Ctx, site: Site, advisories: Advisory[], old: Rec | 
   deps.seen.setPendingPush(site.repo, { branch, head })
   r.checkout.push(branch)
   const n = await deps.forgejo.createPull(repoOf(site), branch, title, prBodyOf(advisories, r.moves, r.rationale))
-  await recordOpened(ctx, site, n, branch, head, advisories, old)
+  const rec = await recordOpened(ctx, site, n, branch, head, advisories, old)
+  if (r.review.length) await flag(ctx, site, rec, needsOlli(r.review))
   return 'opened'
 }
 
@@ -459,10 +483,11 @@ async function resumePending(ctx: Ctx, site: Site, advisories: Advisory[]): Prom
   return 'opened'
 }
 
-async function recordOpened(ctx: Ctx, site: Site, n: number, branch: string, head: string, advisories: Advisory[], old: Rec | undefined): Promise<void> {
+async function recordOpened(ctx: Ctx, site: Site, n: number, branch: string, head: string, advisories: Advisory[], old: Rec | undefined): Promise<Rec> {
   const { deps } = ctx
   const now = deps.now()
-  deps.seen.savePr({ site: site.repo, number: n, branch, state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: head, pushedAt: now.toISOString(), openedAt: now.toISOString(), mergedSha: null, rolloutChecked: false })
+  const rec: Rec = { site: site.repo, number: n, branch, state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: head, pushedAt: now.toISOString(), openedAt: now.toISOString(), mergedSha: null, rolloutChecked: false }
+  deps.seen.savePr(rec)
   deps.seen.mark(advisories.map(keyOf), 'pr-open', now, { pr: n })
   deps.seen.setPendingPush(site.repo, null)
   ctx.report.opened.push(`${site.repo}#${n}`)
@@ -472,6 +497,7 @@ async function recordOpened(ctx: Ctx, site: Site, n: number, branch: string, hea
     await deps.forgejo.close(repoOf(site), old.number)
     deps.seen.savePr({ ...old, state: 'closed' })
   }
+  return rec
 }
 
 function realRollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' {
@@ -488,7 +514,7 @@ async function main(argv: string[]): Promise<number> {
   const seen = new SeenLog(STATE_DB)
   try {
     const now = new Date()
-    const mode = modeOf(argv, now, seen.scannedOn(now.toISOString().slice(0, 10)))
+    const mode = modeOf(argv, now, slot => seen.scannedOn(slot))
     const report = await run(mode, {
       sites: SITES,
       forgejo: fj,

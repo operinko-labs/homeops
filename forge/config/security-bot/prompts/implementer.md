@@ -23,8 +23,20 @@ The site's code is in `repo/`.
 - If one of the site's own Composer scripts fails in the sandbox (it expects a full site checkout, which you don't
   have), re-run the same command with `--no-scripts`: the scripts don't change the lock. Say so in your rationale.
 - You edit only `repo/composer.json`, `repo/composer.lock` and your output file; other paths are denied. Read your own files back to check what changed.
+- Each of your runs starts from the attempt's original `composer.json` and `composer.lock`: an earlier run's changes
+  are gone, so redo the whole update with the findings in mind.
+- A release whose package now comes from a different source or dist repository (the project moved home) is allowed:
+  the bot sends that PR to Olli for review. Name the old and new repository in your rationale.
 - Verify with `sbx composer validate` and `sbx composer audit --locked --no-dev`. If the audit is still not clean,
   work on it or report `cannot-fix`.
+
+## Tools
+
+Each Bash call runs one command line, and only `sbx ...`, plus read-only commands such as `cat`, `grep`, `ls`,
+`head` and `sed -n`. Your working directory is already the work directory, and sbx always runs in `repo/`. So never
+start a command with `cd`, and use no loops, `git`, `cp`, `python3` or other programs: those calls are refused. A refused
+call is this environment's rule, not a broken tool. Run the command on its own, or read the file with Read, and never
+report that you cannot fix something because a command was refused.
 
 ## Output
 
