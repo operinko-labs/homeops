@@ -169,6 +169,24 @@ test('a second implementer run starts from the attempt\'s composer files, not th
   assert.ok(events.some(e => e.kind === 'git' && e.cwd === gateDir && e.args.join(' ') === `show ${BASE}:composer.lock`), "the files come from secbot's checkout at the head")
 })
 
+test("after the reviewer asks for changes, the next round's coordinator sees the attempt's composer files", async () => {
+  const { sys } = fakeSys()
+  const roots = freshRoots()
+  const startLocks: string[] = []
+  const runStage = sys.runStage
+  let reviews = 0
+  sys.runStage = async (stage, model, dir) => {
+    if (stage !== 'reviewer') startLocks.push(`${stage} ${readFileSync(join(dir, 'repo', 'composer.lock'), 'utf8')}`)
+    const code = await runStage(stage, model, dir)
+    if (stage === 'reviewer' && ++reviews === 1) writeFileSync(join(dir, 'out', 'review.json'), '{"verdict":"changes","findings":[{"severity":"high","text":"too broad"}]}')
+    return code
+  }
+  const co = await checkoutOf(LEO, 'main', { token: 'tok', now: T0, sys, roots })
+  assert.ok(!('cannotFix' in co))
+  assert.equal((await co.pipeline('# brief')).kind, 'fixed')
+  assert.deepEqual(startLocks, ['coordinator', 'implementer', 'coordinator', 'implementer'].map(s => `${s} ${lock('1.0.0')}`))
+})
+
 test('the real checkout: an image not pinned by digest is cannot-fix, before any stage', async () => {
   const { sys, events } = fakeSys({ dockerfile: 'FROM php:8.5-fpm-alpine\n' })
   const co = await checkoutOf(LEO, 'main', { token: 'tok', now: T0, sys, roots: freshRoots() })

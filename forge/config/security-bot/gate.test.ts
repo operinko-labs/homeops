@@ -120,8 +120,13 @@ test('a bumped package from another repository is for Olli to review, not a gate
   assert.equal(lockProblem(b, bump(gh('composer/installers', 'bbb'))), null)
   assert.deepEqual(reviewItemsOf(b, bump(gh('composer/installers', 'bbb'))), [])
   assert.equal(lockProblem(b, bump(gh('evil/installers', 'bbb'))), null)
-  assert.deepEqual(reviewItemsOf(b, bump(gh('evil/installers', 'bbb'))), ['"composer/installers" moved its source repository from https://github.com/composer/installers.git to https://github.com/evil/installers.git'])
+  assert.deepEqual(reviewItemsOf(b, bump(gh('evil/installers', 'bbb'))), [
+    '"composer/installers" moved its source repository from https://github.com/composer/installers.git to https://github.com/evil/installers.git',
+    '"composer/installers" moved its dist repository from https://api.github.com/repos/composer/installers/zipball/ to https://api.github.com/repos/evil/installers/zipball/',
+  ])
   assert.deepEqual(reviewItemsOf(b, bump({ dist: { type: 'zip', url: 'https://api.github.com/repos/evil/installers/zipball/bbb' }, source: gh('composer/installers', 'bbb').source })), ['"composer/installers" moved its dist repository from https://api.github.com/repos/composer/installers/zipball/ to https://api.github.com/repos/evil/installers/zipball/'])
+  // Both moves are named: Composer downloads the dist.
+  assert.deepEqual(reviewItemsOf(b, bump({ dist: { type: 'zip', url: 'https://api.github.com/repos/evil/installers/zipball/bbb' }, source: gh('new/installers', 'bbb').source })).length, 2)
   // The new home is still held to the allowed hosts: that stays a failure.
   assert.match(lockProblem(b, bump({ ...gh('composer/installers', 'bbb'), source: { type: 'git', url: 'https://evil.example/installers.git' } }))!, /URL host that is not allowed/)
   const dz = (v: string) => ({ dist: { type: 'zip', url: `https://ftp.drupal.org/files/projects/foo-${v}.zip` } })

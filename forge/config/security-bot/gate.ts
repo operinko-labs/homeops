@@ -113,7 +113,8 @@ export function reviewItemsOf(lockBefore: any, lockAfter: any): string[] {
     if (!b || b.version === p.version) continue
     if ((b.source?.url != null || p.source?.url != null) && b.source?.url !== p.source?.url) {
       items.push(`"${safeName(p.name)}" moved its source repository from ${safeUrl(b.source?.url)} to ${safeUrl(p.source?.url)}`)
-    } else if ((b.dist?.url != null || p.dist?.url != null) && distBase(b.dist?.url) !== distBase(p.dist?.url)) {
+    }
+    if ((b.dist?.url != null || p.dist?.url != null) && distBase(b.dist?.url) !== distBase(p.dist?.url)) {
       items.push(`"${safeName(p.name)}" moved its dist repository from ${safeUrl(distBase(b.dist?.url))} to ${safeUrl(distBase(p.dist?.url))}`)
     }
   }

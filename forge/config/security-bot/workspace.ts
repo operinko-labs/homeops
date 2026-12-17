@@ -199,7 +199,7 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
       started = true
       workdir(work, brief)
       handover(join(work, 'repo'))
-      let outs = 0, reviewers = 0, implementers = 0, reviewDir = ''
+      let outs = 0, reviewers = 0, repoDirty = false, reviewDir = ''
       let plan: Record<string, Buffer> = {}
       let lastGate: GateResult = { ok: false, reasons: ['the gate has not run'] }
       // Each stage writes into a fresh out/ (stale files from an earlier stage can't pass as its output); the
@@ -222,8 +222,9 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
         handover(join(dir, 'repo'))
         return dir
       }
-      // Every implementer run starts from the attempt's own composer files, never from an earlier run's half-done update:
-      // it has no git and no copy of them to undo it with. claude owns repo/, so it comes back to secbot for the copy.
+      // Every coordinator and implementer run after an implementer starts from the attempt's own composer files, never
+      // from an earlier run's half-done or rejected update: the implementer has no git and no copy of them to undo it with,
+      // and the next round's plan must be made against the attempt's real starting point. claude owns repo/, so it comes back to secbot for the copy.
       const restoreComposerFiles = () => {
         const repo = join(work, 'repo')
         sys.sudo([HANDOVER, repo, 'secbot'])
@@ -235,7 +236,11 @@ export async function checkoutOf(site: Site, rev: string, opts: { token: string;
       }
       const deps: PipelineDeps = {
         async stage(stage, model, findings) {
-          if (stage === 'implementer' && implementers++ > 0) restoreComposerFiles()
+          if (stage !== 'reviewer' && repoDirty) {
+            restoreComposerFiles()
+            repoDirty = false
+          }
+          if (stage === 'implementer') repoDirty = true
           const dir = stage === 'reviewer' ? (reviewDir = reviewerDir()) : work
           if (findings.length) writeOwn(join(dir, 'findings.md'), findingsText(findings))
           else rmSync(join(dir, 'findings.md'), { force: true })
