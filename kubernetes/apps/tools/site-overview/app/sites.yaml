@@ -154,3 +154,61 @@ sites:
       # One container logs both; uvicorn's access lines go to requests, everything else to app.
       - {name: app, query: '{namespace="media", pod=~"autoposter-.*"} !~ `^[A-Z]+: +\S+:[0-9]+ - "`', format: autoposter-app}
       - {name: requests, query: '{namespace="media", pod=~"autoposter-.*"} |~ `^[A-Z]+: +\S+:[0-9]+ - "`', format: autoposter-requests}
+
+  # Version-tagged releases: the inventory finds the commit through the git tag (0.4.11 -> v0.4.11).
+  - name: site-overview
+    kind: generic
+    namespace: tools
+    selector: app.kubernetes.io/instance=site-overview
+    repo: operinko-labs/site-overview
+    siteImage: harbor.vaderrp.com/operinko-labs/site-overview
+    lockfiles: [uv.lock]
+    runtimes:
+      - {container: app, product: python, env: PYTHON_VERSION, cpe: "python:python"}
+      - {container: app, product: debian, package: debian}
+    logs:
+      - {name: app, query: '{namespace="tools", container="app", pod=~"site-overview-.*"}'}
+
+  - name: stalwart-users
+    kind: generic
+    namespace: mail
+    selector: app.kubernetes.io/instance=stalwart-users
+    repo: operinko-labs/stalwart-users
+    siteImage:
+      - harbor.vaderrp.com/operinko-labs/stalwart-users
+      - harbor.vaderrp.com/operinko-labs/stalwart-users-frontend
+    lockfiles: [go.mod, frontend/package-lock.json]
+    runtimes:
+      # Backend (distroless Debian) and frontend (nginx:alpine) both name their container app;
+      # each runtime is read from the image that has it.
+      - {container: app, product: nginx, env: NGINX_VERSION, cpe: "f5:nginx"}
+      - {container: app, product: alpine-linux, package: alpine}
+      - {container: app, product: debian, package: debian}
+    logs:
+      - {name: backend, query: '{namespace="mail", pod=~"stalwart-users-backend-.*"}'}
+      - {name: frontend, query: '{namespace="mail", pod=~"stalwart-users-frontend-.*"}'}
+
+  # Repos with no pods of their own: their images are listed from main and scanned in Harbor.
+  - name: lab-images
+    kind: images
+    repo: operinko-labs/lab-images
+    imageSource: {type: image-dirs, prefix: harbor.vaderrp.com/operinko-labs}
+    runtimes:
+      - {container: drupal-php-fpm, product: php, env: PHP_VERSION, cpe: "php:php"}
+      - {container: drupal-php-fpm, product: alpine-linux, package: alpine}
+      - {container: nginx-brotli, product: nginx, env: NGINX_VERSION, cpe: "f5:nginx"}
+      - {container: nginx-brotli, product: alpine-linux, package: alpine}
+      - {container: nginx-unprivileged, product: nginx, env: NGINX_VERSION, cpe: "f5:nginx"}
+      - {container: nginx-unprivileged, product: alpine-linux, package: alpine}
+      - {container: dragonfly, product: ubuntu, package: ubuntu}
+
+  - name: charts
+    kind: images
+    repo: operinko-labs/charts
+    imageSource: {type: helm-values, path: drupal/values.yaml}
+    runtimes:
+      - {container: nginx, product: nginx, env: NGINX_VERSION, cpe: "f5:nginx"}
+      - {container: nginx, product: alpine-linux, package: alpine}
+      - {container: varnish, product: varnish, package: varnish, from_tag: true}
+      - {container: varnish, product: alpine-linux, package: alpine}
+      - {container: dragonfly, product: ubuntu, package: ubuntu}
