@@ -36,7 +36,7 @@ spec:
           app:
             image:
               repository: n8nio/n8n
-              tag: 3.7.3@sha256:e9342412f1793697ca9b1b530e6ac3f0f3978992af809bd1fbdc1bec417a6c44
+              tag: 3.7.4@sha256:4081c664e5529bf7c67ef82a95c843a3d2ab7e338f710e8ce6c69d4719e0105c
             env:
               TZ: Europe/Helsinki
               GENERIC_TIMEZONE: Europe/Helsinki
@@ -159,7 +159,7 @@ spec:
           runner:
             image:
               repository: n8nio/runners
-              tag: 3.7.3@sha256:8e3285e00efecbf6dc7140a313ab2dcab99b4d0f9e017fdc8ca4d4589833b57b
+              tag: 3.7.4@sha256:a77de73df46ee329a28f91cc59b6955e885a0b157314b98cb8ee17ea4df04137
             env:
               TZ: Europe/Helsinki
               # Connect to n8n task broker
