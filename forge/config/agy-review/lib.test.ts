@@ -172,6 +172,63 @@ test('findingsOf survives a code fence inside the JSON block', () => {
   assert.equal(got.meta.verdict, 'request_changes')
 })
 
+// agy writes the block by hand and sometimes leaves a suggestion's double quotes unescaped (torn-tracker#150).
+test('findingsOf reads a suggestion with unescaped quotes', () => {
+  const got = findingsOf(answer(String.raw`{
+  "findings": [
+    {
+      "priority": "P2",
+      "title": "\"Draw now\" cancels instead of drawing",
+      "path": "web/src/pages/SecretSantaOrganise.tsx",
+      "line": 17,
+      "detail": "\"Draw now\" stays enabled.",
+      "suggestion": "@@ -1,2 +1,2 @@\n import { useState } from "react";\n-<button type="button" disabled={santa.state !== "open"}>\n+<button type="button" disabled>{" "}\n"
+    }
+  ],
+  "verdict": "request_changes"
+}`))
+  assert.ok(!('error' in got))
+  assert.equal(got.invalid, 0)
+  assert.equal(got.meta.verdict, 'request_changes')
+  assert.equal(got.findings[0].title, '"Draw now" cancels instead of drawing')
+  assert.equal(got.findings[0].suggestion, '@@ -1,2 +1,2 @@\n import { useState } from "react";\n-<button type="button" disabled={santa.state !== "open"}>\n+<button type="button" disabled>{" "}')
+})
+
+test('findingsOf reads a suggestion that escapes only some of its quotes', () => {
+  const got = findingsOf(answer(String.raw`{
+  "findings": [
+    {
+      "priority": "P2",
+      "title": "Misses PyPI names",
+      "path": "src/osv.py",
+      "line": 15,
+      "detail": "Names are not normalised.",
+      "suggestion": "+    return re.sub(r\"[-_.]+", \"-\", name).lower()"
+    }
+  ],
+  "verdict": "request_changes"
+}`))
+  assert.ok(!('error' in got))
+  assert.equal(got.findings[0].suggestion, '+    return re.sub(r"[-_.]+", "-", name).lower()')
+})
+
+// The repair takes a line as one value, so keys sharing a line merge: that finding must count as unreadable, which
+// keeps the review from approving.
+test('findingsOf never approves on a finding the quote repair garbled', () => {
+  const got = findingsOf(answer(String.raw`{
+  "findings": [
+    {
+      "priority": "P1", "title": "Use "strict" mode", "path": "a.ts", "detail": "x"
+    }
+  ],
+  "verdict": "approve"
+}`))
+  assert.ok(!('error' in got))
+  assert.equal(got.findings.length, 0)
+  assert.equal(got.invalid, 1)
+  assert.equal(reviewOf(got.findings, new Map(), { ...got.meta, invalid: got.invalid, range: RANGE }).event, 'COMMENT')
+})
+
 test('findingsOf drops an unknown verdict', () => {
   const got = findingsOf(answer(JSON.stringify({ findings: [], verdict: 'lgtm' })))
   assert.ok('findings' in got)

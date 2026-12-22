@@ -276,19 +276,29 @@ function metaOf(parsed: any): ReviewMeta {
 }
 
 /**
+ * Escapes the double quotes agy left bare inside a string value, one line at a time: agy writes one key or list item
+ * per line, so a string that starts a line ends at that line's last quote. Quotes already escaped stay as they are.
+ */
+const escapeBareQuotes = (json: string): string =>
+  json.replace(/^([ \t]*(?:"\w+":[ \t]*)?")(.*)(",?[ \t\r]*)$/gm, (_, open, value, close) => open + value.replace(/\\.|"/g, (m: string) => (m === '"' ? '\\"' : m)) + close)
+
+/**
  * The JSON of an answer's last ```json block. JSON does not escape backticks, so a suggestion holding a code fence
- * would end a lazy match early: try each closing fence after the opener, the last one first.
+ * would end a lazy match early: try each closing fence after the opener, the last one first. Only when none parses as
+ * written, try them again with bare quotes escaped.
  */
 function lastJsonBlock(answer: string): { parsed: any } | { error: string } {
   const opener = [...answer.matchAll(/```[ \t]*json[^\n]*\n/gi)].at(-1)
   if (!opener) return { error: 'The answer has no ```json findings block.' }
   const rest = answer.slice(opener.index! + opener[0].length)
   const ends = [...rest.matchAll(/```/g)].map(m => m.index!).reverse()
-  for (const end of ends) {
-    try {
-      return { parsed: JSON.parse(rest.slice(0, end)) }
-    } catch {
-      // not this fence
+  for (const read of [(json: string) => json, escapeBareQuotes]) {
+    for (const end of ends) {
+      try {
+        return { parsed: JSON.parse(read(rest.slice(0, end))) }
+      } catch {
+        // not this fence
+      }
     }
   }
   return { error: 'The findings block is not valid JSON.' }
