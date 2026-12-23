@@ -188,11 +188,20 @@ export function openThreadsOf(threads: Thread[]): Map<string, Thread> {
 export const dependencyOnly = (files: string[]): boolean => files.length > 0 && files.every(f => f === 'composer.json' || f === 'composer.lock')
 
 /**
- * The changed files that steer agy-reviewer itself: the instruction files it reads from the pull request's own checkout,
- * its workflow and its code. A person approves a change to these, since it alters how changes are reviewed.
+ * The changed files that steer agy-reviewer itself: the instruction files, rules and skills agy loads from the pull
+ * request's own checkout, its workflow, its code and what deploys it. A person approves a change to these, since it
+ * alters how changes are reviewed.
  */
 export const ownRulesIn = (files: string[]): string[] =>
-  files.filter(f => /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/.test(f) || /^\.forgejo\/workflows\/agy-review\.ya?ml$/.test(f) || f.startsWith('forge/config/agy-review/'))
+  files.filter(
+    f =>
+      /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/.test(f) ||
+      /(^|\/)\.(agents?|gemini|claude)\//.test(f) ||
+      /^\.(forgejo|gitea|github)\/workflows\/agy-review\.ya?ml$/.test(f) ||
+      f.startsWith('forge/config/agy-review/') ||
+      f === 'forge/apply-agy-runner.sh' ||
+      f === 'forge/config/agy-runner-config.yaml.j2',
+  )
 
 /**
  * The focus antigravity-delegate appends to its review prompt. The instructions come first; the PR's own title and
