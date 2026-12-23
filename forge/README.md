@@ -137,8 +137,8 @@ they got.
     title, the explanation and a ```diff fix.
   - A pull request that changes agy-reviewer's own rules is never approved: at best it gets 🔵 as a comment, and a
     person approves it. That covers any `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, anything in a `.agent/`, `.agents/`,
-    `.gemini/` or `.claude/` folder, the agy-review workflow, `forge/config/agy-review/`, `forge/apply-agy-runner.sh`
-    and the runner's config template (`ownRulesIn` in `lib.ts`). If the bot asked for changes on it earlier, a
+    `.gemini/` or `.claude/` folder, the agy-review workflow, `forge/config/agy-review/`, and what deploys
+    it: `forge/apply-agy-runner.sh`, the runner's config template and `forge/mod.just` (`ownRulesIn` in `lib.ts`). If the bot asked for changes on it earlier, a
     repo admin has to dismiss that review once they are fixed.
   - A plain re-request starts a new review after an approve or request-changes review, because those replace the
     pending request. Before a comment review and before failure or quota-skip comments, the bot first removes its

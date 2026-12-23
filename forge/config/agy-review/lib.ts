@@ -196,11 +196,12 @@ export const ownRulesIn = (files: string[]): string[] =>
   files.filter(
     f =>
       /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/.test(f) ||
-      /(^|\/)\.(agents?|gemini|claude)\//.test(f) ||
+      /(^|\/)\.(agents?|gemini|claude)(\/|$)/.test(f) || // the bare name: a symlink or submodule there
       /^\.(forgejo|gitea|github)\/workflows\/agy-review\.ya?ml$/.test(f) ||
       f.startsWith('forge/config/agy-review/') ||
       f === 'forge/apply-agy-runner.sh' ||
-      f === 'forge/config/agy-runner-config.yaml.j2',
+      f === 'forge/config/agy-runner-config.yaml.j2' ||
+      f === 'forge/mod.just',
   )
 
 /**

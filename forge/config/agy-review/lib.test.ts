@@ -547,8 +547,8 @@ test('reviewOf still asks for changes, or approves plainly, whatever an earlier 
 })
 
 test('ownRulesIn finds the files that steer agy-reviewer', () => {
-  const own = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'apps/x/AGENTS.md', '.agents/rules/style.md', '.agent/workflows/x.md', 'apps/x/.gemini/skills/a/SKILL.md', '.claude/skills/a/SKILL.md', '.forgejo/workflows/agy-review.yaml', '.forgejo/workflows/agy-review.yml', '.github/workflows/agy-review.yml', 'forge/config/agy-review/lib.ts', 'forge/apply-agy-runner.sh', 'forge/config/agy-runner-config.yaml.j2']
-  assert.deepEqual(ownRulesIn([...own, 'README.md', 'docs/MYAGENTS.md', 'docs/agents/x.md', 'forge/apply-runner.sh', 'AGENTS.md.txt', '.forgejo/workflows/lint.yaml', 'forge/config/edge.yaml']), own)
+  const own = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'apps/x/AGENTS.md', '.agents', '.agents/rules/style.md', '.agent/workflows/x.md', 'apps/x/.gemini/skills/a/SKILL.md', '.claude/skills/a/SKILL.md', '.forgejo/workflows/agy-review.yaml', '.forgejo/workflows/agy-review.yml', '.github/workflows/agy-review.yml', 'forge/config/agy-review/lib.ts', 'forge/apply-agy-runner.sh', 'forge/config/agy-runner-config.yaml.j2', 'forge/mod.just']
+  assert.deepEqual(ownRulesIn([...own, 'README.md', 'docs/MYAGENTS.md', 'docs/agents/x.md', '.claude-plugin/plugin.json', 'forge/apply-runner.sh', 'AGENTS.md.txt', '.forgejo/workflows/lint.yaml', 'forge/config/edge.yaml']), own)
 })
 
 test('reviewOf never approves a change to agy-reviewer’s own rules, even when an earlier "Changes required" stands', () => {
