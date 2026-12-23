@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FALLBACK_MODEL, delegateResultOf, argsOf, dependencyOnly, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
+import { FALLBACK_MODEL, delegateResultOf, argsOf, dependencyOnly, fetchUntil, briefOf, diffLinesOf, fenceOf, findingsOf, forgejo, openThreadsOf, ownRulesIn, outcomeComment, prOf, rejectionStandsOf, reviewOf, threadsOf, type Finding, type PrEvent } from './lib.ts'
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
@@ -544,6 +544,26 @@ test('reviewOf still asks for changes, or approves plainly, whatever an earlier 
   const good = reviewOf([], diffLinesOf(DIFF), { ...META, rejectionStands: true })
   assert.equal(heading(good.body), '### 🟢 Looks good')
   assert.ok(!good.body.includes('Approved only so'))
+})
+
+test('ownRulesIn finds the files that steer agy-reviewer', () => {
+  const own = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'apps/x/AGENTS.md', '.forgejo/workflows/agy-review.yaml', '.forgejo/workflows/agy-review.yml', 'forge/config/agy-review/lib.ts']
+  assert.deepEqual(ownRulesIn([...own, 'README.md', 'docs/MYAGENTS.md', 'AGENTS.md.txt', '.forgejo/workflows/lint.yaml', 'forge/config/edge.yaml']), own)
+})
+
+test('reviewOf never approves a change to agy-reviewer’s own rules, even when an earlier "Changes required" stands', () => {
+  for (const meta of [META, { ...META, rejectionStands: true }, { ...META, verdict: 'needs_human' as const, rejectionStands: true }]) {
+    const review = reviewOf([], diffLinesOf(DIFF), { ...meta, ownRules: ['AGENTS.md'] })
+    assert.equal(review.event, 'COMMENT')
+    assert.equal(heading(review.body), '### 🔵 Needs a closer look')
+    assert.ok(review.body.includes('agy-reviewer does not approve changes to its own rules (`AGENTS.md`)'))
+    assert.ok(!review.body.includes('Approved only so'))
+  }
+})
+
+test('reviewOf still asks for changes on a change to agy-reviewer’s own rules', () => {
+  const review = reviewOf([{ ...inDiff, priority: 'P1' }], diffLinesOf(DIFF), { ...META, ownRules: ['AGENTS.md'] })
+  assert.equal(review.event, 'REQUEST_CHANGES')
 })
 
 test('rejectionStandsOf is true only when the bot’s latest verdict asked for changes and was not dismissed', () => {

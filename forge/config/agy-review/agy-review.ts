@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { FALLBACK_MODEL, REVIEWER, delegateResultOf, argsOf, briefOf, diffLinesOf, fetchUntil, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
+import { FALLBACK_MODEL, REVIEWER, ownRulesIn, delegateResultOf, argsOf, briefOf, diffLinesOf, fetchUntil, findingsOf, forgejo, outcomeComment, prOf, reviewOf, type Outcome, type PrEvent } from './lib.ts'
 
 const FORGEJO = 'https://forgejo.vaderrp.com'
 const TOKEN_FILE = '/etc/agy-review/token'
@@ -125,7 +125,7 @@ async function review(
   })
   if (threads.length) process.stdout.write(`agy-review: ${threads.length} earlier finding(s), ${threads.filter(t => t.resolvedBy).length} resolved by a person.\n`)
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
-  const files = git(dir, ['diff', '--name-only', '--no-renames', `origin/${ev.base}...HEAD`, '--']).split('\n').filter(Boolean)
+  const files = git(dir, ['diff', '--name-only', '-z', '--no-renames', `origin/${ev.base}...HEAD`, '--']).split('\0').filter(Boolean)
   writeFileSync(briefFile, briefOf(ev, threads, files), { mode: 0o600 })
 
   // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
@@ -179,7 +179,7 @@ async function review(
     process.stderr.write(`agy-review: earlier verdicts not read (${error instanceof Error ? error.message : String(error)}); a closer look stays a comment\n`)
     return false
   })
-  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, rejectionStands, range, model: task.executedModel ?? task.model })
+  const result = reviewOf(checked.findings, diffLinesOf(diff), { ...checked.meta, invalid: checked.invalid, earlier: threads, rejectionStands, ownRules: ownRulesIn(files), range, model: task.executedModel ?? task.model })
   if (result.event === 'COMMENT') await clear()
   await api.postReview(ev, result)
   markPosted(runId)

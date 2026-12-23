@@ -188,6 +188,13 @@ export function openThreadsOf(threads: Thread[]): Map<string, Thread> {
 export const dependencyOnly = (files: string[]): boolean => files.length > 0 && files.every(f => f === 'composer.json' || f === 'composer.lock')
 
 /**
+ * The changed files that steer agy-reviewer itself: the instruction files it reads from the pull request's own checkout,
+ * its workflow and its code. A person approves a change to these, since it alters how changes are reviewed.
+ */
+export const ownRulesIn = (files: string[]): string[] =>
+  files.filter(f => /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/.test(f) || /^\.forgejo\/workflows\/agy-review\.ya?ml$/.test(f) || f.startsWith('forge/config/agy-review/'))
+
+/**
  * The focus antigravity-delegate appends to its review prompt. The instructions come first; the PR's own title and
  * description come last, fenced as untrusted data, since anyone who can open a PR writes them and the bot's approval
  * counts toward merging. On a re-review, the bot's earlier findings follow, with the replies and resolutions people
@@ -376,7 +383,7 @@ const SEVERITY = { P0: '🔴 **Critical**', P1: '🟠 **High**', P2: '🟡 **Med
 const cell = (s: string) => s.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|')
 
 /** The heading and the default reason for each outcome. */
-type ReviewInput = ReviewMeta & { range: string; model?: string; invalid?: number; earlier?: Thread[]; rejectionStands?: boolean }
+type ReviewInput = ReviewMeta & { range: string; model?: string; invalid?: number; earlier?: Thread[]; rejectionStands?: boolean; ownRules?: string[] }
 
 /**
  * Whether the bot's latest approve or request-changes review on the PR asked for changes and was not dismissed. A
@@ -398,9 +405,11 @@ const STILL_LOOK = 'Approved only so the earlier "Changes required" no longer ho
  * be earned: agy said "approve", no finding is P0–P2, and every finding fit the format. Anything else asks for
  * changes or for a person. agy's "needs_human" approves when the bot's earlier "Changes required" would otherwise hold
  * the merge (see rejectionStandsOf): the bot can't dismiss it, and an approval is the one review that replaces it.
+ * A change to the bot's own rules (see ownRulesIn) is never approved, not even then.
  */
 function verdictOf(findings: Finding[], meta: ReviewInput): { event: Review['event']; heading: string; reason: string } {
   const v = plainVerdictOf(findings, meta)
+  if (meta.ownRules?.length && v.event !== 'REQUEST_CHANGES') return { ...v, event: 'COMMENT', heading: '🔵 Needs a closer look' }
   // Only agy's own "a person must look", with every finding read: no verdict, or a finding that could not be read (it
   // may have been a P0–P2), says nothing about whether the earlier findings are fixed.
   return v.event === 'COMMENT' && meta.verdict === 'needs_human' && !meta.invalid && meta.rejectionStands ? { ...v, event: 'APPROVED' } : v
@@ -418,7 +427,8 @@ function plainVerdictOf(findings: Finding[], meta: ReviewInput): { event: Review
 function bodyOf(findings: Finding[], inline: Set<Finding>, meta: ReviewInput): string {
   const v = verdictOf(findings, meta)
   const out = [`### ${v.heading}`, '', meta.reason ?? v.reason, '']
-  if (v.event !== plainVerdictOf(findings, meta).event) out.push(STILL_LOOK, '')
+  if (v.event === 'APPROVED' && plainVerdictOf(findings, meta).event !== 'APPROVED') out.push(STILL_LOOK, '')
+  if (meta.ownRules?.length && v.event === 'COMMENT') out.push(`agy-reviewer does not approve changes to its own rules (${meta.ownRules.map(f => `\`${f}\``).join(', ')}): a person should check them.`, '')
   if (meta.invalid) out.push(`⚠ ${meta.invalid} finding${meta.invalid === 1 ? '' : 's'} did not fit the review format and ${meta.invalid === 1 ? 'is' : 'are'} not listed; the agy-review job log on the runner has agy's full answer.`, '')
   if (findings.length === 0) out.push('**No open issues 🎉**', '')
   else {
