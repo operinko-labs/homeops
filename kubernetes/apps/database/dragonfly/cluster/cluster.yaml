@@ -12,9 +12,10 @@ spec:
   args:
     # Kept below the container limit: at maxmemory == limit the shared cluster
     # OOMKilled during a failover resync (2026-11-23), since replication
-    # buffers and fragmentation sit on top of the dataset. 512Mi is the floor
-    # (Dragonfly wants 256MiB per proactor thread), so the limit grows instead.
-    - --maxmemory=512Mi
+    # buffers and fragmentation sit on top of the dataset. Harbor's nightly
+    # scan-all takes the dataset from 15MiB to 512MiB, and at that cap its job
+    # queue calls failed and jobservice crash-looped (2026-12-23).
+    - --maxmemory=1Gi
     - --proactor_threads=2
     - --cluster_mode=emulated
     - --default_lua_flags=allow-undeclared-keys
@@ -35,4 +36,4 @@ spec:
       cpu: 100m
     limits:
       cpu: 500m # Explicit limit to prevent throttling
-      memory: 640Mi
+      memory: 1280Mi
