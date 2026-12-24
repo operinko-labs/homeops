@@ -86,7 +86,7 @@ spec:
               GOTENBERG_URL: http://torn-tracker-gotenberg:3000
               # The members with the stock advisor, as Torn ids separated by
               # commas; nobody else sees it
-              SHARES_ADVISOR_IDS: &sharesAdvisorIds "4543486"
+              SHARES_ADVISOR_IDS: &sharesAdvisorIds "4543486,4051298"
             envFrom: *envFrom
             # Keep serving while Traefik drops this endpoint, then SIGTERM
             # closes the server gracefully
