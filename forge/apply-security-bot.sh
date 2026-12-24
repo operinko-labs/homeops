@@ -14,7 +14,7 @@ FORGEJO_KEY=EB114F5E6C0DC2BCDD183550A4B61A2DC5923710
 # Each sha256 below must be bumped together with its version: the apply refuses a download that doesn't match.
 # Claude Code stays pinned (security-fix.ts's CLI flags were checked on this version); Renovate never automerges it.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-CLAUDE_CODE_VERSION=2.1.346
+CLAUDE_CODE_VERSION=2.1.354
 # getcomposer.org/download/<version>/composer.phar.sha256sum
 # renovate: datasource=github-releases depName=composer/composer
 COMPOSER_VERSION=2.11.4
