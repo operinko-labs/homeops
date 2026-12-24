@@ -33,7 +33,7 @@ spec:
         tag: production-1798154625-sha-8d1a624 # {"$imagepolicy": "flux-system:gpro-backend-production:tag"}
       frontend:
         repository: harbor.vaderrp.com/operinko-labs/gpro-frontend
-        tag: production-1798030318-sha-18e3695 # {"$imagepolicy": "flux-system:gpro-frontend-production:tag"}
+        tag: production-1798154625-sha-8d1a624 # {"$imagepolicy": "flux-system:gpro-frontend-production:tag"}
     envSecretName: gpro-secret
     schedulerTick:
       enabled: true
