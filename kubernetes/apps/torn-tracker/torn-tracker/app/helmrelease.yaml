@@ -84,6 +84,9 @@ spec:
               # release's own Service (torn-tracker.torn-tracker.svc:3000)
               REPORTS_HOST: war-reports.shadowmorph.info
               GOTENBERG_URL: http://torn-tracker-gotenberg:3000
+              # The members with the stock advisor, as Torn ids separated by
+              # commas; nobody else sees it
+              SHARES_ADVISOR_IDS: &sharesAdvisorIds "4543486"
             envFrom: *envFrom
             # Keep serving while Traefik drops this endpoint, then SIGTERM
             # closes the server gracefully
@@ -129,6 +132,8 @@ spec:
           app:
             image: *image
             args: ["collector"]
+            env:
+              SHARES_ADVISOR_IDS: *sharesAdvisorIds
             envFrom: *envFrom
             # No HTTP port; watch /healthz on the api instead
             probes: &noProbes
