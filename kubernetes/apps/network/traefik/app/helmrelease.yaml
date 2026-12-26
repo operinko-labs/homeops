@@ -84,6 +84,28 @@ spec:
         - name: warp-patch
           configMap:
             name: traefik-warp-patch
+    # One replica on every worker with a WireGuard tunnel. The relay VPS reaches
+    # traefik-wg (webmail.erinko.fi) only through talos7, and that Service is
+    # externalTrafficPolicy: Local, so talos7 must always hold a replica. While
+    # a worker is down its replica stays Pending instead of settling elsewhere,
+    # and returns with the node.
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: vaderrp.com/wg-tunnel
+                  operator: In
+                  values: ["true"]
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        matchLabelKeys: ["pod-template-hash"]
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/instance: traefik-network
+            app.kubernetes.io/name: traefik
     resources:
       requests:
         cpu: 100m
