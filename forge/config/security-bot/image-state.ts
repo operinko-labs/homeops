@@ -5,6 +5,7 @@ export interface ImagePr {
   pin: string; repo: string; number: number; branch: string; state: 'pr-open' | 'flagged' | 'merged' | 'closed'
   pushedHead: string; pushedAt: string; openedAt: string; agyRerequestedFor: string | null; mergeRefusedFor?: string
   ref: string; keys: string[] // the new image ref, and the findings it is meant to clear
+  critical?: boolean // it clears a critical CVE, so it doesn't wait for another site to go first
   from: string // the ref it replaces
   namespaces: string[] // where the image ran before the merge: only there can a rollout be seen
   mergedSha: string | null; mergedAt: string | null
@@ -21,7 +22,7 @@ export interface ImagePr {
  * A branch whose pull request isn't recorded yet: enough to open or adopt it. Written before the commit, so that a run
  * that dies in between leaves no branch nobody knows of; `head` is '' until the commit's answer is in.
  */
-export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; from: string; chart?: string; title: string; body: string }
+export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; critical?: boolean; from: string; chart?: string; title: string; body: string }
 /** An image that left a namespace unhealthy, and the ref that did. */
 export interface Hold { namespace: string; image: string; ref: string; why: string }
 /** The newest rebuild the bot started for a pin. */

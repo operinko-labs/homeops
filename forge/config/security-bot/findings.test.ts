@@ -18,9 +18,14 @@ const LIMIT = (2 * 86400 + 3600) * 1000
 
 test('returns a trivy finding, with the component split into container and product', () => {
   assert.deepEqual(parse({ findings: [finding()] }), {
-    findings: [{ site: 'ruoka-admin', source: 'trivy', id: 'CVE-2026-38754', component: 'nginx:busybox', container: 'nginx', product: 'busybox', image: IMAGE, fixed: '1.37.0-r10' }],
+    findings: [{ site: 'ruoka-admin', source: 'trivy', id: 'CVE-2026-38754', component: 'nginx:busybox', container: 'nginx', product: 'busybox', image: IMAGE, fixed: '1.37.0-r10', critical: false }],
     stale: [],
   })
+})
+
+test('a finding is critical when site-overview calls it that', () => {
+  const r = parse({ findings: [finding({ severity: 'critical' }), finding({ id: 'CVE-2026-2' }), finding({ id: 'CVE-2026-3', severity: undefined })] })
+  assert.deepEqual(r.findings.map(f => f.critical), [true, false, false])
 })
 
 test('only trivy and nvd findings on the given sites; others may lack an image', () => {

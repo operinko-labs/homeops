@@ -1,4 +1,4 @@
-export interface ImageFinding { site: string; source: 'trivy' | 'nvd'; id: string; component: string; container: string; product: string; image: string; fixed: string | null }
+export interface ImageFinding { site: string; source: 'trivy' | 'nvd'; id: string; component: string; container: string; product: string; image: string; fixed: string | null; critical: boolean }
 
 export interface ComposerFinding { site: string; package: string; id: string }
 
@@ -63,7 +63,7 @@ export function parseFindings(json: string, sites: string[], now: Date): { findi
     const colon = isText(component) ? component.indexOf(':') : -1
     check(colon > 0 && colon < component.length - 1, `component of ${id}`)
     check(fixed === null || typeof fixed === 'string', `fixed version of ${id}`)
-    findings.push({ site, source, id, component, container: component.slice(0, colon), product: component.slice(colon + 1), image, fixed })
+    findings.push({ site, source, id, component, container: component.slice(0, colon), product: component.slice(colon + 1), image, fixed, critical: f.severity === 'critical' })
   }
 
   return { findings, stale: [...stale] }

@@ -33,7 +33,7 @@ const TODAY: Record<string, string> = {
 const NEXT = `9.9-next@sha256:${'e'.repeat(64)}`
 
 const finding = (site: string, container: string): ImageFinding =>
-  ({ site, container, source: 'trivy', id: 'CVE-2026-1', component: `${container}:x`, product: 'x', image: 'x', fixed: '2' })
+  ({ site, container, source: 'trivy', id: 'CVE-2026-1', component: `${container}:x`, product: 'x', image: 'x', fixed: '2', critical: false })
 
 /** What the gate says of a pull request that is applyPin's result with `edit` on top. */
 function problemAfter(id: string, edit: (after: Record<string, string>, p: Pin) => void, changed?: string[]): string | null {

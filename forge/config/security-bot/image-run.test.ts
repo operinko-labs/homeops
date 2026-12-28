@@ -903,8 +903,8 @@ test("the Composer lane's own unverified merge does not hold its next one back",
 const PHP = pin('leo_cal/php-fpm').image, BASE_REF = `8.5-fpm-alpine-202612290400@${digest('9')}`
 const repoOf = (site: string) => `operinko-labs/${site}`
 /** Open pull requests that move these sites to the same new base image, and what their rollouts say (done by default). */
-async function baseWave(sites = ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri']) {
-  const w = world({ findings: sites.map(site => finding(site, 'php-fpm', 'CVE-1')) })
+async function baseWave(sites = ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri'], severity = 'warning') {
+  const w = world({ findings: sites.map(site => finding(site, 'php-fpm', 'CVE-1', { severity })) })
   w.tags.set(PHP, [BASE_REF.split('@')[0]])
   for (const site of sites) w.scans.set(`${PHP}:${refIn(pin(`${site}/php-fpm`), fixture(repoOf(site), 'Dockerfile'))}`, php(['busybox|CVE-1']))
   await run('advance', w.deps)
@@ -930,6 +930,56 @@ test('a new base image merges on one site, and on the others once it is healthy 
   assert.equal(seen[5].length, 3) // the rest together
   assert.equal(report.merged.length, 3)
   assert.deepEqual(report.flagged, [])
+})
+
+test('a base image that fixes a critical CVE merges on every site at once', async () => {
+  const w = await baseWave(undefined, 'critical')
+  for (const s of ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri']) { w.ok(s); w.rolls.set(s, 'pending') }
+  w.deps.sleep = killed
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri'])
+  assert.deepEqual(report.flagged, [])
+})
+
+test('a CVE that becomes critical while its pull requests are open ends their wait', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.ok('leo_cal')
+  w.rolls.set('kyronautopalvelu', 'pending')
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  w.findings = w.findings.map(f => ({ ...f, severity: 'critical' }))
+  w.later(8 * MIN)
+  let polls = 0
+  w.deps.sleep = async ms => { if (++polls === 2) await killed(); clock(w, ms) } // the scan sees the new rating, the next look acts on it
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test('a base image that failed on one site still asks Olli before the next, critical or not', async () => {
+  const w = await baseWave(undefined, 'critical')
+  w.ok('kyronautopalvelu')
+  w.rolls.set('kyronautopalvelu', 'failed')
+  await run('advance', w.deps)
+  w.ok('leo_cal')
+  w.later(8 * HOUR)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.match(report.flagged.join('\n'), /leo_cal#\d+: .*failed to roll out on kyronautopalvelu/)
+})
+
+test('a run that died before it recorded a critical pull request still knows that it is critical', async () => {
+  const w = world({ findings: [finding('leo_cal', 'php-fpm', 'CVE-1', { severity: 'critical' })] })
+  w.tags.set(PHP, [BASE_REF.split('@')[0]])
+  w.scans.set(`${PHP}:${refIn(pin('leo_cal/php-fpm'), fixture(LEO, 'Dockerfile'))}`, php(['busybox|CVE-1']))
+  w.fail.set('createPull', new Error('the run was killed'))
+  await run('advance', w.deps)
+  w.fail.clear()
+  w.findings = []
+  w.later(8 * MIN)
+  await run('advance', w.deps)
+  assert.equal(w.state.openPr(LEO)!.critical, true)
 })
 
 test('the others wait by name for the first site, also when the run ended before its check', async () => {

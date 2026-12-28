@@ -370,7 +370,8 @@ async function runsWell(ctx: ImageCtx, pin: Pin, ref: string): Promise<boolean> 
 /**
  * A new base image goes to one site first, and to the others once it is healthy there: a build can pass every check and
  * still break at runtime. After a failure it goes on only by approvals Olli gave after the bot told him of it on that
- * pull request, one site at a time. Null when this site may have it now.
+ * pull request, one site at a time. A fix for a critical CVE stops for a failure too, but never waits for another site.
+ * Null when this site may have it now.
  */
 async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin, olliAt: number, comments: CommentView[]): Promise<{ waits: string } | { ask: string; asked: boolean } | null> {
   const there: OnSite[] = []
@@ -378,6 +379,7 @@ async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin, olliAt: number, 
   const failed = there.filter(x => x.is === 'failed')
   const asked = failed.map(x => comments.find(c => c.user === BOT && c.body.includes(x.why))?.createdAt)
   if (!asked.every(at => at && olliAt > Date.parse(at))) return { ask: failed.map(x => x.why).join(' '), asked: asked.every(at => at) }
+  if (rec.critical) return null
   const landing = there.find(x => x.is === 'landing')
   return landing && (failed.length || !there.some(x => x.is === 'healthy')) ? { waits: landing.site } : null
 }
@@ -412,7 +414,7 @@ async function record(ctx: ImageCtx, p: PendingImagePush, pin: Pin, number: numb
   const { state } = ctx.deps.images, now = ctx.deps.now().toISOString()
   const rec: ImagePr = {
     pin: p.pin, repo: pin.repo, number, branch: p.branch, state: 'pr-open', pushedHead: p.head, pushedAt: now, openedAt: now, agyRerequestedFor: null,
-    ref: p.ref, from: p.from, chart: p.chart, keys: p.keys, namespaces: whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
+    ref: p.ref, from: p.from, chart: p.chart, keys: p.keys, critical: p.critical, namespaces: whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
   }
   state.savePr(rec)
   state.setPending(pin.repo, null)

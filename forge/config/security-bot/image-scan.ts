@@ -22,6 +22,7 @@ interface Group { pin: Pin; id: string; findings: ImageFinding[] }
 /** Prefixed, since the Composer lane's keys have the same number of parts. */
 const keyOf = (f: ImageFinding) => `image|${imageKeyOf(f)}`
 const keysOf = (g: Group) => g.findings.map(keyOf)
+const isCritical = (g: Group) => g.findings.some(f => f.critical)
 const sitesOf = (fs: ImageFinding[]) => [...new Set(fs.map(f => f.site))]
 const idsIn = (members: Iterable<string>) => new Set([...members].map(m => m.slice(m.lastIndexOf('|') + 1)))
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').slice(0, 200)
@@ -122,6 +123,8 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
   if (merged) return all('wait', `${nameOf(merged)} is merged and has yet to roll out`)
   const open = state.openPr(pin.repo)
   if (open?.pin === pin.id) {
+    // A CVE may be rated critical only after the pull request was opened.
+    if (!dry && !open.critical && groups.some(g => isCritical(g) && keysOf(g).some(k => open.keys.includes(k)))) state.savePr({ ...open, critical: true })
     for (const g of groups) end(ctx, g, keysOf(g).every(k => open.keys.includes(k)) ? 'acted' : 'wait', `${nameOf(open)} is open for this image${open.state === 'flagged' ? ' and with Olli' : ''}`)
     return
   }
@@ -258,7 +261,7 @@ async function bump(ctx: ImageCtx, b: Bump): Promise<boolean> {
   }
   const title = `fix(deps): ${move} for ${ids[0]}${ids.length > 1 ? ` and ${ids.length - 1} more` : ''}`
   const opened = await openPull(ctx, pin, applyPin(pin, b.files, b.next), {
-    branch: `security/image-${pin.id.replaceAll('/', '-')}-${stampOf(now)}`, pin: pin.id, ref: b.next, from: b.ref, chart: pin.chart && b.files[pin.chart], keys: clear.flatMap(keysOf), title, body: bodyOf(b, clear),
+    branch: `security/image-${pin.id.replaceAll('/', '-')}-${stampOf(now)}`, pin: pin.id, ref: b.next, from: b.ref, chart: pin.chart && b.files[pin.chart], keys: clear.flatMap(keysOf), critical: clear.some(isCritical), title, body: bodyOf(b, clear),
   })
   b.claimed.set(pin.repo, opened)
   clear.forEach(g => end(ctx, g, 'acted', `opened ${opened}`))
