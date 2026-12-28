@@ -103,6 +103,9 @@ spec:
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 300
+      # The next run is 10 minutes away, so one failed run is harmless. Without a
+      # TTL its Job stayed and kept KubeJobFailed firing (2026-12-24, WAN blip).
+      ttlSecondsAfterFinished: 3600
       template:
         spec:
           restartPolicy: OnFailure
