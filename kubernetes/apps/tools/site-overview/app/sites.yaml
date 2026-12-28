@@ -13,6 +13,12 @@ registryMirrors:
 trivyIgnorePackages:
   - linux-libc-dev
 
+# CVEs that no update can clear. They stay on the site page but don't alert.
+ignoredCves:
+  - id: CVE-2007-3205
+    product: php
+    reason: NVD lists every PHP version; it describes parse_str() without its second argument, which PHP 8 requires
+
 sites:
   - name: kyronautopalvelu
     kind: drupal
