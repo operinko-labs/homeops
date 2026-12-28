@@ -43,15 +43,16 @@ export const runsImage = (pods: any[], image: string): boolean =>
  * specs: a container's status names the image by its id. Finished and terminating pods are leftovers. `failed` wins:
  * a pod on the new ref with a crash-looping container or a failed `drupal-init`. `done` needs no pod left on another
  * ref, and every pod on the new one Ready, at least one of them. A Job's pod doesn't have to be, and doesn't count.
+ * With `ref` null every ref counts as the new one.
  */
-export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' | 'pending' | 'failed' {
+export function imageRolloutOf(pods: any[], image: string, ref: string | null): 'done' | 'pending' | 'failed' {
   const repository = repositoryOf(image)
   let ready = 0, unready = 0, old = false
   for (const p of pods) {
     if (finished(p)) continue
     const refs = imagesOf(p).filter((i) => repositoryOf(i) === repository).map(refOf)
     if (!refs.length) continue
-    if (refs.some((r) => r !== ref)) {
+    if (ref !== null && refs.some((r) => r !== ref)) {
       old = true
       continue
     }
@@ -65,6 +66,9 @@ export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' 
   }
   return ready && !unready && !old ? 'done' : 'pending'
 }
+
+/** Is every live pod with the image well, on whichever ref it runs? */
+export const healthyOn = (pods: any[], image: string): boolean => imageRolloutOf(pods, image, null) === 'done'
 
 const phpFpmImage = (containers: any[] | undefined) => containers?.find((c) => c.name === 'php-fpm')?.image
 

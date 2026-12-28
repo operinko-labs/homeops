@@ -7,7 +7,6 @@ export interface ImagePr {
   ref: string; keys: string[] // the new image ref, and the findings it is meant to clear
   from: string // the ref it replaces
   namespaces: string[] // where the image ran before the merge: only there can a rollout be seen
-  siteTag?: string // for a site's own Dockerfile: the tag of the site image that ran before the merge
   mergedSha: string | null; mergedAt: string | null
   verifiedAt: string | null // when the rollout was judged in every namespace, well or badly
   failedSince?: Record<string, string> // per namespace, when its pods were first seen failing
@@ -21,8 +20,8 @@ export interface ImagePr {
  * that dies in between leaves no branch nobody knows of; `head` is '' until the commit's answer is in.
  */
 export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; from: string; title: string; body: string }
-/** An image that failed to roll out in a namespace, at the ref that failed; `before` is the ref it replaced. */
-export interface Hold { namespace: string; image: string; ref: string; why: string; before: string }
+/** An image that left a namespace unhealthy, and the ref that did. */
+export interface Hold { namespace: string; image: string; ref: string; why: string }
 /** The newest rebuild the bot started for a pin. */
 export interface Rebuild {
   pin: string; keys: string[] // the findings it is meant to clear
@@ -48,7 +47,7 @@ export class ImageState {
       CREATE TABLE IF NOT EXISTS image_rebuild_runs (pin TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_tries (key TEXT PRIMARY KEY, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS image_waits (key TEXT PRIMARY KEY, why TEXT NOT NULL, since TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, before TEXT NOT NULL, PRIMARY KEY (namespace, image));
+      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY (namespace, image));
       CREATE TABLE IF NOT EXISTS image_told (key TEXT PRIMARY KEY, what TEXT NOT NULL);
     `)
   }
@@ -141,14 +140,14 @@ export class ImageState {
   clearWait(key: string): void { this.db.prepare('DELETE FROM image_waits WHERE key = ?').run(key) }
 
   /** All the namespaces or none: a half-written hold would let a chart change through. */
-  hold(namespaces: string[], image: string, ref: string, why: string, before: string): void {
-    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, image, ref, why, before) VALUES (?, ?, ?, ?, ?)')
-    this.atOnce(() => { for (const namespace of namespaces) put.run(namespace, image, ref, why, before) })
+  hold(namespaces: string[], image: string, ref: string, why: string): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, image, ref, why) VALUES (?, ?, ?, ?)')
+    this.atOnce(() => { for (const namespace of namespaces) put.run(namespace, image, ref, why) })
   }
 
   /** The open holds, one per namespace and image. */
   holds(): Hold[] {
-    const rows = this.db.prepare('SELECT namespace, image, ref, why, before FROM image_holds ORDER BY namespace, image').all()
+    const rows = this.db.prepare('SELECT namespace, image, ref, why FROM image_holds ORDER BY namespace, image').all()
     return rows.map((r) => ({ ...r }) as unknown as Hold)
   }
 

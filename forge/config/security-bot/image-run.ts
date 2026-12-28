@@ -2,10 +2,10 @@
 // business. Everything the lane does is saved before or right after it happens, so a run may die anywhere: the next one
 // picks up what it finds in the state, never by the look of a branch or a pull request.
 import type { forgejo } from './forgejo.ts'
-import type { ImagePr, ImageState, PendingImagePush, Rebuild } from './image-state.ts'
+import type { Hold, ImagePr, ImageState, PendingImagePush, Rebuild } from './image-state.ts'
 import type { RunReport } from './notify.ts'
 import { HARBOR, PINS, pathsOf, pinDiffProblem, refIn, type Pin } from './pins.ts'
-import { imageRolloutOf, runsImage, tagOf } from './rollout.ts'
+import { healthyOn, imageRolloutOf, runsImage, tagOf } from './rollout.ts'
 import { prActionOf, viewOf } from './rules.ts'
 import type { Scan } from './scan.ts'
 import { AGY, BOT, OLLI, type Site } from './sites.ts'
@@ -148,7 +148,8 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
     case 'merge':
       return merge(ctx, rec, pull, action.by)
     case 'merged':
-      if (!dry) state.savePr({ ...rec, state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
+      // The bot's own merge noted where the image ran; one by hand is found later, when the image is still there.
+      if (!dry) state.savePr({ ...rec, ...(!own && { namespaces: whereItRuns(ctx, pinOf(rec)) }), state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
       report.merged.push(own ? name : `${name} (merged by hand)`)
       return false
     case 'closed':
@@ -211,7 +212,7 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
     return false
   }
   // Read again now: once it's merged, nothing tells any more where the old image ran.
-  const ready = { ...rec, ...whereItRuns(ctx, pin) }
+  const ready = { ...rec, namespaces: whereItRuns(ctx, pin) }
   // The mark goes first: if the answer is lost, nothing else may merge until the pull request was read again.
   state.savePr({ ...ready, merging: deps.now().toISOString() })
   try {
@@ -231,11 +232,8 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   return true
 }
 
-function whereItRuns(ctx: ImageCtx, pin: Pin): { namespaces: string[]; siteTag?: string } {
-  const site = siteOf(ctx, pin)
-  if (site) return { namespaces: [site.namespace], siteTag: tagOf(ctx.deps.images.siteImage(site)) }
-  return { namespaces: reachOf(ctx, pin).filter(n => runsImage(ctx.deps.images.pods(n), pin.image)) }
-}
+const whereItRuns = (ctx: ImageCtx, pin: Pin): string[] =>
+  reachOf(ctx, pin).filter(n => siteOf(ctx, pin) !== undefined || runsImage(ctx.deps.images.pods(n), pin.image))
 
 export async function openPull(ctx: ImageCtx, pin: Pin, files: Record<string, string>, p: Omit<PendingImagePush, 'head'>): Promise<string> {
   const { forgejo: fj, images: { state } } = ctx.deps
@@ -260,7 +258,7 @@ async function record(ctx: ImageCtx, p: PendingImagePush, pin: Pin, number: numb
   const { state } = ctx.deps.images, now = ctx.deps.now().toISOString()
   const rec: ImagePr = {
     pin: p.pin, repo: pin.repo, number, branch: p.branch, state: 'pr-open', pushedHead: p.head, pushedAt: now, openedAt: now, agyRerequestedFor: null,
-    ref: p.ref, from: p.from, keys: p.keys, ...whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
+    ref: p.ref, from: p.from, keys: p.keys, namespaces: whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
   }
   state.savePr(rec)
   state.setPending(pin.repo, null)
@@ -330,7 +328,9 @@ async function followRebuild(ctx: ImageCtx, r: Rebuild): Promise<boolean> {
   }
   const tag = tagOf(deps.images.siteImage(site!)), v = judge(tag === r.before ? 'pending' : siteState(ctx, site!, tag), r.builtAt!, r.failedSince, SITE_BUDGET, now)
   if (v.verdict === 'failed') {
-    if (!dry) state.hold([site!.namespace], siteRepository(site!), tag, `the rebuild of ${r.pin} ${v.why}`, r.before)
+    // The same tag as before: the rebuild never got there, so it broke nothing that a hold could protect.
+    if (tag === r.before) return failed(`${v.why}; the site still runs its old image`, true)
+    if (!dry) state.hold([site!.namespace], siteRepository(site!), tag, `the rebuild of ${r.pin} ${v.why}`)
     return failed(v.why!, true)
   }
   if (!dry) state.saveRebuild({ ...r, state: v.verdict === 'done' ? 'done' : 'built', failedSince: v.failedSince })
@@ -371,7 +371,8 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   const pin = pinOf(rec), name = nameOf(rec), site = siteOf(ctx, pin), now = deps.now(), since = rec.mergedAt!
   const save = (r: ImagePr) => { rec = r; if (!dry) state.savePr(r) }
   if (isLab(pin)) {
-    const stamp = since.replace(/\D/g, '').slice(0, 12), prefix = `${pin.path.split('/')[1]}-`
+    // The tags are in UTC, Forgejo's times aren't.
+    const stamp = new Date(since).toISOString().replace(/\D/g, '').slice(0, 12), prefix = `${pin.path.split('/')[1]}-`
     const built = (await deps.images.tags(labRepository(pin))).some(t => t.startsWith(prefix) && /^\d{12}$/.test(t.slice(prefix.length)) && t.slice(prefix.length) >= stamp)
     if (built) save({ ...rec, verifiedAt: now.toISOString() })
     else if (now.getTime() - Date.parse(since) > LONG_BUDGET.ms) {
@@ -399,10 +400,12 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
       continue
     }
     if (v.verdict === 'failed') {
-      if (dry) report.rolloutFailed.push(`${name} in ${namespace}: ${v.why} (would hold every change that reaches it)`)
+      const image = site ? siteRepository(site) : pin.image
+      const well = healthy(ctx, namespace, image)
+      if (well) v.why += '; the site is healthy on the image it runs'
+      if (dry) report.rolloutFailed.push(`${name} in ${namespace}: ${v.why}${well ? '' : ' (would hold every change that reaches it)'}`)
       // The hold comes first: a run that dies here judges the namespace again, but nothing merges in between.
-      else if (site) state.hold([namespace], siteRepository(site), `sha-${rec.mergedSha?.slice(0, 7)}`, `${name} ${v.why}`, rec.siteTag ?? '')
-      else state.hold([namespace], pin.image, rec.ref, `${name} ${v.why}`, rec.from)
+      else if (!well) state.hold([namespace], image, site ? `sha-${rec.mergedSha?.slice(0, 7)}` : rec.ref, `${name} ${v.why}`)
     }
     save({ ...rec, failedSince: others, settled: [...(rec.settled ?? []), namespace], ...(v.why && { failures: { ...rec.failures, [namespace]: v.why } }) })
   }
@@ -414,24 +417,19 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   return true
 }
 
-/** Ends a hold once the namespace is healthy on the held image or a newer one. Back on the old image is not enough. */
-async function checkHold(ctx: ImageCtx, h: ReturnType<ImageState['holds']>[number]): Promise<boolean> {
-  const { sites, images, log } = ctx.deps
-  const site = sites.find(s => s.namespace === h.namespace && siteRepository(s) === h.image)
-  let state: State
-  if (site) {
-    const tag = tagOf(images.siteImage(site))
-    state = tag === h.before ? 'pending' : siteState(ctx, site, tag)
-  } else {
-    const pin = PINS.find(p => p.image === h.image && !isLab(p) && reachOf(ctx, p).includes(h.namespace))
-    if (!pin) throw new Error(`the bot's map has no pin for ${h.image} any more`)
-    state = await chartState(ctx, pin, h.namespace, h.ref, h.before)
-  }
-  if (state !== 'done') ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; nothing that reaches it merges until it runs that image or a newer one)`)
+/** Ends a hold once the namespace is healthy again, on whichever image. */
+async function checkHold(ctx: ImageCtx, h: Hold): Promise<boolean> {
+  if (!healthy(ctx, h.namespace, h.image)) ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; nothing that reaches it merges until it is healthy)`)
   else if (ctx.dry) ctx.waiting.push(`${h.namespace} (healthy again; would end its hold)`)
   else {
-    images.state.release(h.namespace, h.image)
-    log(`${h.namespace} is healthy again; its hold ended`)
+    ctx.deps.images.state.release(h.namespace, h.image)
+    ctx.deps.log(`${h.namespace} is healthy again; its hold ended`)
   }
   return false
+}
+
+/** Is the namespace well on whatever it runs of this image now? */
+function healthy(ctx: ImageCtx, namespace: string, image: string): boolean {
+  const site = ctx.deps.sites.find(s => s.namespace === namespace && siteRepository(s) === image)
+  return site ? siteState(ctx, site, tagOf(ctx.deps.images.siteImage(site))) === 'done' : healthyOn(ctx.deps.images.pods(namespace), image)
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { imageRolloutOf, kubectlArgs, rolloutStateOf, runsImage, siteImageOf } from './rollout.ts'
+import { healthyOn, imageRolloutOf, kubectlArgs, rolloutStateOf, runsImage, siteImageOf } from './rollout.ts'
 
 const IMG = (tag: string) => `harbor.vaderrp.com/operinko-labs/ruoka-admin:${tag}`
 const deploy = (tag: string, over: any = {}) => ({
@@ -163,4 +163,13 @@ test("siteImageOf: the Deployment's php-fpm image, and an error without one", ()
   const deploy = (name: string) => ({ spec: { template: { spec: { containers: [{ name: 'nginx', image: 'n:1' }, { name, image: 'site:sha-abc1234' }] } } } })
   assert.equal(siteImageOf(deploy('php-fpm')), 'site:sha-abc1234')
   assert.throws(() => siteImageOf(deploy('other')), /no php-fpm/)
+})
+
+test('healthyOn: every live pod Ready, on whichever ref', () => {
+  const pod = (tag: string, ready = true) => ({ status: { phase: 'Running', conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] }, spec: { containers: [{ image: `wodby/vinyl:${tag}` }] } })
+  assert.equal(healthyOn([pod('1'), pod('1')], 'wodby/vinyl'), true)
+  assert.equal(healthyOn([pod('1'), pod('2', false)], 'wodby/vinyl'), false)
+  assert.equal(healthyOn([pod('1'), pod('2')], 'wodby/vinyl'), true)
+  assert.equal(healthyOn([pod('1', false)], 'wodby/vinyl'), false)
+  assert.equal(healthyOn([], 'wodby/vinyl'), false)
 })

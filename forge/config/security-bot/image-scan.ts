@@ -275,7 +275,7 @@ function clock(ctx: ImageCtx, g: Group, why: string, from?: string | null): void
 /** The pin has the fix. Either the pods don't, or site-overview hasn't noticed: neither may go on unseen. */
 function alreadyFixed(ctx: ImageCtx, g: Group, ref: string): void {
   const { sites, images } = ctx.deps, { pin } = g
-  const last = images.state.prs().filter(r => r.pin === pin.id && r.ref === ref && r.mergedAt).sort((a, b) => b.mergedAt!.localeCompare(a.mergedAt!))[0]
+  const last = images.state.prs().filter(r => r.pin === pin.id && r.ref === ref && r.mergedAt).sort((a, b) => Date.parse(b.mergedAt!) - Date.parse(a.mergedAt!))[0]
   if (siteOf(ctx, pin) || isLab(pin)) return clock(ctx, g, "the base image on main is already fixed, but the image built on it isn't out, or site-overview hasn't seen it", last?.mergedAt)
   const namespaces = sites.filter(s => g.findings.some(f => f.site === s.repo)).map(s => s.namespace)
   const runs = namespaces.every(n => { const pods = images.pods(n); return !runsImage(pods, pin.image) || imageRolloutOf(pods, pin.image, ref) === 'done' })

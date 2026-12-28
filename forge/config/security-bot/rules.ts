@@ -87,7 +87,8 @@ export function prActionOf(v: PrView): PrAction {
   }
   if (olli?.state === 'REQUEST_CHANGES') {
     // A changes request already answered with no fix stays with Olli until he reviews again.
-    return olli.submittedAt === v.olliNoFix ? { kind: 'wait' } : { kind: 'fix-round', trigger: 'olli', text: olli.body, submittedAt: olli.submittedAt }
+    // By the moment, not the text: Forgejo writes it with the offset of the day.
+    return v.olliNoFix && Date.parse(olli.submittedAt) === Date.parse(v.olliNoFix) ? { kind: 'wait' } : { kind: 'fix-round', trigger: 'olli', text: olli.body, submittedAt: olli.submittedAt }
   }
 
   if (v.flagged) return { kind: 'wait' }

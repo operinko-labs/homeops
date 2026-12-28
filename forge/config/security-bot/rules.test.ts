@@ -72,6 +72,9 @@ test('an Olli REQUEST_CHANGES whose round already found no fix waits', () => {
   const reviews = [review({ user: 'ollie-admin', state: 'REQUEST_CHANGES', body: 'redo' })]
   assert.equal(kind(view({ flagged: true, reviews, olliNoFix: hoursAgo(0.5) })), 'wait')
   assert.equal(kind(view({ flagged: true, reviews, olliNoFix: hoursAgo(3) })), 'fix-round')
+  // The same moment written with another offset, as Forgejo does after a change to or from summer time.
+  const local = new Date(Date.parse(hoursAgo(0.5)) + 3 * 3600_000).toISOString().replace('Z', '+03:00')
+  assert.equal(kind(view({ flagged: true, reviews, olliNoFix: local })), 'wait')
 })
 test('APPROVED then REQUEST_CHANGES by the same reviewer on the same head does not merge', () => {
   for (const user of ['agy-reviewer', 'ollie-admin']) {

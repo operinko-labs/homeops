@@ -80,6 +80,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
     pods: new Map<string, Pod[]>(SITES.map(s => [s.namespace, [{ image: `${NGINX.image}:${OLD}` }]])),
     siteTags: new Map<string, string>(SITES.map(s => [s.repo, 'sha-0000000'])),
     rollout: 'done' as 'done' | 'pending' | 'failed',
+    rollouts: new Map<string, 'done' | 'pending' | 'failed'>(), // by commit, before `rollout`
     runs: new Map<number, 'running' | 'success' | 'failure'>(),
     ntfyFails: false,
     fail: new Map<string, Error>(), // a Forgejo call that throws after it took effect
@@ -101,7 +102,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
     audit: async site => opts.advisories?.[site.repo] ?? [],
     checkout: async () => ({ cannotFix: 'no patched release' }),
     branchHead: async () => null,
-    rollout: (site, short) => { calls.push(['rollout', site.repo, short]); return w.rollout },
+    rollout: (site, short) => { calls.push(['rollout', site.repo, short]); return w.rollouts.get(short) ?? w.rollout },
     log: line => { calls.push(['log', line]) },
     images: {
       state,
@@ -592,7 +593,7 @@ test("an unverified Composer merge on one site holds the chart's merge back", as
 test("an unverified image merge, or a hold, holds a Composer merge on that site back", async () => {
   for (const hold of [false, true]) {
     const w = world()
-    if (hold) w.state.hold(['leo-cal'], NGINX.image, 'x', 'charts#1 failed', OLD)
+    if (hold) w.state.hold(['leo-cal'], NGINX.image, 'x', 'charts#1 failed')
     else w.state.savePr(record({ state: 'merged', mergedAt: iso(T0), mergedSha: 'd'.repeat(40) }))
     w.seen.savePr({ ...composerPr({ number: 7, state: 'pr-open', mergedSha: null }) } as any)
     w.pulls.set(`${LEO}#7`, { state: 'open', headSha: 'c'.repeat(40), mergeSha: null, mergedAt: null, branch: 'x', base: 'main', check: 'success', extra: [], reviews: [{ id: 1, user: 'agy-reviewer', state: 'APPROVED', commitId: 'c'.repeat(40), body: '', submittedAt: iso(T0), dismissed: false }] })
@@ -637,7 +638,7 @@ test('a failed chart rollout: priority 5, a hold on that namespace, and no secon
   assert.match(report.rolloutFailed.join('\n'), /charts#70 in ruoka/)
   assert.equal(report.rolloutFailed.length, 1)
   assert.equal(w.named('ntfy')[0][3], 5)
-  assert.deepEqual(w.state.holds().map(h => [h.namespace, h.image, h.ref, h.before]), [['ruoka', NGINX.image, NEW, OLD]])
+  assert.deepEqual(w.state.holds().map(h => [h.namespace, h.image, h.ref]), [['ruoka', NGINX.image, NEW]])
 
   // Another chart change is approved, and has to wait.
   const VINYL = pin('charts/varnish'), vinyl = refIn(VINYL, fixture(CHARTS, VALUES))
@@ -662,25 +663,22 @@ test('a failed chart rollout: priority 5, a hold on that namespace, and no secon
   assert.equal(w.named('merge').length, 1)
 })
 
-test('a hold survives a return to the old image, whose fix the bot does not try again', async () => {
+test('a hold ends with the site healthy on the old image too, whose fix the bot does not try again', async () => {
   const w = await merged()
   w.roll(NGINX.image, NEW, { crash: true })
   await run('advance', w.deps)
   assert.equal(w.state.holds().length, 5)
   w.setMain(CHARTS, { [VALUES]: fixture(CHARTS, VALUES) })
-  w.roll(NGINX.image, OLD)
-  w.later(DAY)
+  w.roll(NGINX.image, OLD, { ready: false })
+  w.later(6 * HOUR)
   const report = await run('advance', w.deps)
   assert.equal(w.state.holds().length, 5)
-  assert.equal(w.named('createPull').length, 0)
-  assert.match(report.flagged.join('\n'), /already failed to roll out/)
-  // A newer image that is healthy ends it.
-  const next = `alpine-202612310300@${digest('d')}`
-  w.setMain(CHARTS, applyPin(NGINX, w.trees.get(`${CHARTS}@main`)!, next))
-  w.roll(NGINX.image, next)
+  w.roll(NGINX.image, OLD)
   w.later(DAY)
   await run('advance', w.deps)
   assert.deepEqual(w.state.holds(), [])
+  assert.equal(w.named('createPull').length, 0)
+  assert.match(report.flagged.join('\n'), /already failed to roll out/)
 })
 
 test('failing pods count only when they still fail 10 minutes later, across runs too', async () => {
@@ -748,16 +746,44 @@ test("a site's php-fpm bump is followed by its merge commit, for 45 minutes", as
   const report = await run('advance', w.deps)
   assert.equal(w.named('rollout')[0][2], w.at(LEO, 70).mergeSha!.slice(0, 7))
   assert.match(report.rolloutFailed[0], /leo_cal#70 in leo-cal: .*45 minutes/)
-  assert.deepEqual(w.state.holds().map(h => [h.namespace, h.image, h.before]), [['leo-cal', `${HARBOR}/leo_cal`, 'sha-0000000']])
-  // Healthy on the image that ran before isn't the fix; healthy on another one is.
+  assert.deepEqual(w.state.holds().map(h => [h.namespace, h.image]), [['leo-cal', `${HARBOR}/leo_cal`]])
+  w.later(6 * HOUR)
+  assert.match((await run('advance', w.deps)).waiting.join('\n'), /leo-cal \(on hold: leo_cal#70/)
   w.rollout = 'done'
   w.later(6 * HOUR)
   await run('advance', w.deps)
-  assert.equal(w.state.holds().length, 1)
-  w.siteTags.set('leo_cal', 'main-1798470571-sha-abc1234')
-  w.later(6 * HOUR)
-  await run('advance', w.deps)
   assert.deepEqual(w.state.holds(), [])
+})
+
+test('a change that never reached a site is told as failed, without a hold: the site is healthy on its old image', async () => {
+  const w = world()
+  sitePin(w)
+  await run('advance', w.deps)
+  w.approve(LEO, 70)
+  w.later(6 * HOUR)
+  w.siteTags.set('leo_cal', 'sha-1234567')
+  const deps = w.deps, { merge } = deps.forgejo
+  deps.forgejo.merge = async (repo, n, head) => { await merge(repo, n, head); w.rollouts.set(w.at(repo, n).mergeSha!.slice(0, 7), 'pending') }
+  const report = await run('advance', deps)
+  assert.match(report.rolloutFailed[0], /leo_cal#70 in leo-cal: .*45 minutes.*healthy on the image it runs/)
+  assert.deepEqual(w.state.holds(), [])
+  assert.deepEqual(w.state.unverified(), [])
+
+  const x = await merged() // a chart: every pod stays on the old image
+  x.later(2 * HOUR)
+  assert.equal((await run('advance', x.deps)).rolloutFailed.length, 5)
+  assert.deepEqual(x.state.holds(), [])
+})
+
+test('a merge by hand is judged where the image runs when the merge is found', async () => {
+  const w = await opened()
+  const p = w.at(CHARTS, 70)
+  w.setMain(CHARTS, w.trees.get(p.headSha)!)
+  Object.assign(p, { state: 'merged', mergeSha: 'd'.repeat(40), mergedAt: iso(w.now()) })
+  w.pods.set('ruoka', [{ image: 'other/image:1' }])
+  w.deps.sleep = async () => { throw new Error('the run was killed') }
+  await run('advance', w.deps)
+  assert.deepEqual(w.state.unverified()[0].namespaces, SITES.map(s => s.namespace).filter(n => n !== 'ruoka'))
 })
 
 test('a lab-images merge is done once its build has pushed a newer dated tag, and flagged when none comes', async () => {
@@ -769,8 +795,12 @@ test('a lab-images merge is done once its build has pushed a newer dated tag, an
     await run('advance', w.deps)
     w.approve(LAB, 70)
     w.later(HOUR)
+    const { pull } = w.deps.forgejo
+    // The live Forgejo gives local time; the tags are in UTC.
+    w.deps.forgejo.pull = async (repo, n) => { const p = await pull(repo, n); return { ...p, mergedAt: p.mergedAt && iso(Date.parse(p.mergedAt) + 2 * HOUR).replace('Z', '+02:00') } }
     const sleep = w.deps.sleep
-    if (built) w.deps.sleep = async ms => { await sleep(ms); w.tags.set(NGINX.image, [OLD_TAG, 'alpine-202612291245']) }
+    // Without a build of its own, the merge must not be satisfied by one from before it.
+    w.deps.sleep = async ms => { await sleep(ms); w.tags.set(NGINX.image, [OLD_TAG, built ? 'alpine-202612291245' : 'alpine-202612291229']) }
     let report = await run('advance', w.deps)
     assert.equal(w.named('merge').length, 1)
     w.later(HOUR)
@@ -845,12 +875,26 @@ test('a failed build is told the first time and counts as a try', async () => {
   assert.match(third.flagged.join('\n'), /rebuilding did not clear it/)
 })
 
-test('a rebuild whose image never rolls out is a failed rollout: told, held and counted', async () => {
+test('a rebuild that never reaches the site is told and counted, without a hold', async () => {
   const w = ownLayer()
   const report = await run('advance', w.deps) // the Deployment keeps the old tag
   assert.match(report.rolloutFailed.join('\n'), /leo_cal\/php-fpm/)
-  assert.equal(w.state.held(['leo-cal']).length, 1)
+  assert.deepEqual(w.state.holds(), [])
   assert.equal(w.state.rebuildsTried('image|leo_cal|php-fpm|busybox|CVE-1'), 1)
+})
+
+test('a rebuild that breaks the site puts it on hold until it is healthy', async () => {
+  const w = ownLayer()
+  w.rollouts.set('1111111', 'failed')
+  const sleep = w.deps.sleep
+  w.deps.sleep = async ms => { await sleep(ms); w.siteTags.set('leo_cal', 'sha-1111111-202612291010') }
+  const report = await run('advance', w.deps)
+  assert.match(report.rolloutFailed.join('\n'), /leo_cal\/php-fpm/)
+  assert.equal(w.state.held(['leo-cal']).length, 1)
+  w.rollouts.clear()
+  w.later(6 * HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual(w.state.holds(), [])
 })
 
 test("a base image's CVE that has to wait doesn't hold up a rebuild for the site's own one", async () => {
@@ -1025,7 +1069,7 @@ test('a dry run writes nothing anywhere and says what each step would be, and wh
   const w = ownLayer([...onAllSites('CVE-3'), finding('leo_cal', 'solr', 'CVE-4')])
   w.scans.set(`${NGINX.image}:${OLD}`, nginx(['busybox|CVE-3']))
   w.state.savePr(record({ number: 9, state: 'merged', pin: 'homeops/ruoka-nginx', repo: HOMEOPS, mergedAt: iso(T0 - 3 * HOUR), mergedSha: 'a'.repeat(40), namespaces: ['ruoka'], ref: 'x' }))
-  w.state.hold(['medikabalans'], NGINX.image, OLD, 'charts#1 failed', 'x')
+  w.state.hold(['medikabalans'], NGINX.image, OLD, 'charts#1 failed')
   w.state.setPending(HOMEOPS, { branch: 'nowhere', head: '', pin: 'homeops/ruoka-nginx', ref: 'x', keys: [], from: 'y', title: 't', body: 'b' })
   const dump = () => JSON.stringify([w.state.prs(), w.state.holds(), w.state.rebuilds(), w.state.pending(HOMEOPS), w.state.waitedSince('image|leo_cal|solr|busybox|CVE-4', '')])
   const before = dump()

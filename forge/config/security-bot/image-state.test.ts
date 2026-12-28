@@ -49,12 +49,12 @@ test('a pending push is kept per repo until cleared', () => {
 })
 
 const NGINX = 'harbor.vaderrp.com/operinko-labs/nginx-brotli'
-const hold = (namespace: string, over = {}) => ({ namespace, image: NGINX, ref: 'r1', why: 'charts#1 failed to roll out', before: 'r0', ...over })
+const hold = (namespace: string, over = {}) => ({ namespace, image: NGINX, ref: 'r1', why: 'charts#1 failed to roll out', ...over })
 
 test('a hold on one namespace blocks a chart change but not another site, and survives a restart', () => {
   const path = newPath()
   const s = new ImageState(path)
-  s.hold(['ruoka'], NGINX, 'r1', 'charts#1 failed to roll out', 'r0')
+  s.hold(['ruoka'], NGINX, 'r1', 'charts#1 failed to roll out')
   s.close()
   const again = new ImageState(path)
   assert.deepEqual(again.held(['leo-cal', 'ruoka', 'medikabalans']), [hold('ruoka')])
@@ -68,24 +68,24 @@ test('a hold on one namespace blocks a chart change but not another site, and su
 
 test('a namespace stays held until every failed image in it is released', () => {
   const s = new ImageState(newPath())
-  s.hold(['ruoka', 'leo-cal'], NGINX, 'r1', 'charts#1 failed to roll out', 'r0')
-  s.hold(['ruoka'], 'wodby/vinyl', 'r2', 'charts#2 failed to roll out', 'r0')
+  s.hold(['ruoka', 'leo-cal'], NGINX, 'r1', 'charts#1 failed to roll out')
+  s.hold(['ruoka'], 'wodby/vinyl', 'r2', 'charts#2 failed to roll out')
   const vinyl = hold('ruoka', { image: 'wodby/vinyl', ref: 'r2', why: 'charts#2 failed to roll out' })
   assert.deepEqual(s.held(['ruoka']), [hold('ruoka'), vinyl])
   assert.deepEqual(s.holds(), [hold('leo-cal'), hold('ruoka'), vinyl])
   s.release('ruoka', NGINX)
   assert.deepEqual(s.held(['ruoka']), [vinyl])
   assert.deepEqual(s.held(['leo-cal']), [hold('leo-cal')])
-  s.hold(['leo-cal'], NGINX, 'r3', 'again', 'r0')
+  s.hold(['leo-cal'], NGINX, 'r3', 'again')
   assert.deepEqual(s.held(['leo-cal']), [hold('leo-cal', { ref: 'r3', why: 'again' })])
   s.close()
 })
 
 test('a hold over several namespaces is written whole or not at all', () => {
   const s = new ImageState(newPath())
-  assert.throws(() => s.hold(['ruoka', null as any], NGINX, 'r1', 'why', 'r0'))
+  assert.throws(() => s.hold(['ruoka', null as any], NGINX, 'r1', 'why'))
   assert.deepEqual(s.holds(), [])
-  s.hold(['leo-cal'], NGINX, 'r1', 'why', 'r0') // no transaction is left open
+  s.hold(['leo-cal'], NGINX, 'r1', 'why') // no transaction is left open
   assert.equal(s.holds().length, 1)
   s.close()
 })
