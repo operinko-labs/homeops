@@ -374,8 +374,9 @@ Operational facts learned while building this module that aren't obvious from th
   - **Bouncer key:** `edge_crowdsec_bouncer_key` in SOPS; `apply-edge` re-registers it
     whenever LAPI rejects it. LXC 120 has 1 GiB for this.
 - **Forgejo's `robots.txt`** (`forge/config/forgejo-robots.txt`, applied by
-  `apply-forgejo`) shuts out AI-training crawlers and otherwise repeats Forgejo's
-  built-in rules.
+  `apply-forgejo`) shuts out AI-training crawlers and leaves the others only the front
+  page of each public repo, with its README. It is a request: crawlers that ignore it need a block
+  (Meta's is in `vps/config/haproxy.cfg`).
 - **lego's zone lookups use Quad9 on port 9953.** LAN `:53` is DNAT'd to
   Technitium, whose internal `dns.vaderrp.com` zone would make lego look for a
   Cloudflare zone that does not exist; propagation is a fixed 90s wait for the same
