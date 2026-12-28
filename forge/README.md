@@ -239,7 +239,7 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   - A pull request that main has overtaken (another chart release took its version) the bot closes itself, and opens a new
     one. One that a person closed while it was current counts as declined: its CVEs are left alone for 30 days.
   - A Composer advisory that site-overview reports and the bot's own `composer audit` doesn't is named once, as a likely
-    false positive in site-overview.
+    false positive in site-overview, if the site runs the same `composer.lock` as `main`; otherwise only the job log has it.
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
 - **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:

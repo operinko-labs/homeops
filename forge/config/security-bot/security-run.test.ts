@@ -908,7 +908,14 @@ function overview(reported: string[], opts: Parameters<typeof world>[0] = {}) {
       { site: 'leo_cal', source: 'dependencies', last_success: iso(w.now() - (o.stale ? 86400_000 : 0)), interval: 3600 }],
     unscanned: [],
   })
-  return Object.assign(w, o, { o })
+  // The site runs the commit that main has, unless a test says otherwise.
+  const locks: Record<string, string> = { main: '{}', abc1234: '{}' }
+  w.deps.images.siteImage = () => 'harbor.vaderrp.com/operinko-labs/leo_cal:main-1798470571-sha-abc1234'
+  w.deps.forgejo.file = async (_repo, path, ref) => {
+    if (path !== 'composer.lock' || !(ref in locks)) throw new Error(`Forgejo refused the file ${path}: HTTP 404`)
+    return locks[ref]
+  }
+  return Object.assign(w, o, { o, locks })
 }
 const nextDay = (w: { now(): number; setTime(ms: number): void }) => w.setTime(w.now() + 86400_000)
 
@@ -985,4 +992,24 @@ test('a pull request the bot opens records every package it moves', async () => 
   const w = world()
   await run('scan', w.deps)
   assert.deepEqual(w.prs()[0].packages, ['a/b'])
+})
+
+test('an advisory is called a false positive only when the site runs the lock file that was audited', async () => {
+  const cases: [string, (w: ReturnType<typeof overview>) => void, number][] = [
+    ['the same lock file', () => {}, 1],
+    ['another lock file', w => { w.locks.abc1234 = '{"packages":[]}' }, 0],
+    ['an unreadable one', w => { delete w.locks.abc1234 }, 0],
+    ['a tag without a commit', w => { w.deps.images.siteImage = () => 'harbor.vaderrp.com/operinko-labs/leo_cal:latest' }, 0],
+    ['no answer from the cluster', w => { w.deps.images.siteImage = () => { throw new Error('kubectl failed') } }, 0],
+  ]
+  for (const [name, change, told] of cases) {
+    const w = overview(['a/b PKSA-9'])
+    const lines: string[] = []
+    w.deps.log = line => { lines.push(line) }
+    change(w)
+    const report = await run('scan', w.deps)
+    assert.equal(report.flagged.length, told, name)
+    assert.deepEqual(report.errors, [], name)
+    assert.match(lines.join('\n'), /site-overview reports PKSA-9 in a\/b/, name)
+  }
 })

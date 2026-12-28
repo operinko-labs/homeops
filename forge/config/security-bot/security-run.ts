@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { keyOf, type Advisory } from './audit.ts'
 import { movesOf, prBodyOf, prTitleOf, roundBrief, scanBrief } from './brief.ts'
 import { forgejo } from './forgejo.ts'
-import { blockedBy, imagePass, messageOf, type ImageCtx, type ImageDeps, type ImageForge } from './image-run.ts'
+import { blockedBy, imagePass, messageOf, rereadMarks, type ImageCtx, type ImageDeps, type ImageForge } from './image-run.ts'
 import { imageReport, imageScan } from './image-scan.ts'
 import { ImageState } from './image-state.ts'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
@@ -103,12 +103,13 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     deps.log('another run holds the lock')
     return report
   }
-  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
+  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], notMerged: new Set(), audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
   try {
     await deps.hc('/start')
     if (!ctx.dry) {
       try { deps.cleanup() } catch (e) { problem(ctx, 'cleanup', e) }
     }
+    if (ctx.dry) await rereadMarks(ctx)
     let more = await pass(ctx)
     if (mode !== 'advance') await scan(ctx)
     // Every run does the images: they cost no model time, and Monday's builds are to go out the same day.
@@ -285,8 +286,11 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli'
     // error, retried next run.
     const status = /HTTP (4\d\d)\b/.exec(messageOf(e))?.[1]
     if (!status) throw e
-    if (rec.mergeRefusedFor === headSha) ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
-    else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+    // A refusal is a clear answer, so the mark goes; flag() saves the record without it too.
+    if (rec.mergeRefusedFor === headSha) {
+      deps.seen.savePr(rec)
+      ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
+    } else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
     return false
   }
   const mergedSha = await deps.forgejo.pull(repo, rec.number).then(p => p.mergeSha, () => null)

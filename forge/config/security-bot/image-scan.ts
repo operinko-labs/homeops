@@ -44,7 +44,7 @@ export async function imageScan(ctx: ImageCtx): Promise<void> {
   let read: ReturnType<typeof parseFindings>
   try {
     const json = await deps.images.findings()
-    try { checkComposer(ctx, json) } catch (e) { ctx.problem("site-overview's Composer findings", e) }
+    try { await checkComposer(ctx, json) } catch (e) { ctx.problem("site-overview's Composer findings", e) }
     read = parseFindings(json, sites, deps.now())
   } catch (e) {
     ctx.problem("site-overview's findings", e)

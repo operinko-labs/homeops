@@ -9,7 +9,7 @@ import { HARBOR, PINS, pathsOf, pinDiffProblem, refIn, type Pin } from './pins.t
 import { healthyOn, imageRolloutOf, runsImage, tagOf } from './rollout.ts'
 import { prActionOf, viewOf } from './rules.ts'
 import type { Scan } from './scan.ts'
-import { AGY, BOT, OLLI, type Site } from './sites.ts'
+import { AGY, BOT, OLLI, OWNER, type Site } from './sites.ts'
 import type { SeenLog } from './state.ts'
 import { FORGEJO } from './workspace.ts'
 
@@ -47,6 +47,7 @@ export interface ImageCtx {
   told: { key: string; what: string }[] // to be marked once the summary is out
   open: Set<string> // the keys of everything still open, and which keys that speaks for
   covers: ((key: string) => boolean)[]
+  notMerged: Set<string> // in a dry run: pull requests marked as merging that were read again and are still open
   audits: Map<string, Advisory[]> // by site, the Composer audits of main that this run's scan made
   outcomes: { label: string; id: string; keys: string[]; sites: string[]; outcome: Outcome }[]
   deps: { sites: Site[]; forgejo: ImageForge; seen: SeenLog; images: ImageDeps; now(): Date; log(line: string): void; rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' }
@@ -84,17 +85,31 @@ export function blockedBy(ctx: ImageCtx, namespaces: string[], asking: 'image' |
   const { state } = ctx.deps.images
   const [hold] = state.held(namespaces)
   if (hold) return { why: `${hold.namespace}, which is on hold`, soon: false }
-  for (const rec of asking === 'image' ? [...ctx.deps.seen.merging(), ...ctx.deps.seen.unverifiedMerges()] : []) {
+  const marked = <T>(recs: T[], name: (rec: T) => string) => recs.filter(r => !ctx.notMerged.has(name(r)))
+  for (const rec of asking === 'image' ? [...marked(ctx.deps.seen.merging(), r => `${r.site}#${r.number}`), ...ctx.deps.seen.unverifiedMerges()] : []) {
     const site = ctx.deps.sites.find(s => s.repo === rec.site)
     if (site && namespaces.includes(site.namespace)) return { why: `the rollout of ${rec.site}#${rec.number}`, soon: true }
   }
-  for (const rec of [...state.merging(), ...state.unverified()]) {
+  for (const rec of [...marked(state.merging(), nameOf), ...state.unverified()]) {
     if (reachOf(ctx, pinOf(rec)).some(n => namespaces.includes(n))) return { why: `the rollout of ${nameOf(rec)}`, soon: true }
   }
   for (const r of state.rebuilds()) {
     if ((r.state === 'started' || r.state === 'built') && reachOf(ctx, pinOf(r)).some(n => namespaces.includes(n))) return { why: `the rebuild of ${r.pin}`, soon: true }
   }
   return null
+}
+
+/**
+ * A dry run can't clear the mark of a merge that didn't land, so it finds those first: otherwise it would name blockers,
+ * a pull request itself among them, that a real run doesn't have.
+ */
+export async function rereadMarks(ctx: ImageCtx): Promise<void> {
+  const { seen, images: { state }, forgejo } = ctx.deps
+  for (const rec of [...state.merging(), ...seen.merging().map(r => ({ repo: `${OWNER}/${r.site}`, number: r.number }))]) {
+    try {
+      if ((await forgejo.pull(rec.repo, rec.number)).state === 'open') ctx.notMerged.add(nameOf(rec))
+    } catch (e) { ctx.problem(nameOf(rec), e) }
+  }
 }
 
 /** Moves every open image pull request and rebuild on, and checks rollouts. True when another round is worth it. */
@@ -266,8 +281,11 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   } catch (e) {
     const status = refusalOf(e)
     if (status) {
-      if (rec.mergeRefusedFor === pull.headSha) ctx.waiting.push(`${name} (on Olli: Forgejo refused the merge again, HTTP ${status})`)
-      else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+      // A refusal is a clear answer, so the mark goes; flag() saves the record without it too.
+      if (rec.mergeRefusedFor === pull.headSha) {
+        state.savePr(ready)
+        ctx.waiting.push(`${name} (on Olli: Forgejo refused the merge again, HTTP ${status})`)
+      } else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
       return false
     }
     if ((await deps.forgejo.pull(rec.repo, rec.number).catch(() => null))?.state !== 'merged') throw e
@@ -399,9 +417,12 @@ function judge(state: State, since: string, failedSince: string | undefined, bud
   return now.getTime() - Date.parse(since) > budget.ms ? { verdict: 'failed', why: `is not rolled out after ${budget.text}` } : { verdict: 'pending' }
 }
 
+/** The short commit a site image's tag names, if it does. */
+export const commitOf = (tag: string): string | undefined => /(?:^|-)sha-([0-9a-f]{7})(?:-\d+)?$/.exec(tag)?.[1]
+
 /** How a site's rollout of the image it names now is going. */
 function siteState(ctx: ImageCtx, site: Site, tag: string): State {
-  const sha = /(?:^|-)sha-([0-9a-f]{7})(?:-\d+)?$/.exec(tag)?.[1]
+  const sha = commitOf(tag)
   return sha ? ctx.deps.rollout(site, sha) : 'pending'
 }
 

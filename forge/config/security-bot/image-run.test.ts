@@ -545,6 +545,81 @@ test('a Composer merge nobody could record holds an image merge back until its p
   assert.match(report.waiting.join('\n'), /charts#70 \(approved; waits for/)
 })
 
+/** Forgejo refuses every merge in this repository, for a conflict say. */
+function refuseMerges(w: World, repo: string) {
+  const { merge } = w.deps.forgejo, refused = { times: 0 }
+  w.deps.forgejo.merge = async (r, n, head) => {
+    if (r !== repo) return merge(r, n, head)
+    refused.times++
+    throw new Error('Forgejo refused the merge: HTTP 409')
+  }
+  return refused
+}
+
+test('an image merge Forgejo keeps refusing does not hold the Composer lane back', async () => {
+  const w = await opened()
+  w.approve(CHARTS, 70, 'APPROVED', 'ollie-admin')
+  refuseMerges(w, CHARTS)
+  await run('advance', w.deps)
+  w.later(DAY)
+  assert.match((await run('advance', w.deps)).waiting.join('\n'), /charts#70 \(on Olli: Forgejo refused the merge again/)
+  assert.deepEqual(w.state.merging(), [])
+  composerReady(w)
+  w.later(DAY)
+  await run('advance', w.deps)
+  assert.equal(w.at(LEO, 7).state, 'merged')
+})
+
+test('a Composer merge Forgejo keeps refusing does not hold the image lane back', async () => {
+  const w = await opened()
+  composerReady(w)
+  w.approve(LEO, 7, 'APPROVED', 'ollie-admin')
+  const refused = refuseMerges(w, LEO)
+  await run('advance', w.deps)
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.ok(refused.times > 1, `refused ${refused.times} times`) // the polls ask again, as Olli's approval stands
+  w.approve(CHARTS, 70)
+  w.later(DAY)
+  await run('advance', w.deps)
+  assert.deepEqual(w.seen.merging(), [])
+  assert.equal(w.at(CHARTS, 70).state, 'merged')
+})
+
+test('a dry run looks again at a merge with a lost answer before it calls it a blocker', async () => {
+  const merging = iso(T0)
+  // The pull request's own mark.
+  const w = await opened()
+  w.approve(CHARTS, 70)
+  w.state.savePr({ ...w.state.openPr(CHARTS)!, merging })
+  assert.match((await run('dry-run', w.deps)).merged.join('\n'), /charts#70 \(would merge/)
+  assert.equal(w.state.merging().length, 1) // and writes nothing
+
+  // The other lane's, both ways: neither merge landed.
+  const x = await opened()
+  composerReady(x)
+  x.state.savePr({ ...x.state.openPr(CHARTS)!, merging })
+  assert.match((await run('dry-run', x.deps)).merged.join('\n'), /leo_cal#7 \(would merge/)
+  const y = await opened()
+  composerReady(y)
+  y.at(LEO, 7).reviews = []
+  y.seen.savePr({ ...y.seen.openPr('leo_cal')!, merging })
+  y.approve(CHARTS, 70)
+  assert.match((await run('dry-run', y.deps)).merged.join('\n'), /charts#70 \(would merge/)
+
+  // One that did land still blocks, and so does one that can't be read.
+  for (const readable of [true, false]) {
+    const z = await opened()
+    composerReady(z)
+    z.state.savePr({ ...z.state.openPr(CHARTS)!, merging })
+    z.at(CHARTS, 70).state = 'merged'
+    const { pull } = z.deps.forgejo
+    if (!readable) z.deps.forgejo.pull = async (repo, n) => { if (repo === CHARTS) throw new Error('fetch failed'); return pull(repo, n) }
+    const report = await run('dry-run', z.deps)
+    assert.match(report.waiting.join('\n'), /leo_cal#7 \(approved; waits for the rollout of charts#70/)
+    assert.deepEqual(z.writes(), [])
+  }
+})
+
 test('a merge that did not land leaves nothing blocked once the pull request was read again', async () => {
   const w = await opened()
   w.approve(CHARTS, 70)
