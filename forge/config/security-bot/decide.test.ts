@@ -11,7 +11,7 @@ const A = 'CVE-2026-38754', B = 'CVE-2026-124747', C = 'CVE-2026-999999'
 // One deployed CVE, still in the pinned image, and nothing that helps.
 const step = (over: Partial<Facts> = {}) => decide({
   deployed: new Set([A]), pinned: new Set([`busybox|${A}`]), candidate: null, next: NEXT, rebuildable: false,
-  lastRebuild: null, builtElsewhere: false, fixedUpstream: true, newerBranch: null, langOnly: false, ...over,
+  lastRebuild: null, builtElsewhere: false, fixedUpstream: true, newerBranch: null, langOnly: false, rebuildsTried: 0, ...over,
 }, NOW)
 const why = (s: ReturnType<typeof step>) => ('why' in s ? s.why : '')
 
@@ -35,7 +35,6 @@ test('a candidate that clears one but adds one goes to Olli, naming the new CVE'
   const s = step({ candidate: new Set([`openssl|${C}`]), rebuildable: true })
   assert.equal(s.do, 'ask-olli')
   assert.match(why(s), new RegExp(`${C} in openssl`))
-  assert.ok(why(s).includes(NEXT))
 })
 
 test('what the pinned image already has is not added, reported or not', () => {
@@ -93,18 +92,56 @@ test("a CVE in an app's own packages waits for lock-file support", () => {
   assert.deepEqual(step({ langOnly: true, newerBranch: '9.2' }), { do: 'ask-olli', why: 'waiting for lock-file support' })
 })
 
-test("a CVE in an app's own packages is not rebuilt, nor taken for a slow rollout", () => {
+test("a CVE in an app's own packages is not rebuilt", () => {
   const expected = { do: 'ask-olli', why: 'waiting for lock-file support' }
   assert.deepEqual(step({ langOnly: true, rebuildable: true }), expected)
   assert.deepEqual(step({ langOnly: true, rebuildable: true, lastRebuild: ago(HOUR) }), expected)
-  assert.deepEqual(step({ langOnly: true, pinned: new Set() }), expected)
-  assert.deepEqual(step({ langOnly: true, pinned: new Set(), builtElsewhere: true }), expected)
+  assert.deepEqual(step({ langOnly: true, rebuildable: true, pinned: new Set() }), expected)
+  assert.deepEqual(step({ langOnly: true, rebuildable: true, pinned: new Set(), builtElsewhere: true }), expected)
+})
+
+test("a CVE in an app's own packages that is gone from the pin waits for the rollout", () => {
+  assert.equal(step({ langOnly: true, pinned: new Set() }).do, 'wait')
+  assert.equal(step({ langOnly: true, pinned: new Set(), builtElsewhere: true }).do, 'wait')
+})
+
+test('after two rebuilds that changed nothing, Olli hears of it', () => {
+  const tried = { rebuildable: true, rebuildsTried: 2 }
+  assert.equal(step({ ...tried, rebuildsTried: 1 }).do, 'rebuild')
+  const s = step(tried)
+  assert.equal(s.do, 'ask-olli')
+  assert.match(why(s), /rebuilding did not clear it/)
+  // Not worth another day's wait either, and the reason stays the same.
+  assert.deepEqual(step({ ...tried, lastRebuild: ago(HOUR) }), s)
+  assert.deepEqual(step({ ...tried, rebuildsTried: 3 }), s)
+  assert.deepEqual(step({ ...tried, rebuildable: false }), s)
+})
+
+test('after two rebuilds the later rules still come first', () => {
+  const tried = { rebuildable: true, rebuildsTried: 2 }
+  assert.equal(step({ ...tried, builtElsewhere: true }).do, 'wait')
+  assert.match(why(step({ ...tried, newerBranch: '8.6.1-fpm-alpine' })), /8\.6/)
+  assert.deepEqual(step({ ...tried, fixedUpstream: false }), { do: 'no-fix' })
+})
+
+test('a reason reads the same from run to run', () => {
+  const later = (tag: string, digit: string) => `${tag}@sha256:${digit.repeat(64)}`
+  const adds = { candidate: new Set([`openssl|${C}`]) }
+  assert.deepEqual(step({ ...adds, next: later('alpine-202701040300', 'c') }), step({ ...adds, next: later('alpine-202701110300', 'd') }))
+  assert.deepEqual(step({ rebuildable: true, lastRebuild: ago(HOUR) }), step({ rebuildable: true, lastRebuild: ago(2 * HOUR) }))
+  assert.deepEqual(step({ newerBranch: '8.6.1-fpm-alpine' }), step({ newerBranch: '8.6.2-fpm-alpine' }))
+})
+
+test('facts that make no sense throw', () => {
+  assert.throws(() => step({ deployed: new Set() }), /deployed/)
+  assert.throws(() => step({ rebuildable: true, lastRebuild: 'yesterday' }), /lastRebuild/)
 })
 
 test('a newer branch goes to Olli by name', () => {
   const s = step({ newerBranch: '8.6.1-fpm-alpine' })
   assert.equal(s.do, 'ask-olli')
-  assert.match(why(s), /8\.6\.1-fpm-alpine/)
+  assert.match(why(s), /: 8\.6$/)
+  assert.match(why(step({ newerBranch: 'v4.9.0' })), /: v4\.9$/)
 })
 
 test('nothing that helps is no fix', () => {

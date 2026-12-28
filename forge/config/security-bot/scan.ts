@@ -1,10 +1,12 @@
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 
 /**
  * An image's fixable High and Critical findings. Members are `package|id`, one for each id a finding goes by, so a
  * finding that site-overview knows by its GHSA id matches one that Trivy files under the CVE.
  */
 export interface Scan { os: Set<string>; lang: Set<string>; env: Record<string, string> }
+
+interface Spawner { spawnSync: typeof spawnSync }
 
 // Ids that name one vulnerability. A distribution's own (DSA, RHSA) covers several, so it's no alias.
 const ALIAS = /^(CVE|GHSA|GO)-/
@@ -22,7 +24,12 @@ const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
  * package database is gone. That isn't proof of a clean image, so a report that lists no OS packages throws.
  */
 export function parseTrivy(json: string): Scan {
-  const doc = JSON.parse(json)
+  let doc: any
+  try {
+    doc = JSON.parse(json)
+  } catch {
+    throw new Error('Trivy output: not JSON') // the parser's own message quotes the text
+  }
   check(doc?.SchemaVersion === 2, 'unknown schema')
   const results: any[] = doc.Results ?? []
   check(Array.isArray(results), 'bad results')
@@ -43,25 +50,48 @@ export function parseTrivy(json: string): Scan {
   }
 
   const env: string[] = doc.Metadata?.ImageConfig?.config?.Env ?? []
-  scan.env = Object.fromEntries(env.map((e) => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)]))
+  scan.env = Object.fromEntries(env.map((e) => {
+    const [name, ...value] = e.split('=')
+    return [name, value.join('=')]
+  }))
   return scan
 }
 
-function trivy(args: string[]): string {
-  return execFileSync('trivy', args, { timeout: 10 * 60_000, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' })
+const TIMEOUT_MIN = 10
+
+// For an OS or a version it doesn't know, Trivy may have no advisories: it then reports no vulnerabilities, and this
+// warning is the only sign. Texts of 0.77.0: check them when Trivy is updated. The version list is built into Trivy, so
+// it can lag behind the database. Alpine is matched by its package repository, so one of another release counts too.
+// An OS past its end of life has another text, and is fine.
+const UNKNOWN_OS = /This OS version is not on the EOL list|Unsupported os|Mixing Alpine versions is unsupported/
+
+/** Runs Trivy and returns its report. Errors leave out what Trivy wrote. */
+function trivy(ref: string, cp: Spawner): string {
+  const r = cp.spawnSync('trivy', [
+    'image', '--timeout', `${TIMEOUT_MIN}m`, '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', '--platform', 'linux/amd64', ref,
+  ], {
+    cwd: '/', // away from any .trivyignore or trivy.yaml
+    timeout: TIMEOUT_MIN * 60_000, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8',
+  })
+  if (r.error) throw new Error(`Trivy failed: ${(r.error as NodeJS.ErrnoException).code}`)
+  if (r.status !== 0) throw new Error(`Trivy failed: ${r.signal ?? `exit code ${r.status}`}`)
+  if (UNKNOWN_OS.test(r.stderr)) throw new Error("Trivy doesn't know the image's OS or its version")
+  // Without its log, that warning could be missing too.
+  if (!r.stderr.includes('Detected OS')) throw new Error("Trivy didn't log which OS it detected")
+  return r.stdout
 }
 
 const scans = new Map<string, Scan>()
 
-/** Scans an image, once per run and reference. Throws when the scan fails or can't be read. `run` is for tests. */
-export function scanImage(ref: string, run: (args: string[]) => string = trivy): Scan {
+/** Scans an image, once per run and reference. Throws when the scan fails or can't be trusted. */
+export function scanImage(ref: string, cp: Spawner = { spawnSync }): Scan {
   if (!REF.test(ref)) throw new Error(`bad image reference ${JSON.stringify(ref)}`)
   let scan = scans.get(ref)
   if (!scan) {
     try {
-      scan = parseTrivy(run(['image', '--quiet', '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', '--platform', 'linux/amd64', ref]))
+      scan = parseTrivy(trivy(ref, cp))
     } catch (e) {
-      throw new Error(`scan of ${ref}: ${(e as Error).message}`, { cause: e })
+      throw new Error(`scan of ${ref}: ${(e as Error).message}`)
     }
     scans.set(ref, scan)
   }

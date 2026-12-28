@@ -52,6 +52,7 @@ test('a result without vulnerabilities is a clean scan', () => {
 test("the image's environment comes along, split at the first =", () => {
   assert.equal(parseTrivy(OLD).env.NGINX_VERSION, '1.31.10')
   assert.equal(parseTrivy(edited((d) => { d.Metadata.ImageConfig.config.Env = ['A=b=c', 'EMPTY='] })).env.A, 'b=c')
+  assert.deepEqual(parseTrivy(edited((d) => { d.Metadata.ImageConfig.config.Env = ['BARE', 'A=b'] })).env, { BARE: '', A: 'b' })
   assert.deepEqual(parseTrivy(edited((d) => { delete d.Metadata.ImageConfig.config.Env })).env, {})
 })
 
@@ -71,25 +72,71 @@ test('output that is not a Trivy image report throws', () => {
   assert.throws(() => parseTrivy(edited((d) => { d.Results.push({ Class: 'new-class', Vulnerabilities: [{ VulnerabilityID: 'CVE-1', PkgName: 'x' }] }) })), /new-class/)
 })
 
+// Trivy's own log lines, from runs of 0.77.0.
+const DETECTED = '2026-12-28T16:33:04Z\tINFO\tDetected OS\tfamily="alpine" version="3.24.4"\n'
+const trivy = (over: any = {}) => {
+  const calls: any[][] = []
+  const spawnSync: any = (...a: any[]) => { calls.push(a); return { status: 0, signal: null, stdout: OLD, stderr: DETECTED, ...over } }
+  return { calls, spawnSync }
+}
+
 test('scanImage runs Trivy once per reference', () => {
-  const calls: string[][] = []
-  const run = (args: string[]) => { calls.push(args); return OLD }
+  const cp = trivy()
   const ref = 'harbor.vaderrp.com/operinko-labs/nginx-brotli:once@sha256:' + 'a'.repeat(64)
-  assert.equal(scanImage(ref, run).os.size, 4)
-  scanImage(ref, run)
-  assert.deepEqual(calls, [['image', '--quiet', '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', '--platform', 'linux/amd64', ref]])
-  scanImage('wodby/vinyl:9.1', run)
-  assert.equal(calls.length, 2)
+  assert.equal(scanImage(ref, cp).os.size, 4)
+  scanImage(ref, cp)
+  assert.equal(cp.calls.length, 1)
+  const [cmd, args, options] = cp.calls[0]
+  assert.equal(cmd, 'trivy')
+  assert.deepEqual(args, ['image', '--timeout', '10m', '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', '--platform', 'linux/amd64', ref])
+  assert.equal(options.timeout, 10 * 60_000)
+  // Trivy reads .trivyignore and trivy.yaml from its working directory.
+  assert.equal(options.cwd, '/')
+  scanImage('wodby/vinyl:9.1', cp)
+  assert.equal(cp.calls.length, 2)
+})
+
+test('an OS that Trivy says it does not know throws', () => {
+  for (const line of [
+    'WARN\tThis OS version is not on the EOL list\tfamily="alpine" version="3.99"',
+    'WARN\tUnsupported os\tfamily="fedora"',
+    'WARN\t[alpine] Mixing Alpine versions is unsupported\tos="3.24" repository="3.99"',
+  ]) assert.throws(() => scanImage('unknown-os:1', trivy({ stderr: `${DETECTED}2026-12-28T16:33:04Z\t${line}\n` })), /unknown-os:1: .*OS/, line)
+})
+
+test('an OS past its end of life is still scanned', () => {
+  const stderr = DETECTED + 'WARN\tThis OS version is no longer supported by the distribution\tfamily="alpine" version="3.19.1"\nWARN\tThe vulnerability detection may be insufficient because security updates are not provided\n'
+  assert.equal(scanImage('old-os:1', trivy({ stdout: fixture('node-22.0.0-alpine'), stderr })).os.size, 1)
+})
+
+test('a silent Trivy throws: it could be hiding that warning', () => {
+  assert.throws(() => scanImage('silent:1', trivy({ stderr: '' })), /silent:1: .*OS/)
 })
 
 test('a failed or unreadable scan throws, names the image and is not remembered', () => {
-  assert.throws(() => scanImage('broken:1', () => { throw new Error('exit 1') }), /broken:1: exit 1/)
-  assert.throws(() => scanImage('broken:1', () => ''), /broken:1: /)
-  assert.equal(scanImage('broken:1', () => OLD).os.size, 4)
+  const failures: [any, RegExp][] = [
+    [{ status: 1, stdout: '' }, /broken:1: .*exit code 1/],
+    [{ status: 1 }, /exit code 1/], // even with a readable report
+    [{ status: null, signal: 'SIGTERM', stdout: '', error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }) }, /ETIMEDOUT/],
+    [{ status: null, stdout: null, stderr: null, error: Object.assign(new Error('x'), { code: 'ENOENT' }) }, /ENOENT/],
+    [{ status: null, signal: 'SIGKILL', stdout: '' }, /SIGKILL/],
+    [{ stdout: '' }, /broken:1: .*not JSON/],
+  ]
+  for (const [over, message] of failures) assert.throws(() => scanImage('broken:1', trivy(over)), message)
+  assert.equal(scanImage('broken:1', trivy()).os.size, 4)
+})
+
+test("no error carries Trivy's own output", () => {
+  for (const over of [{ status: 1 }, { stdout: 'SECRET' }, {}]) {
+    const stderr = DETECTED + 'WARN\tUnsupported os\tSECRET\n'
+    assert.throws(() => scanImage('leaky:1', trivy({ stderr, ...over })), (e: any) => !/SECRET/.test(e.message + JSON.stringify(e) + String(e.cause)))
+  }
 })
 
 test('a reference that Trivy could read as an option, or that is no reference, never reaches it', () => {
   for (const ref of ['', '-', '--input=/etc/passwd', '-c:1', ' nginx:1', 'nginx:1 --input x', 'nginx:1\n-c']) {
-    assert.throws(() => scanImage(ref, () => assert.fail('Trivy ran')), /bad image reference/, ref)
+    const cp = trivy()
+    assert.throws(() => scanImage(ref, cp), /bad image reference/, ref)
+    assert.equal(cp.calls.length, 0)
   }
 })
