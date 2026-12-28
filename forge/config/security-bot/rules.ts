@@ -9,7 +9,8 @@ export interface PrView {
   check: 'success' | 'failure' | 'error' | 'pending' | 'missing'
   reviews: ReviewView[]; comments: CommentView[]
   flagged: boolean; fixRounds: number; agyRerequestedFor: string | null; now: string
-  gate: Gate
+  base: string // the branch the PR merges into
+  gate: Gate // main's
   olliNoFix?: string | null // submittedAt of the Olli changes request whose fix round found no fix
 }
 export type PrAction =
@@ -46,9 +47,17 @@ function approvedWaiting(v: PrView): PrAction {
 
 const NO_CHECKS: PrAction = { kind: 'flag', reason: "main has no required checks, so the bot won't merge this: please review it and merge it by hand." }
 
+// Anyone but the bot, agy and Olli. Konflate comments on every homeops PR, so its comments don't count; a review by it does.
+const strangerActed = (v: PrView) =>
+  v.comments.some(c => ![BOT, AGY, OLLI, KONFLATE].includes(c.user)) ||
+  v.reviews.some(r => ![BOT, AGY, OLLI].includes(r.user) && r.state !== 'REQUEST_REVIEW')
+
 export function prActionOf(v: PrView): PrAction {
   if (v.state === 'closed') return { kind: 'closed' }
   if (v.state === 'merged') return { kind: 'merged' }
+
+  // The gate is main's, so it says nothing about a merge into another branch: not even Olli's approval merges there.
+  if (v.base !== 'main') return v.flagged ? { kind: 'wait' } : { kind: 'flag', reason: "The PR's base isn't main, so the bot won't merge it: please set the base back to main, or close it." }
 
   // Olli decides, even on a head the bot didn't push or a PR already flagged.
   const olli = latestOnHead(v, OLLI, ['APPROVED', 'REQUEST_CHANGES'])
@@ -70,7 +79,7 @@ export function prActionOf(v: PrView): PrAction {
   if (!v.gate.agy) return { kind: 'flag', reason: 'The repository has no agy review workflow, so this merges only on your approval.' }
 
   if (v.headSha !== v.pushedHead) return { kind: 'flag', reason: "The branch has a commit the bot didn't push (its head differs from the one the bot pushed)." }
-  if (v.comments.some(c => c.user !== BOT && c.user !== AGY && c.user !== OLLI && c.user !== KONFLATE)) return { kind: 'flag', reason: 'Someone else commented on the PR.' }
+  if (strangerActed(v)) return { kind: 'flag', reason: 'Someone else commented on the PR.' }
 
   if (ciFailed(v)) return ciFix(v)
 

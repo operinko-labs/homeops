@@ -147,11 +147,9 @@ async function pass(ctx: Ctx): Promise<boolean> {
   return (await verify(ctx)) || more
 }
 
-/** What rules.ts sees: foreign reviews count as foreign comments, and the agy notice a re-request answered is old news. */
-function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, reviews: ReviewView[], comments: CommentView[], gate: Gate, check: PrView['check'], now: Date): PrView {
-  const known = new Set([BOT, AGY, OLLI])
-  const foreign = reviews.filter(r => !known.has(r.user) && r.state !== 'REQUEST_REVIEW').map(r => ({ user: r.user, body: r.body, createdAt: r.submittedAt }))
-  let all: CommentView[] = [...comments, ...foreign]
+/** What rules.ts sees: the agy notice a re-request answered is old news. */
+function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string; base: string }, reviews: ReviewView[], comments: CommentView[], gate: Gate, check: PrView['check'], now: Date): PrView {
+  let all = comments
   if (rec.agyRerequestedFor === pull.headSha) {
     const answered = all
       .filter(c => c.user === AGY && Date.parse(c.createdAt) > Date.parse(rec.pushedAt))
@@ -159,7 +157,7 @@ function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, rev
     all = all.filter(c => c !== answered)
   }
   return {
-    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, gate, check, reviews, comments: all,
+    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, base: pull.base, gate, check, reviews, comments: all,
     flagged: rec.state === 'flagged', fixRounds: rec.fixRounds, agyRerequestedFor: rec.agyRerequestedFor, now: now.toISOString(),
     olliNoFix: rec.olliNoFix ?? null,
   }

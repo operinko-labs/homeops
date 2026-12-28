@@ -21,7 +21,7 @@ const adv = (over: Partial<Advisory> = {}): Advisory => ({ site: 'leo_cal', advi
 const lock = (v: string) => ({ packages: [{ name: 'a/b', version: v }] })
 const WRITES = ['push', 'createPull', 'merge', 'comment', 'requestReview', 'close']
 
-interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
+interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; base?: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
 
 function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string; inline?: Record<number, { path: string; line: number; body: string }[]>; gate?: Gate } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'secrun-'))
@@ -44,7 +44,7 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async openPulls(repo) {
       return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch }))
     },
-    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergeBase: 'a'.repeat(40) } },
+    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergeBase: 'a'.repeat(40), base: p.base ?? 'main' } },
     async reviews(repo, n) { return at(repo, n).reviews },
     async comments(repo, n) { return at(repo, n).comments },
     async reviewComments(_repo, _n, id) { calls.push(['reviewComments', id]); return opts.inline?.[id] ?? [] },
@@ -438,6 +438,29 @@ test('advance, a review by someone else is foreign activity: flag', async () => 
   await run('advance', w.deps)
   assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
   assert.match(w.named('comment')[0][3], /Someone else/)
+})
+
+test("advance, konflate: its comment doesn't hold agy's approval back, its review does", async () => {
+  const approved = review('agy-reviewer', 'APPROVED')
+  const commented = world()
+  commented.openPr({ check: 'success', reviews: [approved], comments: [{ user: 'konflate', body: 'rendered', createdAt: iso(T0 - 1800_000) }] })
+  await run('advance', commented.deps)
+  assert.equal(commented.named('merge').length, 1)
+
+  const reviewed = world()
+  reviewed.openPr({ check: 'success', reviews: [approved, review('konflate', 'REQUEST_CHANGES', 'no')] })
+  await run('advance', reviewed.deps)
+  assert.deepEqual(reviewed.named('merge'), [])
+  assert.equal(reviewed.seen.openPr('leo_cal')!.state, 'flagged')
+})
+
+test("advance: a PR whose base isn't main goes to Olli, not to a merge", async () => {
+  const w = world()
+  w.openPr({ base: 'production', check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [])
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+  assert.match(w.named('comment')[0][3], /isn't main/)
 })
 
 test('advance, fix-round agy: pipeline on the PR head with the round brief, push, agy re-requested, one more round', async () => {

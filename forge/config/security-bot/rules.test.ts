@@ -6,7 +6,7 @@ const NOW = '2026-12-16T12:00:00Z'
 const hoursAgo = (h: number) => new Date(Date.parse(NOW) - h * 3600e3).toISOString()
 const view = (over: Partial<PrView> = {}): PrView => ({
   state: 'open', headSha: 'h1', pushedHead: 'h1', pushedAt: hoursAgo(1), check: 'success',
-  reviews: [], comments: [], flagged: false, fixRounds: 0, agyRerequestedFor: null, now: NOW, gate: { contexts: ['CI'], agy: true }, ...over,
+  reviews: [], comments: [], flagged: false, fixRounds: 0, agyRerequestedFor: null, now: NOW, base: 'main', gate: { contexts: ['CI'], agy: true }, ...over,
 })
 const review = (over: Partial<ReviewView> = {}): ReviewView => ({ id: 1, user: 'agy-reviewer', state: 'APPROVED', commitId: 'h1', body: 'Looks good.', submittedAt: hoursAgo(0.5), dismissed: false, ...over })
 const comment = (over: Partial<CommentView> = {}): CommentView => ({ user: 'agy-reviewer', body: 'could not review', createdAt: hoursAgo(0.5), ...over })
@@ -42,6 +42,22 @@ test('a head the bot did not push flags and says so', () => {
 })
 test('a foreign comment flags', () => assert.equal(kind(view({ comments: [comment({ user: 'someone-else' })] })), 'flag'))
 test('a konflate comment does not flag', () => assert.equal(kind(view({ comments: [comment({ user: 'konflate' })] })), 'wait'))
+test('a review by konflate flags like any other stranger\'s, unlike its comment', () => {
+  for (const user of ['konflate', 'someone-else']) {
+    for (const state of ['REQUEST_CHANGES', 'COMMENT', 'APPROVED'] as const) assert.equal(kind(view({ reviews: [review(), review({ user, state })] })), 'flag', `${user} ${state}`)
+    assert.equal(kind(view({ reviews: [review(), review({ user, state: 'REQUEST_REVIEW' })] })), 'merge')
+  }
+})
+test('a base other than main flags and never merges, whoever approved', () => {
+  for (const user of ['agy-reviewer', 'ollie-admin']) {
+    const v = view({ base: 'production', reviews: [review({ user })] })
+    const a = prActionOf(v)
+    assert.equal(a.kind, 'flag', user)
+    assert.match((a as { reason: string }).reason, /isn't main/)
+    assert.equal(kind({ ...v, flagged: true }), 'wait', user)
+  }
+  assert.equal(kind(view({ base: 'production', state: 'merged' })), 'merged')
+})
 test('an Olli comment does not flag', () => assert.equal(kind(view({ comments: [comment({ user: 'ollie-admin' })] })), 'wait'))
 test('25 h without a verdict flags', () => assert.equal(kind(view({ pushedAt: hoursAgo(25) })), 'flag'))
 test('flagged: Olli approval merges on green, waits otherwise', () => {

@@ -48,6 +48,10 @@ test('a non-2xx throws with the status and no response body', async () => {
   await assert.rejects(api.comment(REPO, 1, 'x'), (e: Error) => /^Forgejo refused the comment: HTTP 403$/.test(e.message) && !e.message.includes('IGNORE'))
 })
 
+test('a refusal carries its status, so nothing has to read it from the text', async () => {
+  await assert.rejects(make([[/./, (() => new Response('', { status: 409 })) as any]]).api.close(REPO, 1), (e: any) => e instanceof Error && e.status === 409)
+})
+
 test('raw URL-encodes the path parts and the ref', async () => {
   const { api, calls } = make([[/./, 'composer.json text']])
   assert.equal(await api.raw(REPO, 'dir/a b.json', 'feat/x y'), 'composer.json text')
@@ -71,10 +75,11 @@ test('openPulls keeps the author’s open PRs and follows pages', async () => {
 })
 
 test('pull reports merged when merged, else the API state', async () => {
-  const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, merge_base: 'b', ...o })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergeBase: 'b' })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergeBase: 'b' })
+  const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, merge_base: 'b', base: { ref: 'main' }, ...o })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergeBase: 'b', base: 'main' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergeBase: 'b', base: 'main' })
   assert.equal((await make([[/./, pr({ state: 'open', merged: false })]]).api.pull(REPO, 1)).state, 'open')
+  assert.equal((await make([[/./, pr({ state: 'open', base: { ref: 'production' } })]]).api.pull(REPO, 1)).base, 'production')
 })
 
 test('reviews maps the fields and follows pagination', async () => {
@@ -248,10 +253,11 @@ test('commitFiles makes one commit on a new branch from main and returns its sha
   })
 })
 
-test('commitFiles refuses main, an existing branch and an answer without a sha', async () => {
+test('commitFiles refuses main, no files, an existing branch and an answer without a sha', async () => {
   const { api, calls } = make([])
   // Forgejo reads an empty new_branch as the default branch.
   for (const branch of ['main', '']) await assert.rejects(api.commitFiles(REPO, branch, 'm', { a: 'b' }), /not a new branch/)
+  await assert.rejects(api.commitFiles(REPO, 'x', 'm', {}), /no files/)
   assert.equal(calls.length, 0)
   await assert.rejects(make([[/./, refuse(422)]]).api.commitFiles(REPO, 'x', 'm', { a: 'b' }), /HTTP 422/)
   await assert.rejects(make([[/./, { commit: null }]]).api.commitFiles(REPO, 'x', 'm', { a: 'b' }), /no commit/)

@@ -13,6 +13,14 @@ const RUN_NOT_DONE = ['unknown', 'waiting', 'blocked', 'running']
 /** A required context as Forgejo matches it: `*` stands for any text. Its other glob characters are taken literally. */
 const contextPattern = (context: string) => new RegExp(`^${context.split('*').map(s => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('.*')}$`, 's')
 
+class Refusal extends Error {
+  status: number
+  constructor(what: string, status: number) {
+    super(`Forgejo refused ${what}: HTTP ${status}`)
+    this.status = status
+  }
+}
+
 /**
  * The bot's Forgejo REST client. A refusal throws status and path only: the response body can echo text an attacker
  * wrote (a PR comment, a branch name) into logs and briefs.
@@ -27,7 +35,7 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
     const headers: Record<string, string> = { Authorization: `token ${token}`, Accept: accept }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     const res = await fetchImpl(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000) })
-    if (!res.ok) throw new Error(`Forgejo refused ${what}: HTTP ${res.status}`)
+    if (!res.ok) throw new Refusal(what, res.status)
     return res
   }
   const getJson = async (path: string, what: string): Promise<unknown> => (await call('GET', path, what)).json()
@@ -54,7 +62,7 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
       try {
         entries = await getJson(`${repoPath(repo)}/contents/${dir}?ref=main`, 'the workflows')
       } catch (e) {
-        if (e instanceof Error && e.message.endsWith(': HTTP 404')) continue
+        if (e instanceof Refusal && e.status === 404) continue
         throw e
       }
       if (!Array.isArray(entries)) throw new Error('Forgejo did not list the workflows')
@@ -99,9 +107,9 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
         .filter(p => p?.user?.login === author)
         .map(p => ({ number: Number(p.number), headSha: String(p.head?.sha), branch: String(p.head?.ref) }))
     },
-    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergeBase: string }> {
+    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergeBase: string; base: string }> {
       const p = (await getJson(`${repoPath(repo)}/pulls/${n}`, 'the pull request')) as any
-      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergeBase: String(p.merge_base ?? '') }
+      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergeBase: String(p.merge_base ?? ''), base: String(p.base?.ref) }
     },
     /** Every path the PR touches. */
     async changedFiles(repo: string, n: number): Promise<string[]> {
@@ -156,6 +164,7 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
      */
     async commitFiles(repo: string, branch: string, message: string, files: Record<string, string>): Promise<string> {
       if (!branch || branch === 'main') throw new Error(`not a new branch: ${branch}`) // Forgejo commits to main for either
+      if (!Object.keys(files).length) throw new Error('no files to commit')
       const res = await call('POST', `${repoPath(repo)}/contents`, 'the commit', {
         branch: 'main', new_branch: branch, message,
         files: Object.entries(files).map(([path, content]) => ({ operation: 'update', path, content: Buffer.from(content).toString('base64') })),
