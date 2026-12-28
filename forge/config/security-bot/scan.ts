@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 /**
  * An image's fixable High and Critical findings. Members are `package|id`, one for each id a finding goes by, so a
@@ -59,27 +62,60 @@ export function parseTrivy(json: string): Scan {
 
 const TIMEOUT_MIN = 10
 
-// For an OS or a version it doesn't know, Trivy may have no advisories: it then reports no vulnerabilities, and this
-// warning is the only sign. Texts of 0.77.0: check them when Trivy is updated. The version list is built into Trivy, so
-// it can lag behind the database. Alpine is matched by its package repository, so one of another release counts too.
-// An OS past its end of life has another text, and is fine.
-const UNKNOWN_OS = /This OS version is not on the EOL list|Unsupported os|Mixing Alpine versions is unsupported/
+const FLAGS = ['--timeout', `${TIMEOUT_MIN}m`, '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed']
 
-/** Runs Trivy and returns its report. Errors leave out what Trivy wrote. */
-function trivy(ref: string, cp: Spawner): string {
-  const r = cp.spawnSync('trivy', [
-    'image', '--timeout', `${TIMEOUT_MIN}m`, '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', '--platform', 'linux/amd64', ref,
-  ], {
+/** Runs Trivy and returns its report and log. Errors leave out what Trivy wrote. */
+function trivy(args: string[], cp: Spawner): { report: string; log: string } {
+  const r = cp.spawnSync('trivy', args, {
     cwd: '/', // away from any .trivyignore or trivy.yaml
     timeout: TIMEOUT_MIN * 60_000, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8',
   })
   if (r.error) throw new Error(`Trivy failed: ${(r.error as NodeJS.ErrnoException).code}`)
   if (r.status !== 0) throw new Error(`Trivy failed: ${r.signal ?? `exit code ${r.status}`}`)
-  if (UNKNOWN_OS.test(r.stderr)) throw new Error("Trivy doesn't know the image's OS or its version")
-  // Without its log, that warning could be missing too.
-  if (!r.stderr.includes('Detected OS')) throw new Error("Trivy didn't log which OS it detected")
-  return r.stdout
+  return { report: r.stdout, log: r.stderr }
 }
+
+// The OS families of the images we pin, and how each writes the version of a package as old as they come.
+const PROBES: Record<string, { type: string; version: string }> = {
+  alpine: { type: 'apk', version: '0.1-r0' },
+  debian: { type: 'deb', version: '0.1-1' },
+  ubuntu: { type: 'deb', version: '0.1-1' },
+}
+
+const probed = new Set<string>()
+
+/**
+ * Throws unless Trivy has advisories for this OS release. Without them it reports no vulnerabilities and succeeds, which
+ * looks like a clean image. So, once per release, it has to find something in an ancient openssl.
+ */
+function probe(family: string, release: string, cp: Spawner): void {
+  const os = `${family} ${release}`
+  if (probed.has(os)) return
+  if (!Object.hasOwn(PROBES, family)) throw new Error(`no way to check that Trivy has data for OS ${os}`)
+  const { type, version } = PROBES[family]
+  const dir = mkdtempSync(join(resolve(tmpdir()), 'trivy-probe-'))
+  let found: number
+  try {
+    const path = join(dir, 'sbom.json')
+    writeFileSync(path, JSON.stringify({
+      bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
+      components: [
+        { type: 'operating-system', name: family, version: release },
+        { type: 'library', name: 'openssl', version, purl: `pkg:${type}/${family}/openssl@${version}` },
+      ],
+    }))
+    found = parseTrivy(trivy(['sbom', ...FLAGS, path], cp).report).os.size
+  } catch (e) {
+    throw new Error(`check that Trivy has data for ${os}: ${(e as Error).message}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  if (found === 0) throw new Error(`Trivy has no data for ${os}`)
+  probed.add(os)
+}
+
+// The release that Trivy looks advisories up by. For Alpine that's the package repository's, if it has one.
+const DETECTING = /\[([a-z-]+)\] Detecting vulnerabilities\.\.\.\s+os_version="([\w.-]+)"(?: repository="([\w.-]*)")?/
 
 const scans = new Map<string, Scan>()
 
@@ -89,7 +125,12 @@ export function scanImage(ref: string, cp: Spawner = { spawnSync }): Scan {
   let scan = scans.get(ref)
   if (!scan) {
     try {
-      scan = parseTrivy(trivy(ref, cp))
+      const { report, log } = trivy(['image', ...FLAGS, '--platform', 'linux/amd64', ref], cp)
+      scan = parseTrivy(report)
+      if (log.includes('Mixing Alpine versions')) throw new Error('the image mixes Alpine releases')
+      const os = DETECTING.exec(log)
+      if (!os) throw new Error("Trivy didn't say which OS release it used")
+      probe(os[1], os[3] || os[2], cp)
     } catch (e) {
       throw new Error(`scan of ${ref}: ${(e as Error).message}`)
     }

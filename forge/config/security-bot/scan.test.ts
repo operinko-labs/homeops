@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { parseTrivy, scanImage } from './scan.ts'
 
 // Trimmed output of Trivy 0.77.0, run with scanImage's own arguments.
@@ -73,11 +74,21 @@ test('output that is not a Trivy image report throws', () => {
 })
 
 // Trivy's own log lines, from runs of 0.77.0.
-const DETECTED = '2026-12-28T16:33:04Z\tINFO\tDetected OS\tfamily="alpine" version="3.24.4"\n'
-const trivy = (over: any = {}) => {
-  const calls: any[][] = []
-  const spawnSync: any = (...a: any[]) => { calls.push(a); return { status: 0, signal: null, stdout: OLD, stderr: DETECTED, ...over } }
-  return { calls, spawnSync }
+const detecting = (os: string, version: string, repository?: string) =>
+  `2026-12-28T16:33:04Z\tINFO\tDetected OS\tfamily="${os}" version="${version}"\n2026-12-28T16:33:04Z\tINFO\t[${os}] Detecting vulnerabilities...\tos_version="${version}"${repository === undefined ? '' : ` repository="${repository}"`} pkg_num=72\n`
+const CLEAN = fixture('nginx-brotli-202612280300')
+
+// `over` answers the image scan, `probeOver` the scan of the probe's SBOM, which gives a finding by default.
+const trivy = (over: any = {}, probeOver: any = {}) => {
+  const calls: any[][] = [], probes: { path: string; sbom: any; args: string[]; options: any }[] = []
+  const answer = { status: 0, signal: null, stdout: OLD, stderr: detecting('alpine', '3.24', '3.24') }
+  const spawnSync: any = (cmd: string, args: string[], options: any) => {
+    if (args[0] !== 'sbom') { calls.push([cmd, args, options]); return { ...answer, ...over } }
+    const path = args.at(-1)!
+    probes.push({ path, sbom: JSON.parse(readFileSync(path, 'utf8')), args, options })
+    return { ...answer, stderr: '', ...probeOver }
+  }
+  return { calls, probes, spawnSync }
 }
 
 test('scanImage runs Trivy once per reference', () => {
@@ -96,21 +107,72 @@ test('scanImage runs Trivy once per reference', () => {
   assert.equal(cp.calls.length, 2)
 })
 
-test('an OS that Trivy says it does not know throws', () => {
-  for (const line of [
-    'WARN\tThis OS version is not on the EOL list\tfamily="alpine" version="3.99"',
-    'WARN\tUnsupported os\tfamily="fedora"',
-    'WARN\t[alpine] Mixing Alpine versions is unsupported\tos="3.24" repository="3.99"',
-  ]) assert.throws(() => scanImage('unknown-os:1', trivy({ stderr: `${DETECTED}2026-12-28T16:33:04Z\t${line}\n` })), /unknown-os:1: .*OS/, line)
+test('an image is accepted once Trivy finds something in an old package of its OS release', () => {
+  const cp = trivy({ stdout: CLEAN, stderr: detecting('alpine', '3.25', '') + 'WARN\tThis OS version is not on the EOL list\tfamily="alpine" version="3.25"\n' })
+  assert.equal(scanImage('probe:1', cp).os.size, 0)
+  assert.equal(cp.probes.length, 1)
+  const { path, sbom, args, options } = cp.probes[0]
+  assert.deepEqual(args, ['sbom', '--timeout', '10m', '--format', 'json', '--severity', 'HIGH,CRITICAL', '--ignore-unfixed', path])
+  assert.equal(options.cwd, '/')
+  assert.equal(sbom.bomFormat, 'CycloneDX')
+  assert.deepEqual(sbom.components.map((c: any) => [c.type, c.name, c.version, c.purl]), [
+    ['operating-system', 'alpine', '3.25', undefined], ['library', 'openssl', '0.1-r0', 'pkg:apk/alpine/openssl@0.1-r0'],
+  ])
+  assert.ok(isAbsolute(path))
+  assert.ok(!existsSync(path))
+  // Once per release, not per image.
+  scanImage('probe:2', cp)
+  assert.equal(cp.probes.length, 1)
+})
+
+test("the probe asks for the release and family that Trivy takes its advisories from", () => {
+  const cases: [string, string, string, string?][] = [
+    ['alpine', 'edge', '3.24', 'edge'], ['debian', '13', '13'], ['ubuntu', '22.04', '22.04'], ['ubuntu', '20.04-ESM', '20.04-ESM'],
+  ]
+  for (const [os, release, version, repository] of cases) {
+    const cp = trivy({ stderr: detecting(os, version, repository) })
+    scanImage(`family-${os}-${release}:1`, cp)
+    const [osComponent, pkg] = cp.probes[0].sbom.components
+    assert.deepEqual([osComponent.name, osComponent.version], [os, release])
+    assert.match(pkg.purl, os === 'alpine' ? /^pkg:apk\/alpine\// : new RegExp(`^pkg:deb/${os}/`))
+  }
+})
+
+test('a release that Trivy has no data for throws, and is asked about again', () => {
+  const cp = trivy({ stdout: CLEAN, stderr: detecting('alpine', '3.99', '3.99') }, { stdout: CLEAN })
+  assert.throws(() => scanImage('no-data:1', cp), /no-data:1: .*no data for alpine 3\.99/)
+  assert.throws(() => scanImage('no-data:1', cp), /no data for alpine 3\.99/)
+  assert.equal(cp.probes.length, 2)
+  assert.ok(cp.probes.every((p) => !existsSync(p.path)))
+})
+
+test('a probe that fails throws and leaves no file', () => {
+  const cp = trivy({ stderr: detecting('alpine', '3.98', '3.98') }, { status: 1, stderr: 'SECRET' })
+  assert.throws(() => scanImage('probe-fails:1', cp), (e: any) => /probe-fails:1: .*alpine 3\.98.*exit code 1/.test(e.message) && !/SECRET/.test(e.message))
+  assert.ok(!existsSync(cp.probes[0].path))
+})
+
+test('an OS that is not probed throws', () => {
+  const cp = trivy({ stderr: detecting('wolfi', '20230201') })
+  assert.throws(() => scanImage('family:1', cp), /family:1: .*wolfi/)
+  assert.equal(cp.probes.length, 0)
+})
+
+test("a scan that doesn't say which release it used throws", () => {
+  // An unsupported family, no OS at all, and a log that was silenced.
+  for (const stderr of ['INFO\tDetected OS\tfamily="fedora" version="41"\nWARN\tUnsupported os\tfamily="fedora"\n', 'INFO\tNumber of language-specific files\tnum=0\n', '']) {
+    assert.throws(() => scanImage('unknown-os:1', trivy({ stderr })), /unknown-os:1: .*OS/, stderr)
+  }
+})
+
+test('an Alpine image with the repository of another release throws', () => {
+  const stderr = detecting('alpine', '3.24', '3.23') + 'WARN\t[alpine] Mixing Alpine versions is unsupported\tos="3.24" repository="3.23"\n'
+  assert.throws(() => scanImage('mixed:1', trivy({ stderr })), /mixed:1: .*mixes Alpine/)
 })
 
 test('an OS past its end of life is still scanned', () => {
-  const stderr = DETECTED + 'WARN\tThis OS version is no longer supported by the distribution\tfamily="alpine" version="3.19.1"\nWARN\tThe vulnerability detection may be insufficient because security updates are not provided\n'
+  const stderr = detecting('alpine', '3.19', '3.19') + 'WARN\tThis OS version is no longer supported by the distribution\tfamily="alpine" version="3.19.1"\nWARN\tThe vulnerability detection may be insufficient because security updates are not provided\n'
   assert.equal(scanImage('old-os:1', trivy({ stdout: fixture('node-22.0.0-alpine'), stderr })).os.size, 1)
-})
-
-test('a silent Trivy throws: it could be hiding that warning', () => {
-  assert.throws(() => scanImage('silent:1', trivy({ stderr: '' })), /silent:1: .*OS/)
 })
 
 test('a failed or unreadable scan throws, names the image and is not remembered', () => {
@@ -128,8 +190,8 @@ test('a failed or unreadable scan throws, names the image and is not remembered'
 
 test("no error carries Trivy's own output", () => {
   for (const over of [{ status: 1 }, { stdout: 'SECRET' }, {}]) {
-    const stderr = DETECTED + 'WARN\tUnsupported os\tSECRET\n'
-    assert.throws(() => scanImage('leaky:1', trivy({ stderr, ...over })), (e: any) => !/SECRET/.test(e.message + JSON.stringify(e) + String(e.cause)))
+    const stderr = 'WARN\tUnsupported os\tSECRET\n'
+    assert.throws(() => scanImage('leaky:1', trivy({ stderr, ...over })), (e: any) => /leaky:1: /.test(e.message) && !/SECRET/.test(e.message + JSON.stringify(e) + String(e.cause)))
   }
 })
 
