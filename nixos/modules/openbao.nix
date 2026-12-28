@@ -100,6 +100,7 @@ in
       # The module never restarts OpenBao on a switch. `just nixos deploy` does,
       # after checking that the other two nodes are healthy.
       openbao = {
+        restartIfChanged = false;
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
         unitConfig.ConditionPathExists = [

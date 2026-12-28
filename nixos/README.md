@@ -86,7 +86,7 @@ failure, so don't reboot meanie or TrueNAS then.
     ```sh
     pct mount 107; pct mount 141
     tar -C /var/lib/lxc/107/rootfs --numeric-owner -cf - etc/openbao/{unseal,secrets,tls} \
-        root/.ssh/{bao-cert-sync,known_hosts} etc/ssh/ssh_host_{ed25519,rsa}_key{,.pub} \
+        --no-recursion root/.ssh root/.ssh/{bao-cert-sync,known_hosts} etc/ssh/ssh_host_{ed25519,rsa}_key{,.pub} \
       | tar -C /var/lib/lxc/141/rootfs --numeric-owner -xpf -
     pct unmount 107; pct unmount 141
     ```

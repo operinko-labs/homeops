@@ -69,7 +69,9 @@ apply-node n:
     set -euo pipefail
     source {{ openbao_dir }}/versions.env
     ip=$(just openbao node-ip {{ n }})
-    if ssh root@$ip 'test -e /etc/NIXOS'; then exec just nixos deploy bao{{ n }}; fi
+    # Not `if ssh …`: that would take a failed connection for a Debian node.
+    os=$(ssh root@$ip 'if [ -e /etc/NIXOS ]; then echo nixos; else echo other; fi')
+    if [[ "$os" == nixos ]]; then exec just nixos deploy bao{{ n }}; fi
     ssh root@$ip 'rm -rf /root/.homeops-staging; mkdir -p -m 700 /root/.homeops-staging'
     for t in openbao.hcl nftables.conf; do
         just openbao render {{ n }} $t.j2 | ssh root@$ip "umask 077; cat > /root/.homeops-staging/$t"
@@ -189,7 +191,8 @@ upgrade:
     # A NixOS node takes OpenBao from nixpkgs, and its build fails if that is not
     # the version in versions.env. Find out before any node has been touched.
     for n in 1 2 3; do
-        if ssh root@$(just openbao node-ip $n) 'test -e /etc/NIXOS'; then just nixos build bao$n; fi
+        os=$(ssh root@$(just openbao node-ip $n) 'if [ -e /etc/NIXOS ]; then echo nixos; else echo other; fi')
+        if [[ "$os" == nixos ]]; then just nixos build bao$n; fi
     done
     for n in 1 2 3; do
         [[ $n == "$leader" ]] && continue

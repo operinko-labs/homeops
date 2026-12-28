@@ -67,12 +67,15 @@ restart_openbao() { # host ip
         stale | stopped) ;;
         *) echo "nixos: OpenBao not started, missing: $state (see nixos/README.md)"; return ;;
     esac
-    for n in 1 2 3; do
-        [[ "bao$n" == "$host" ]] && continue
-        code="$(health "bao$n")"
-        [[ "$code" == 200 || "$code" == 429 ]] \
-            || die "$host is switched, but OpenBao there is $state and bao$n is not healthy ($code), so it was not restarted"
-    done
+    # Starting a stopped node can't cost quorum, so only a restart needs healthy peers.
+    if [[ "$state" == stale ]]; then
+        for n in 1 2 3; do
+            [[ "bao$n" == "$host" ]] && continue
+            code="$(health "bao$n")"
+            [[ "$code" == 200 || "$code" == 429 ]] \
+                || die "$host is switched, but OpenBao there is $state and bao$n is not healthy ($code), so it was not restarted"
+        done
+    fi
     ssh "root@$ip" 'systemctl restart openbao'
     for _ in $(seq 30); do
         code="$(health "$host")"
