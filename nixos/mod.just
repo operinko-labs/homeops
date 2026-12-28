@@ -15,7 +15,7 @@ build host:
 deploy host:
     {{ nixos_dir }}/nixos.sh deploy {{ host }}
 
-[doc('Build the Proxmox template for a new host: just nixos image bao2')]
+[doc('Build the Proxmox template or VPS disk image for a new host: just nixos image bao2')]
 image host:
     {{ nixos_dir }}/nixos.sh image {{ host }}
 

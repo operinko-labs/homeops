@@ -97,7 +97,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 │   ├── secrets.sops.yaml       # SOPS-encrypted cluster secrets
 │   └── talenv.yaml             # Talos + Kubernetes version pins (Renovate-managed)
 ├── forge/             # Forgejo, its runners, the edge Traefik, the agy reviewer and the security bot (hosts on meanie)
-├── nixos/             # LXCs defined as NixOS hosts (flake, deploy script, VM test)
+├── nixos/             # Hosts defined with NixOS: bao2 and the VPS (flake, deploy script, VM tests)
 ├── vps/               # UpCloud mail relay VPS (haproxy + postfix + WireGuard)
 ├── scripts/           # Shell/Python utility scripts
 ├── docs/              # Design specs and plans

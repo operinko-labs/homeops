@@ -1,24 +1,29 @@
-# nixos/: LXCs defined as NixOS hosts
+# nixos/: hosts defined with NixOS
 
-Each host is `hosts/<name>.nix` plus the modules it imports. `modules/lxc.nix` is the base for every container
-(network, SSH, garbage collection), and `modules/openbao.nix` is an OpenBao Raft voter. The first host is bao2.
+Each host is `hosts/<name>.nix` plus the modules it imports. `modules/base.nix` is shared by all of them (SSH, garbage
+collection), and `modules/lxc.nix` adds what a Proxmox container needs.
+
+| Host | What it is | Module |
+|---|---|---|
+| `bao2` | OpenBao Raft voter, LXC on the NUC | `modules/openbao.nix` |
+| `wg-haproxy` | the UpCloud VPS; not live yet, see the last section | `modules/vps.nix` |
 
 | Command | What it does |
 |---|---|
 | `just nixos build <host>` | builds the host, touches nothing |
 | `just nixos deploy <host>` | builds, copies the missing store paths over SSH, activates |
-| `just nixos image <host>` | writes a Proxmox template to `~/nixos-<host>.tar.xz` |
-| `just nixos test` | runs the OpenBao VM test (needs `/dev/kvm`, which WSL has) |
+| `just nixos image <host>` | writes a Proxmox template (`~/nixos-bao2.tar.xz`) or a whole disk (`~/nixos-wg-haproxy.img.xz`) |
+| `just nixos test` | runs the VM tests (needs `/dev/kvm`, which WSL has) |
 | `just nixos update` | moves `flake.lock` to the newest nixpkgs of the release |
 
 Run them from WSL. Nix runs in Docker (`nixos.sh`) with its store in the Docker volume `homeops-nix`, so there is
-nothing to install. The container sees `nixos/`, `openbao/` and `.minijinja.toml`, without gitignored files, and no
+nothing to install. The container sees `nixos/`, `openbao/`, `vps/config/` and `.minijinja.toml`, without gitignored files, and no
 SSH keys.
 
 ## What is not in Git
 
 - **The container itself:** VMID, cores, memory, disk and MAC are in Proxmox. The `pct create` line is below.
-- **Secrets:** the seal key, the snapshot credentials and the cert-sync key are placed by hand, as on the Debian nodes.
+- **Secrets:** the seal key, the snapshot credentials, the cert-sync key and the VPS's WireGuard key are placed by hand.
   Never put one in a `.nix` file: the Nix store is readable by every user on the host.
 - **The Raft data:** a new node gets it from the leader.
 
@@ -44,7 +49,7 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation <N> \
 
 ## Replace the Debian bao2 with NixOS
 
-Steps 1 to 6 were done on 2026-12-28. CT 107 is stopped and still has to be destroyed (step 7).
+Done on 2026-12-28, and CT 107 is destroyed. These are the steps to do it again for another node.
 
 This is "Replace one dead node" from `openbao/README.md`, done on purpose. The new container is CT 141, with bao2's
 address, MAC and SSH host keys. From step 3 until step 5 has finished, the cluster runs on two nodes and tolerates no
@@ -113,3 +118,46 @@ failure, so don't reboot meanie or TrueNAS then.
 
 **Going back to Debian** at any point after step 3: stop CT 141, run `bao operator raft remove-peer bao2` if it had
 joined, and provision bao2 again as `openbao/README.md` describes. Don't start CT 107: its Raft state is out of date.
+
+## How the VPS module relates to vps/
+
+It reads `haproxy.cfg`, `postfix-main.cf`, `wg0.conf.j2` and `homeops-rtc.nft` from `vps/config/`, so Ubuntu and NixOS run
+the same config until the swap. The firewall opens every port haproxy binds. What differs from Ubuntu:
+
+- **Updates are not automatic.** Ubuntu installs security fixes itself and reboots at 04:30. Here, run `just nixos update`,
+  commit `flake.lock` and `just nixos deploy wg-haproxy`. A new kernel needs a reboot after that.
+- **fail2ban only watches sshd.** The haproxy filter never matched a log line, and Postfix only listens in the tunnel.
+- The NAT rule that lets tunnel peers reach the internet was only in the VPS's saved iptables rules. It is in the module now.
+
+A change to the WireGuard peers alone is synced in place. After a boot, haproxy can hold a backend down for a minute
+(`inter 30s`, `rise 2`), as on Ubuntu.
+
+## Replace the Ubuntu VPS with NixOS
+
+The new disk is built here, tried on a temporary server and then swapped into the existing one. The Ubuntu disk stays as
+the way back. Mail, public Forgejo and MatrixRTC are down during step 3. Both disks hold the same WireGuard key, so never
+run both with it at once.
+
+1. **Build and import** (WSL): `just nixos test`, then `just nixos image wg-haproxy`. Create an empty 10 GB storage in the
+   VPS's zone and import the file into it. The control panel only imports from a URL; the API takes a direct upload
+   (`POST /1.3/storage/<uuid>/import` with `"source": "direct_upload"`, then `curl -XPUT --data-binary @nixos-wg-haproxy.img.xz
+   -H 'Content-Type: application/x-xz' <direct_upload_url>`).
+2. **Try it on a temporary server** in the same zone, with that storage as its boot disk:
+    - `ssh -i ~/.ssh/id_ed25519_erinko -p 2222 root@<temporary IP>` works, and `systemctl --failed` lists only `postfix-setup`.
+    - Stop and start it once and check that it keeps its public IPv4. UpCloud's docs don't say. If it changes, stop here.
+    - Place the secrets, then shut it down and don't start it again. The tunnel starts at the next boot:
+
+      ```sh
+      new='ssh -i ~/.ssh/id_ed25519_erinko -p 2222 root@<temporary IP>'
+      bash openbao/infra-get.sh vps vps_wg_private_key | $new 'umask 077; cat > /etc/wireguard/wg0.key'
+      ssh -p 2222 root@212.147.241.182 'tar -C /etc/ssh -cf - ssh_host_{ed25519,rsa}_key{,.pub}' | $new 'tar -C /etc/ssh -xpf -'
+      $new poweroff
+      ```
+
+3. **Swap:** check that `postqueue -p` on the VPS is empty, stop the VPS, detach its Ubuntu disk, attach the new one as the boot disk
+   and start it.
+4. **Check:** `wg show wg0 latest-handshakes` has all five peers, mail goes both ways, `https://forgejo.vaderrp.com` and
+   `git fetch` over SSH work from outside, and `just nixos deploy wg-haproxy` finds nothing to change.
+5. **Clean up** after a week: delete the temporary server and the Ubuntu disk, and retire `just vps apply`.
+
+**Going back:** stop the VPS, attach the Ubuntu disk as the boot disk again and start it.

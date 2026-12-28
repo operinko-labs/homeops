@@ -1,5 +1,5 @@
 {
-  description = "Homeops LXCs on NixOS";
+  description = "Homeops hosts on NixOS";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -11,8 +11,11 @@
       host = name: nixpkgs.lib.nixosSystem { modules = [ ./hosts/${name}.nix ]; };
     in
     {
-      nixosConfigurations.bao2 = host "bao2";
+      nixosConfigurations = nixpkgs.lib.genAttrs [ "bao2" "wg-haproxy" ] host;
 
-      checks.${system}.openbao = pkgs.testers.runNixOSTest ./tests/openbao.nix;
+      checks.${system} = {
+        openbao = pkgs.testers.runNixOSTest ./tests/openbao.nix;
+        vps = pkgs.testers.runNixOSTest ./tests/vps.nix;
+      };
     };
 }

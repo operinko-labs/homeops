@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and deploy the NixOS LXCs from WSL: the `just nixos` recipes call this.
+# Build and deploy the NixOS hosts from WSL: the `just nixos` recipes call this.
 #
 # Nix runs in Docker, with its store in the volume homeops-nix, so the
 # workstation needs no Nix install. The container gets a copy of the files Nix
@@ -17,7 +17,7 @@ die() { echo "nixos: $*" >&2; exit 1; }
 
 # Tracked and new files, but nothing gitignored, so no key can end up in the store.
 stage() {
-    git -C "$root" ls-files -z --cached --others --exclude-standard -- nixos openbao .minijinja.toml \
+    git -C "$root" ls-files -z --cached --others --exclude-standard -- nixos openbao vps/config .minijinja.toml \
         | tar -C "$root" --null -T - -cf - | tar -C "$src" -xf -
 }
 
@@ -31,27 +31,36 @@ nix_run() { # [docker options --] command…
         "${opts[@]}" "$image" "$@"
 }
 
+# The chmod is on the container's own device node: it lets Nix's build users use KVM.
+nix_run_kvm() { # nix build arguments…
+    [[ -e /dev/kvm ]] || die "this needs /dev/kvm"
+    nix_run --device /dev/kvm -- sh -c 'chmod 666 /dev/kvm && exec nix build "$@"' sh \
+        --no-link --no-write-lock-file --option system-features "kvm nixos-test benchmark big-parallel" "$@"
+}
+
 build() { # host attribute -> store path
     nix_run nix build --no-link --print-out-paths --no-write-lock-file \
         "$flake#nixosConfigurations.$1.config.system.build.$2"
 }
 
 deploy() {
-    local host="$1" ip out missing
+    local host="$1" ip port out missing
     out="$(build "$host" toplevel)"
-    ip="$(nix_run nix eval --raw --no-write-lock-file "$flake#nixosConfigurations.$host.config.homeops.address")"
-    [[ "$(ssh "root@$ip" 'test -e /etc/NIXOS && hostname')" == "$host" ]] || die "$ip is not the NixOS host $host"
+    # shellcheck disable=SC2016 # ${…} is for Nix
+    read -r ip port <<<"$(nix_run nix eval --raw --no-write-lock-file "$flake#nixosConfigurations.$host.config.homeops" \
+        --apply 'c: "${c.address} ${toString c.sshPort}"')"
+    [[ "$(ssh -p "$port" "root@$ip" 'test -e /etc/NIXOS && hostname')" == "$host" ]] || die "$ip is not the NixOS host $host"
 
     # Send only the store paths the host lacks.
-    missing="$(nix_run nix-store -qR "$out" | ssh "root@$ip" 'xargs nix-store --check-validity --print-invalid')"
+    missing="$(nix_run nix-store -qR "$out" | ssh -p "$port" "root@$ip" 'xargs nix-store --check-validity --print-invalid')"
     if [[ -n "$missing" ]]; then
         echo "nixos: copying $(wc -l <<<"$missing") store paths to $host"
         # shellcheck disable=SC2086 # one argument per store path
-        nix_run nix-store --export $missing | ssh "root@$ip" 'nix-store --import >/dev/null'
+        nix_run nix-store --export $missing | ssh -p "$port" "root@$ip" 'nix-store --import >/dev/null'
     fi
 
     # shellcheck disable=SC2029 # $out is meant to expand here
-    ssh "root@$ip" "nix store diff-closures /run/current-system $out
+    ssh -p "$port" "root@$ip" "nix store diff-closures /run/current-system $out
         nix-env -p /nix/var/nix/profiles/system --set $out && $out/bin/switch-to-configuration switch"
     if [[ "$host" == bao* ]]; then restart_openbao "$host" "$ip"; fi
     echo "nixos: $host runs $out"
@@ -95,17 +104,19 @@ case "$1" in
     build) build "$2" toplevel ;;
     deploy) deploy "$2" ;;
     image)
-        out="$(build "$2" tarball)"
-        dest="$HOME/nixos-$2.tar.xz"
-        nix_run sh -c "cat $out/tarball/*.tar.xz" >"$dest"
+        if [[ "$2" == bao* ]]; then
+            out="$(build "$2" tarball)"
+            dest="$HOME/nixos-$2.tar.xz"
+            nix_run sh -c "cat $out/tarball/*.tar.xz" >"$dest"
+        else
+            out="$(nix_run_kvm --print-out-paths "$flake#nixosConfigurations.$2.config.system.build.image")"
+            dest="$HOME/nixos-$2.img.xz"
+            nix_run sh -c "cat $out/*.img" | xz -T0 -3 >"$dest"
+        fi
         echo "nixos: wrote $dest"
         ;;
     test)
-        [[ -e /dev/kvm ]] || die "the VM tests need /dev/kvm"
-        # The chmod is on the container's own device node: it lets Nix's build users use KVM.
-        nix_run --device /dev/kvm -- sh -c 'chmod 666 /dev/kvm && exec nix build "$@"' sh \
-            --no-link -L --no-write-lock-file \
-            --option system-features "kvm nixos-test benchmark big-parallel" "$flake#checks.x86_64-linux.openbao"
+        nix_run_kvm -L "$flake#checks.x86_64-linux.openbao" "$flake#checks.x86_64-linux.vps"
         ;;
     update)
         nix_run nix flake update --flake "$flake"
