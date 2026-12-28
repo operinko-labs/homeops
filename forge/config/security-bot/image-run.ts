@@ -14,6 +14,7 @@ import { FORGEJO } from './workspace.ts'
 
 const MIN = 60_000
 export const DAY = 24 * 60 * MIN
+export const HANDED_OFF_QUIET = 30 * DAY
 const SITE_BUDGET = { ms: 45 * MIN, text: '45 minutes' }
 // The chart is polled hourly, and a lab-images build waits for a runner and Harbor's scan.
 const LONG_BUDGET = { ms: 120 * MIN, text: '2 hours' }
@@ -32,7 +33,7 @@ export interface ImageDeps {
   pods(namespace: string): any[]
   siteImage(site: Site): string // the image a site's Deployment names now
 }
-export type ImageForge = Pick<ReturnType<typeof forgejo>, 'file' | 'branchHead' | 'openPulls' | 'pull' | 'changedFiles' | 'reviews' | 'comments' | 'gate' | 'check' | 'commitFiles' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'dispatch' | 'runState'>
+export type ImageForge = Pick<ReturnType<typeof forgejo>, 'file' | 'branchHead' | 'openPulls' | 'pull' | 'changedFiles' | 'reviews' | 'comments' | 'gate' | 'check' | 'commitFiles' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close' | 'dispatch' | 'runState'>
 
 export interface Outcome { kind: 'acted' | 'wait' | 'ask-olli' | 'no-fix' | 'handed-off' | 'error'; why: string }
 
@@ -127,6 +128,8 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
     ? await Promise.all([fj.reviews(repo, rec.number), fj.comments(repo, rec.number), fj.check(repo, pull.headSha, gate.contexts)])
     : [[], [], 'missing' as const]
   const action = prActionOf(viewOf({ ...rec, fixRounds: 0 }, pull, reviews, comments, gate, check, deps.now()))
+  // Not when Olli asked for changes: his pull request stays his.
+  if (isOpen && !(action.kind === 'fix-round' && action.trigger === 'olli') && (await closeOutdated(ctx, rec, pull))) return false
   switch (action.kind) {
     case 'wait':
       ctx.waiting.push(rec.state === 'flagged' ? `${name} (on Olli)` : `${name} (agy's review and the checks)`)
@@ -153,10 +156,51 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
       report.merged.push(own ? name : `${name} (merged by hand)`)
       return false
     case 'closed':
-      if (!dry) state.savePr({ ...rec, state: 'closed', closedAt: deps.now().toISOString() })
-      report.handedOff.push(name)
-      return false
+      return closed(ctx, rec)
   }
+}
+
+/** Why main has overtaken the pull request; null while it is current. */
+async function outdatedWhy(ctx: ImageCtx, rec: ImagePr): Promise<string | null> {
+  const pin = pinOf(rec), { files, ref } = await readPin(ctx, pin)
+  if (ref !== rec.from) return 'main now pins another image than the one this replaces'
+  return pin.chart && files[pin.chart] !== rec.chart ? 'another change took the chart version this one wants' : null
+}
+
+/** Closes a pull request that main has overtaken. The scan opens a new one from the current main if it still helps. */
+async function closeOutdated(ctx: ImageCtx, rec: ImagePr, pull: Pull): Promise<boolean> {
+  if (pull.base !== 'main' || pull.headSha !== rec.pushedHead) return false // someone else's work is on it
+  const { forgejo: fj, images: { state } } = ctx.deps
+  const why = await outdatedWhy(ctx, rec)
+  if (!why) return false
+  if (ctx.dry) {
+    ctx.notes.push(`${nameOf(rec)} (would close it: ${why})`)
+    return true
+  }
+  if (!rec.outdated) {
+    await fj.comment(rec.repo, rec.number, `Closing this: ${why}. If a new image still helps, the bot opens a new pull request from the current main.`)
+    state.savePr((rec = { ...rec, outdated: why }))
+  }
+  await fj.close(rec.repo, rec.number)
+  state.savePr({ ...rec, state: 'closed' })
+  ctx.notes.push(`${nameOf(rec)} (closed by the bot: ${why})`)
+  return true
+}
+
+/** Closed, and not by this run: declined by a person, unless main had overtaken it. */
+async function closed(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
+  const why = rec.outdated ?? (await outdatedWhy(ctx, rec))
+  const now = ctx.deps.now().toISOString()
+  if (why) ctx.notes.push(`${nameOf(rec)} (closed, and not counted as declined: ${why})`)
+  else if (ctx.dry) ctx.report.handedOff.push(declinedLine({ ...rec, closedAt: now }))
+  if (!ctx.dry) ctx.deps.images.state.savePr({ ...rec, state: 'closed', ...(why ? { outdated: why } : { closedAt: now }) })
+  return false
+}
+
+export function declinedLine(rec: ImagePr): string {
+  const until = new Date(Date.parse(rec.closedAt!) + HANDED_OFF_QUIET)
+  const ids = [...new Set(rec.keys.map(k => k.slice(k.lastIndexOf('|') + 1)))].sort()
+  return `${nameOf(rec)}: closed by hand, so the bot leaves ${ids.join(', ')} alone until ${until.getUTCDate()}.${until.getUTCMonth() + 1}.${until.getUTCFullYear()}`
 }
 
 async function flag(ctx: ImageCtx, rec: ImagePr, reason: string): Promise<void> {
@@ -258,7 +302,7 @@ async function record(ctx: ImageCtx, p: PendingImagePush, pin: Pin, number: numb
   const { state } = ctx.deps.images, now = ctx.deps.now().toISOString()
   const rec: ImagePr = {
     pin: p.pin, repo: pin.repo, number, branch: p.branch, state: 'pr-open', pushedHead: p.head, pushedAt: now, openedAt: now, agyRerequestedFor: null,
-    ref: p.ref, from: p.from, keys: p.keys, namespaces: whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
+    ref: p.ref, from: p.from, chart: p.chart, keys: p.keys, namespaces: whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
   }
   state.savePr(rec)
   state.setPending(pin.repo, null)
@@ -283,7 +327,9 @@ export async function resume(ctx: ImageCtx, repo: string): Promise<string | null
     return p.branch
   }
   const rec = await record(ctx, { ...p, head: p.head || head }, pinOf(p), found?.number ?? (await fj.createPull(repo, p.branch, p.title, p.body)))
-  const why = await contentProblem(ctx, rec, await fj.pull(repo, rec.number))
+  const pull = await fj.pull(repo, rec.number)
+  if (await closeOutdated(ctx, rec, pull)) return null
+  const why = await contentProblem(ctx, rec, pull)
   if (why) await flag(ctx, rec, why)
   return nameOf(rec)
 }

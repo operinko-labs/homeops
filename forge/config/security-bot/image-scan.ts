@@ -2,7 +2,7 @@
 // outcome. Acting on one is image-run.ts's business.
 import { decide, type Facts } from './decide.ts'
 import { imageKeyOf, parseFindings, type ImageFinding } from './findings.ts'
-import { DAY, blockedBy, isLab, labRepository, nameOf, openPull, reachOf, readPin, resume, siteOf, siteRepository, startRebuild, workflowOf, type ImageCtx, type Outcome } from './image-run.ts'
+import { DAY, HANDED_OFF_QUIET, blockedBy, declinedLine, isLab, labRepository, nameOf, openPull, reachOf, readPin, resume, siteOf, siteRepository, startRebuild, workflowOf, type ImageCtx, type Outcome } from './image-run.ts'
 import { PINS, applyPin, pinFor, type Pin } from './pins.ts'
 import { candidateTag, newerBranch } from './registry.ts'
 import { imageRolloutOf, repositoryOf, runsImage } from './rollout.ts'
@@ -11,7 +11,6 @@ import { stampOf } from './workspace.ts'
 // site-overview's names for the two repos whose images the sites run.
 const IMAGE_REPOS = ['lab-images', 'charts']
 const MAX_NEW_PRS_PER_REPO = 3
-const HANDED_OFF_QUIET = 30 * DAY
 // Trivy doesn't see these, as the images compile them from source; NVD knows them by the version in the environment.
 const RUNTIMES: Record<string, string> = { php: 'PHP_VERSION', nginx: 'NGINX_VERSION' }
 
@@ -174,7 +173,17 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
       const s = running(g.findings[0])
       langOnly = idsIn(s.lang).has(g.id) && !idsIn(s.os).has(g.id)
     }
-    const s = step([g], { rebuildable, langOnly, newerBranch: inPin && !pin.builtBy ? await clearingBranch(ctx, pin, tag, tags, g.id, runtimes) : null })
+    let s = step([g], { rebuildable, langOnly })
+    // Another scan, so only when nothing else helps; and a failed one must not take the other CVEs' steps with it.
+    if (inPin && !pin.builtBy && (s.do === 'no-fix' || s.do === 'ask-olli')) {
+      try {
+        s = step([g], { rebuildable, langOnly, newerBranch: await clearingBranch(ctx, pin, tag, tags, g.id, runtimes) })
+      } catch (e) {
+        ctx.problem(pin.id, e)
+        end(ctx, g, 'error', "whether a newer branch fixes it couldn't be told")
+        continue
+      }
+    }
     if (s.do === 'rebuild') {
       if (shows(g)) rebuilds.push(g)
       else clock(ctx, g, "the running image no longer has it by the bot's own scan, but site-overview still reports it")
@@ -241,7 +250,7 @@ async function bump(ctx: ImageCtx, b: Bump): Promise<boolean> {
   }
   const title = `fix(deps): ${move} for ${ids[0]}${ids.length > 1 ? ` and ${ids.length - 1} more` : ''}`
   const opened = await openPull(ctx, pin, applyPin(pin, b.files, b.next), {
-    branch: `security/image-${pin.id.replaceAll('/', '-')}-${stampOf(now)}`, pin: pin.id, ref: b.next, from: b.ref, keys: clear.flatMap(keysOf), title, body: bodyOf(b, clear),
+    branch: `security/image-${pin.id.replaceAll('/', '-')}-${stampOf(now)}`, pin: pin.id, ref: b.next, from: b.ref, chart: pin.chart && b.files[pin.chart], keys: clear.flatMap(keysOf), title, body: bodyOf(b, clear),
   })
   b.claimed.set(pin.repo, opened)
   clear.forEach(g => end(ctx, g, 'acted', `opened ${opened}`))
@@ -305,6 +314,7 @@ export function imageReport(ctx: ImageCtx): void {
     return true
   }
   for (const rec of state.prs()) {
+    if (rec.state === 'closed' && rec.closedAt && news(`declined|${nameOf(rec)}`, 'declined')) report.handedOff.push(declinedLine(rec))
     for (const [namespace, why] of Object.entries(rec.failures ?? {})) {
       if (news(`pr|${nameOf(rec)}|${namespace}`, why)) (namespace ? report.rolloutFailed : report.flagged).push(`${nameOf(rec)}${namespace && ` in ${namespace}`}: ${why}`)
     }

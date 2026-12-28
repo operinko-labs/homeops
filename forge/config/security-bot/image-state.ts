@@ -12,14 +12,16 @@ export interface ImagePr {
   failedSince?: Record<string, string> // per namespace, when its pods were first seen failing
   settled?: string[] // the namespaces already judged
   failures?: Record<string, string> // what went wrong, per namespace; '' for a build that gave no image
-  closedAt?: string // closed by hand
+  chart?: string // a chart pin's Chart.yaml on main when the pull request was made
+  closedAt?: string // closed by a person while it was still current: declined
+  outdated?: string // why main has overtaken it, once the bot said so there
   merging?: string // when a merge was asked for whose outcome isn't known yet
 }
 /**
  * A branch whose pull request isn't recorded yet: enough to open or adopt it. Written before the commit, so that a run
  * that dies in between leaves no branch nobody knows of; `head` is '' until the commit's answer is in.
  */
-export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; from: string; title: string; body: string }
+export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; from: string; chart?: string; title: string; body: string }
 /** An image that left a namespace unhealthy, and the ref that did. */
 export interface Hold { namespace: string; image: string; ref: string; why: string }
 /** The newest rebuild the bot started for a pin. */

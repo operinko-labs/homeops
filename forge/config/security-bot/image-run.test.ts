@@ -163,7 +163,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
       },
       async requestReview(repo, n, login) { calls.push(['requestReview', repo, n, login]) },
       async comment(repo, n, body) { calls.push(['comment', repo, n, body]) },
-      async close(repo, n) { calls.push(['close', repo, n]) },
+      async close(repo, n) { calls.push(['close', repo, n]); at(repo, n).state = 'closed'; after('close', null) },
       async dispatch(repo, workflow) { calls.push(['dispatch', repo, workflow]); const id = runs++; if (!w.runs.has(id)) w.runs.set(id, 'success'); return after('dispatch', id) },
       async runState(_repo, id) { return w.runs.get(id)! },
     },
@@ -409,7 +409,6 @@ test('before a merge the diff is checked again: anything but the pin goes to Oll
       const p = w.at(CHARTS, 70), base = w.trees.get(`${CHARTS}@main`)!
       Object.assign(w.trees.get(p.headSha)!, applyPin(NGINX, base, `${NEW_TAG}@${digest('b')}`))
     }],
-    ['the chart version moved on main', /chart version/, w => { w.setMain(CHARTS, { 'drupal/Chart.yaml': fixture(CHARTS, 'drupal/Chart.yaml').replace('0.13.8', '0.13.9') }) }],
   ]
   for (const [name, reason, tamper] of cases) {
     const w = await opened()
@@ -472,9 +471,13 @@ test('a pull request closed by hand is not opened again for 30 days', async () =
   const w = await opened()
   w.at(CHARTS, 70).state = 'closed'
   const report = await run('advance', w.deps)
-  assert.deepEqual(report.handedOff, ['charts#70'])
+  // Named with its CVEs and the day the bot looks again: 30 days from 29.12.
+  assert.deepEqual(report.handedOff, ["charts#70: closed by hand, so the bot leaves CVE-1 alone until 28.1.2027"])
+  assert.match(w.named('ntfy')[0][2], /CVE-1 alone until 28\.1\.2027/)
+  w.later(6 * HOUR)
+  assert.deepEqual((await run('advance', w.deps)).handedOff, [])
   assert.equal(w.named('createPull').length, 0)
-  w.later(29 * DAY)
+  w.later(29 * DAY - 6 * HOUR)
   await run('advance', w.deps)
   assert.equal(w.named('createPull').length, 0)
   w.later(2 * DAY)
@@ -571,6 +574,80 @@ test('a CVE whose pull request Olli closed stays closed when another site report
   w.findings = onAllSites('CVE-1')
   await run('advance', w.deps)
   assert.equal(w.named('createPull').length, 0)
+})
+
+const bumpChart = (w: World) => w.setMain(CHARTS, { 'drupal/Chart.yaml': fixture(CHARTS, 'drupal/Chart.yaml').replace(/^version: .*$/m, 'version: 0.99.0') })
+
+test('an outdated pull request is closed by the bot, with the reason, and a new one opens from the current main', async () => {
+  const cases: [RegExp, (w: World) => void][] = [
+    [/chart version/, bumpChart],
+    [/pins another image/, w => { w.setMain(CHARTS, applyPin(NGINX, w.trees.get(`${CHARTS}@main`)!, `alpine-202612281200@${digest('c')}`)); w.scans.set(`${NGINX.image}:alpine-202612281200@${digest('c')}`, nginx(['busybox|CVE-1'])) }],
+  ]
+  for (const [why, move] of cases) for (const flagged of [false, true]) {
+    const w = await opened()
+    if (flagged) {
+      w.approve(CHARTS, 70, 'COMMENT') // agy wants a closer look
+      await run('advance', w.deps)
+      w.later(6 * HOUR)
+    }
+    move(w)
+    const report = await run('advance', w.deps)
+    assert.deepEqual(w.named('close'), [['close', CHARTS, 70]])
+    assert.match(w.named('comment')[0][3], why)
+    assert.equal(w.state.openPr(CHARTS)!.number, 71)
+    assert.deepEqual(report.handedOff, [])
+    assert.match(report.waiting.join('\n'), /charts#70 \(closed by the bot/)
+    assert.equal(w.named('merge').length, 0)
+  }
+})
+
+test('an outdated pull request closed by a person was not declined', async () => {
+  const w = await opened()
+  bumpChart(w)
+  w.at(CHARTS, 70).state = 'closed'
+  const report = await run('advance', w.deps)
+  assert.deepEqual(report.handedOff, [])
+  assert.equal(w.state.openPr(CHARTS)!.number, 71)
+})
+
+test("the bot's close whose answer got lost, or that failed, is neither a decline nor commented on twice", async () => {
+  for (const landed of [true, false]) {
+    const w = await opened()
+    bumpChart(w)
+    const { close } = w.deps.forgejo
+    if (landed) w.fail.set('close', new Error('fetch failed'))
+    else w.deps.forgejo.close = async () => { throw new Error('fetch failed') }
+    w.deps.sleep = async () => { throw new Error('the run was killed') }
+    await run('advance', w.deps)
+    assert.equal(w.named('comment').length, 1)
+    w.fail.clear()
+    w.deps.forgejo.close = close
+    w.later(6 * HOUR)
+    const report = await run('advance', w.deps)
+    assert.equal(w.named('comment').length, 0)
+    assert.deepEqual(report.handedOff, [])
+    assert.equal(w.state.openPr(CHARTS)!.number, 71)
+  }
+})
+
+test("an outdated pull request with someone's commit, or with changes Olli asked for, stays open with him", async () => {
+  for (const mine of [true, false]) {
+    const w = await opened()
+    if (mine) w.approve(CHARTS, 70, 'REQUEST_CHANGES', 'ollie-admin')
+    else { w.trees.set('f'.repeat(40), w.trees.get(w.at(CHARTS, 70).headSha)!); w.at(CHARTS, 70).headSha = 'f'.repeat(40) }
+    bumpChart(w)
+    await run('advance', w.deps)
+    assert.deepEqual(w.named('close'), [])
+    assert.equal(w.state.openPr(CHARTS)!.state, 'flagged')
+  }
+})
+
+test('a dry run only says that it would close an outdated pull request', async () => {
+  const w = await opened()
+  bumpChart(w)
+  const report = await run('dry-run', w.deps)
+  assert.deepEqual(w.writes(), [])
+  assert.match(report.waiting.join('\n'), /charts#70 \(would close it: .*chart version/)
 })
 
 // --- one lane at a time on a site -----------------------------------------------------------------------------------
@@ -986,6 +1063,31 @@ test('a newer branch is named only when it clears the CVE', async () => {
     assert.equal(report.noFix.length, clears ? 0 : 1)
     if (clears) assert.match(report.flagged[0], /newer branch exists: 8\.6/)
   }
+})
+
+test('a newer branch is looked at only when nothing else helps, and its error stays with the one CVE', async () => {
+  const w = world()
+  const lab = pin('lab-images/drupal-php-fpm'), base = refIn(lab, fixture(LAB, lab.path))
+  w.findings = [finding('lab-images', 'drupal-php-fpm', 'CVE-1')]
+  w.scans.set(`${lab.image}:${base}`, php(['busybox|CVE-1']))
+  w.scans.set(`${HARBOR}/drupal-php-fpm:alpine`, php(['busybox|CVE-1']))
+  w.tags.set('php', ['8.6.1-fpm-alpine'])
+  w.digests.set('php:8.6.1-fpm-alpine', digest('6'))
+  w.scans.set(`${lab.image}:8.6.1-fpm-alpine@${digest('6')}`, new Error('Trivy failed'))
+  const first = await run('advance', w.deps)
+  assert.deepEqual(first.errors, [])
+  assert.equal(w.named('dispatch').length, 1)
+
+  // Beside a CVE that does need the newer branch, the rebuild still goes out.
+  const x = world()
+  x.findings = [...w.findings, finding('lab-images', 'drupal-php-fpm', 'CVE-2', { fixed: null })]
+  for (const [k, v] of w.scans) x.scans.set(k, v)
+  x.scans.set(`${lab.image}:${base}`, php(['busybox|CVE-1', 'curl|CVE-2']))
+  x.tags.set('php', ['8.6.1-fpm-alpine'])
+  x.digests.set('php:8.6.1-fpm-alpine', digest('6'))
+  const second = await run('advance', x.deps)
+  assert.match(second.errors.join('\n'), /Trivy failed/)
+  assert.equal(x.named('dispatch').length, 1)
 })
 
 test('a finding that stays a day after its fix was pinned goes to Olli, running or not', async () => {
