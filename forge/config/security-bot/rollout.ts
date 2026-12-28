@@ -46,8 +46,16 @@ export function kubectlArgs(args: string[]): string[] {
   return ['--kubeconfig', KUBECONFIG, ...args, '-o', 'json']
 }
 
+function kubectl(args: string[]): string {
+  return execFileSync('kubectl', args, { timeout: 30_000, maxBuffer: 10 * 1024 * 1024, encoding: 'utf8' })
+}
+
 /** Runs kubectl (no shell) and parses its JSON output. */
 export function kubectlJson(args: string[]): any {
-  const out = execFileSync('kubectl', kubectlArgs(args), { timeout: 30_000, maxBuffer: 10 * 1024 * 1024, encoding: 'utf8' })
-  return JSON.parse(out)
+  return JSON.parse(kubectl(kubectlArgs(args)))
+}
+
+/** `kubectl get --raw <path>`: the response body as is, for the API server's service proxy. */
+export function kubectlRaw(path: string): string {
+  return kubectl(['--kubeconfig', KUBECONFIG, 'get', '--raw', path])
 }
