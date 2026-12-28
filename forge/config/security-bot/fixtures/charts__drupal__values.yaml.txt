@@ -1,0 +1,635 @@
+image:
+  repository: ""
+  tag: latest
+
+replicaCount: 1
+
+# Where every pod of the release runs (a Kubernetes Affinity): the Drupal and
+# Varnish pods, drush cron, the Varnish ban hook and the site's Dragonfly. The
+# sites on meanie set a required nodeAffinity on vaderrp.com/client-sites=true
+# (talos4/5, set by Talos); scripts/seed-volumes.sh places restores on the
+# same label.
+affinity: {}
+
+initContainer:
+  enabled: true
+  # Install the site from config/sync when the database is reachable and holds
+  # no tables, then run the usual update and import. A database with any table
+  # in it is never reinstalled. Off by default: on an existing site an emptied
+  # database should fail loudly, not come back as a fresh install. The admin
+  # password is random and never printed; log in with `drush uli`.
+  autoInstall: false
+  # After the config import, fetch and import interface translations
+  # (localize.drupal.org and .po files shipped with modules or themes). Needs
+  # the locale module; skipped without it. Failures warn but never block the
+  # rollout.
+  localeUpdate: false
+
+# Logging through the drupal-php-fpm image's netsyslog extension (image
+# 8.5-fpm-alpine-v3 and later): PHP's syslog(), and so Drupal's syslog
+# module, goes over UDP to this host instead of /dev/log, from php-fpm, the
+# init container and the cron job. No socat bridge and no root needed. Empty
+# leaves syslog() on /dev/log. Example:
+#   syslog:
+#     host: syslog-gateway.observability.svc.cluster.local
+syslog:
+  host: ""
+  # HOSTNAME field of each line (the `host` label in Loki). Defaults to the
+  # release's namespace: stable across pods and rollouts, and the same name
+  # the pod logs carry as their `namespace` label.
+  hostname: ""
+
+# Security context for the two containers that run drush: the init container
+# and the cron job. php-fpm serves as www-data (82 in the Alpine PHP images)
+# while these run as root by default, so directories drush creates in the
+# files volume (image style folders, translations, uploads by a script) stay
+# unwritable for the site. local-path volumes ignore fsGroup, so the user
+# itself has to match. Empty keeps root; before setting it on an existing
+# site, chown the files volumes to that user. Example:
+#   drushSecurityContext:
+#     runAsUser: 82
+#     runAsGroup: 82
+drushSecurityContext: {}
+
+hostname: ""
+# Further hostnames the main route answers to, e.g. the real domain while the
+# demo host stays the primary one (probes, cron and the sitemap use .hostname).
+extraHostnames: []
+# The www host is redirected here; defaults to .hostname.
+wwwHostname: ""
+wwwRedirectHostname: ""
+# Whole hosts redirected (301, path kept) to .hostname, e.g. a retired demo
+# host after go-live. Robots rules on them never apply: /robots.txt redirects too.
+redirectHostnames: []
+# Behind Cloudflare: send visitors who came over plain HTTP to HTTPS (301,
+# host and path kept). The tunnel reaches Traefik over HTTPS whatever the
+# visitor used, so the scheme is read from Cloudflare's CF-Visitor header.
+httpsRedirect: false
+cfargotunnelTarget: ""
+
+# Extra annotations for the main HTTPRoute (e.g. a gatus.home-operations.com
+# endpoint override for sites whose front page is not a 200 for anonymous).
+httproute:
+  annotations: {}
+
+nginx:
+  image: harbor.vaderrp.com/operinko-labs/nginx-brotli:alpine-202612280300@sha256:08ab661cbff2765544a2ecac0fb6dfbf0532c8c76c38975ec05fd2f043c641ea
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+  # nginx runs as its own user (101 in the nginx Alpine images) with no
+  # capabilities: the pod's network namespace lets any user bind port 80
+  # (containerd's unprivileged ports). The chart mounts /var/cache/nginx,
+  # /var/run and /tmp writable, so the root filesystem can stay read-only.
+  securityContext:
+    runAsUser: 101
+    runAsGroup: 101
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+
+phpFpm:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      # Headroom for ~10 FPM children plus shared OPcache (128M) and APCu (64M).
+      memory: 640Mi
+  # Security context for the php-fpm container. With runAsUser/runAsGroup 82
+  # (www-data in the Alpine PHP images) the master runs as the pool user, so
+  # `kubectl exec` lands as www-data and nothing run there can leave root-owned
+  # files behind. The workers ran as www-data already, so the files volumes
+  # need no chown. Needs an image that does not do root-only work at start: an
+  # entrypoint creating /dev/log for syslog cannot. With the read-only root
+  # filesystem PHP can write only to /tmp (an emptyDir), the socket directory
+  # and the files volumes; the code is mounted read-only.
+  securityContext:
+    runAsUser: 82
+    runAsGroup: 82
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # PHP functions turned off for web requests. They are set in the FPM pool
+  # (php_admin_value), so drush in the init container and the cron job keeps
+  # them. Drupal core does not call them while serving a page; PHP code an
+  # attacker gets to run through some other hole loses the direct ways to
+  # start a program. putenv goes too: with it, mail() or error_log() can start
+  # sendmail with an LD_PRELOAD library dropped in /tmp. A memory-corruption
+  # bug in PHP itself runs native code, which none of this stops.
+  #
+  # proc_open is not in the defaults: the imagemagick toolkit and
+  # entity_print's wkhtmltopdf engine run their binaries through it in web
+  # requests. Neither is mail(): Drupal's php_mail plugin calls it, and a
+  # missing mail() is a fatal error rather than a failed send.
+  disableFunctions:
+    - exec
+    - passthru
+    - shell_exec
+    - system
+    - popen
+    - pcntl_exec
+    - putenv
+    - dl
+    - proc_nice
+    - symlink
+    - link
+  # More functions for one site, added to disableFunctions. A site that runs
+  # no binary from a web request can add proc_open, proc_get_status,
+  # proc_close and proc_terminate; one that sends mail over SMTP (symfony_mailer)
+  # can add mail.
+  extraDisableFunctions: []
+  # allow_url_fopen for web requests. Drupal makes its HTTP requests with
+  # Guzzle over curl, which this does not affect; off stops
+  # file_get_contents() and friends from pulling a remote payload.
+  allowUrlFopen: false
+
+# Varnish full-page cache in front of nginx. Tag-purgeable from Drupal via the
+# varnish_purger module (BAN on X-Drupal-Cache-Tags), so it can hold long TTLs
+# and still serve fresh content immediately after an edit.
+# The site's own Dragonfly instance (dragonfly-operator), serving at
+# <fullname>-dragonfly:6379 in the release namespace. Off by default: a release
+# opts in and points settings.local.php's Redis host at it.
+dragonfly:
+  enabled: false
+  # Upstream ghcr.io/dragonflydb/dragonfly rebuilt weekly in lab-images
+  # with Ubuntu security updates applied (the upstream build ships a libssl3
+  # the scanner flags).
+  image: harbor.vaderrp.com/operinko-labs/dragonfly:ubuntu-202612280300@sha256:cbb99516eaaf8f9c06dcced11a859433e0f1b4c30b326926e6946c5a2f70c96d
+  # Dragonfly needs at least 256 MiB per thread and refuses to start below
+  # that; it also evicts per thread. One thread with the whole limit suits a
+  # small site; raise both together (threads x 256Mi <= limits.memory).
+  threads: 1
+  # {name, key} of a Secret in the release namespace; empty means no password.
+  passwordSecret: {}
+  # Where the dragonfly-operator runs and its app.kubernetes.io/name label: the
+  # only client let in besides this namespace.
+  operator:
+    namespace: database
+    name: dragonfly-operator
+  # A PodMonitor for the instance's metrics (admin port) and the policy rule
+  # that lets Prometheus reach it.
+  metrics:
+    enabled: true
+    prometheus:
+      namespace: observability
+      name: prometheus
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+varnish:
+  # Vinyl Cache, the renamed open-source Varnish Cache. The project publishes
+  # no container image and the docker-library `varnish` image is now Varnish
+  # Software's separate fork, so this is Wodby's Alpine build of Vinyl Cache.
+  # Digest-pinned: Wodby rebuilds 9.1 in place for Alpine patches, and with
+  # IfNotPresent a floating tag left pods on whatever build the node cached.
+  # Renovate bumps the digest, and each bump rolls the pod.
+  image: wodby/vinyl:9.1@sha256:5b4f139b6890edb99898ea94bbb902b179e9d4a63fd8aff177fb722e2da351f7
+  # NOTE: Varnish is the sole gateway between Traefik and nginx, so with a
+  # single replica a pod restart (OOM, eviction, node drain) briefly takes the
+  # whole site down until the new pod is Ready. Scaling >1 is not a drop-in
+  # change: each replica has its own cache, and a tag-purge BAN sent via the
+  # Service only reaches ONE pod, leaving the others stale. Multi-replica would
+  # need per-pod purge fan-out (headless Service + iterate) first.
+  replicaCount: 1
+  # In-memory (malloc) cache size. Keep well under the memory limit below to
+  # leave headroom for Varnish's transient storage and overhead.
+  size: 128M
+  # Default TTL applied to cacheable responses that don't declare their own.
+  defaultTtl: 10m
+  # TTL for static assets served via Varnish.
+  staticTtl: 7d
+  # max-age handed to browsers on page responses, whatever Drupal declared:
+  # Varnish keeps the long TTL and is purged by tag, a browser is not.
+  browserMaxAge: 0
+  # How long stale objects may be served when the backend is unhealthy.
+  grace: 2h
+  # Ban every cached page once an upgrade has rolled out (a post-upgrade
+  # hook Job). Needed with shared storage's overlapping rollouts, and useful
+  # anyway: a release's template or CSS changes show at once.
+  banAfterRollout: false
+  # Responses larger than this (MB) bypass the cache and stream through.
+  cacheSkipSizeMb: 10
+  # Expose Drupal cache-tag headers on public responses (debugging only).
+  exposeCacheHeaders: false
+  # Source networks allowed to issue BAN/URIBAN cache invalidations. The Drupal
+  # pods send purges from within the cluster network.
+  purgeAcl:
+    - 10.0.0.0/8
+  # PCRE matched against the left-most X-Forwarded-For address on a purge
+  # request. A purge that loops through Traefik internally arrives with
+  # XFF = a cluster pod IP (allowed); a purge from the public internet arrives
+  # with XFF = a public IP (rejected). Covers RFC1918 IPv4, loopback and IPv6
+  # ULA/loopback -- widen this if your pod/node networks fall outside it.
+  internalNetworkRegex: '^\s*(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|::1|f[cd])'
+  # Backend health probe. Varnish polls _ping.php through nginx; when it fails,
+  # the backend is marked sick and Varnish serves stale within `grace` instead
+  # of 503ing (e.g. during a Drupal pod deploy/OOM/restart). Requires
+  # `.hostname` to be set so the probe's Host header passes Drupal's
+  # trusted_host_patterns -- if hostname is empty the probe is omitted.
+  probe:
+    enabled: true
+    path: /_ping.php
+    interval: 10s
+    timeout: 3s
+    # Backend is healthy when >= `threshold` of the last `window` polls
+    # succeeded. `.initial` is seeded to `threshold` so the backend starts
+    # healthy on a Varnish restart (no 503 window before the first poll).
+    window: 5
+    threshold: 3
+  resources:
+    requests:
+      cpu: 20m
+      # Steady-state RSS ~ malloc (size, 128M) + the VSM/VSL shared log on the
+      # in-memory workdir (~80M) + process overhead.
+      memory: 256Mi
+    limits:
+      # Headroom over steady state for Varnish's (unbounded) Transient storage
+      # -- used by streamed/uncacheable responses (BigPipe do_stream, the
+      # large-file pass) -- plus per-connection workspaces under load. Raise
+      # together with `size` above. (Was 320Mi, which OOMKilled on a spike.)
+      memory: 512Mi
+
+# accessMode ReadWriteMany on both (shared storage, e.g. an NFS class) makes
+# rollouts overlap: the new pod starts before the old one stops, so a deploy
+# has no downtime. It needs the site's cache prefix keyed on DRUPAL_RELEASE
+# and varnish.banAfterRollout; see the strategy in deployment.yaml.
+# existingClaim uses a claim made outside the chart instead of the chart's
+# own, e.g. to move a site onto another storage class.
+#
+# rollout.overlapping (true/false) overrides that rule, e.g. true for
+# ReadWriteOnce local-path volumes: the new pod lands on the volume's node,
+# where both pods can mount it. Unset (null) keeps the access-mode rule.
+rollout:
+  overlapping: null
+
+storage:
+  files:
+    size: 5Gi
+    storageClassName: local-path
+    accessMode: ReadWriteOnce
+    existingClaim: ""
+  private:
+    size: 2Gi
+    storageClassName: local-path
+    accessMode: ReadWriteOnce
+    existingClaim: ""
+
+secretName: ""
+
+# Hourly kopiur backups of the files (and private) claims into the cluster's
+# kopiur ClusterRepository (the key keeps its VolSync-era name). Each volume
+# gets a SnapshotPolicy and a SnapshotSchedule named <release>-files /
+# <release>-private, continuing the snapshot series VolSync started.
+volsync:
+  enabled: false
+  schedule: "0 * * * *"
+  # The kopiur ClusterRepository that holds the backups.
+  repository: volsync
+  # Every tier is set: kopiur treats an unset tier as 0. These are the values
+  # VolSync's kopia applied (hourly/daily set, the rest kopia's defaults).
+  retain:
+    latest: 10
+    hourly: 24
+    daily: 7
+    weekly: 4
+    monthly: 24
+    annual: 3
+  # www-data on Alpine Linux is UID/GID 82
+  moverSecurityContext:
+    runAsUser: 82
+    runAsGroup: 82
+    fsGroup: 82
+  # Where the kopia movers keep their cache: a fresh claim per run
+  # (Ephemeral) instead of an emptyDir on the node's /var. Several movers at
+  # the top of the hour filled talos5's /var (DiskPressure, evictions,
+  # 2026-12-01); local-path puts the cache on the large local-storage disk.
+  cache:
+    storageClassName: local-path
+    capacity: 8Gi
+  private:
+    enabled: false
+  # Must stay false: since 0.13.0 the chart renders no restore, and true fails
+  # the render. Claims are filled from a backup with scripts/seed-volumes.sh
+  # before the release mounts them (README: "Seeding and moving a site's
+  # volumes").
+  restore: false
+  # 0.10.x only: same as restore: false, kept so old values still render.
+  populator: false
+
+config:
+  nginx: |
+    load_module modules/ngx_http_brotli_filter_module.so;
+    load_module modules/ngx_http_brotli_static_module.so;
+
+    worker_processes      auto;
+    worker_rlimit_nofile  10240;
+    error_log             /proc/self/fd/2 warn;
+
+    events {
+      worker_connections  10240;
+      multi_accept        on;
+    }
+
+    http {
+      # Trust X-Forwarded-For from Traefik
+      set_real_ip_from    10.0.0.0/8;
+      real_ip_header      X-Forwarded-For;
+      real_ip_recursive   on;
+
+      include             /etc/nginx/mime.types;
+      default_type        application/octet-stream;
+
+      log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+      access_log /proc/self/fd/1 main;
+
+      send_timeout                60s;
+      sendfile                    on;
+      client_body_timeout         60s;
+      client_header_timeout       60s;
+      client_max_body_size        256M;
+      client_body_buffer_size     128k;
+      keepalive_timeout           15 10;
+      keepalive_requests          100;
+      reset_timedout_connection   on;
+      tcp_nodelay                 on;
+      tcp_nopush                  on;
+      server_tokens               off;
+
+      gzip              on;
+      gzip_buffers      16 8k;
+      gzip_comp_level   1;
+      gzip_http_version 1.1;
+      gzip_min_length   20;
+      gzip_types        text/plain text/css application/javascript application/x-javascript
+                        text/xml application/xml application/xml+rss text/javascript
+                        image/x-icon application/vnd.ms-fontobject font/opentype
+                        application/x-font-ttf application/json image/svg+xml;
+      gzip_vary         on;
+      gzip_proxied      any;
+      gzip_disable      msie6;
+
+      brotli            on;
+      brotli_comp_level 4;
+      brotli_min_length 20;
+      brotli_types      text/plain text/css application/javascript application/x-javascript
+                        text/xml application/xml application/xml+rss text/javascript
+                        image/x-icon application/vnd.ms-fontobject font/opentype
+                        application/x-font-ttf application/json image/svg+xml;
+
+      add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+
+      port_in_redirect            off;
+      merge_slashes               off;
+      types_hash_max_size         8192;
+      server_names_hash_bucket_size 64;
+      map_hash_bucket_size        128;
+
+      include conf.d/*.conf;
+    }
+
+  fastcgi: |
+    fastcgi_param  QUERY_STRING       $query_string;
+    fastcgi_param  REQUEST_METHOD     $request_method;
+    fastcgi_param  CONTENT_TYPE       $content_type;
+    fastcgi_param  CONTENT_LENGTH     $content_length;
+
+    fastcgi_param  SCRIPT_NAME        $fastcgi_script_name;
+    fastcgi_param  SCRIPT_FILENAME    $document_root$fastcgi_script_name;
+    fastcgi_param  REQUEST_URI        $request_uri;
+    fastcgi_param  DOCUMENT_URI       $document_uri;
+    fastcgi_param  DOCUMENT_ROOT      $document_root;
+    fastcgi_param  SERVER_PROTOCOL    $server_protocol;
+
+    fastcgi_param  GATEWAY_INTERFACE  CGI/1.1;
+    fastcgi_param  SERVER_SOFTWARE    nginx;
+
+    fastcgi_param  REMOTE_ADDR        $remote_addr;
+    fastcgi_param  REMOTE_PORT        $remote_port;
+    fastcgi_param  SERVER_ADDR        $server_addr;
+    fastcgi_param  SERVER_PORT        $server_port;
+    fastcgi_param  SERVER_NAME        $server_name;
+
+    fastcgi_param  REDIRECT_STATUS    200;
+    fastcgi_param  HTTPS              $fastcgi_https;
+    fastcgi_param  HTTP_HOST          $host;
+
+  drupal: |
+    ## FCGI tuning (http context, included via conf.d/*.conf)
+    fastcgi_buffer_size         32k;
+    fastcgi_buffers             64 8k;
+    fastcgi_busy_buffers_size   32k;
+    fastcgi_intercept_errors    on;
+    fastcgi_request_buffering   off;
+    fastcgi_connect_timeout     30s;
+    fastcgi_read_timeout        14400s;
+    fastcgi_send_timeout        14400s;
+    fastcgi_index               index.php;
+    fastcgi_hide_header 'X-Generator';
+    fastcgi_hide_header 'X-Powered-By';
+    ## NB: X-Drupal-Cache-Tags / -Contexts and Purge-Cache-Tags are intentionally
+    ## NOT hidden here so that Varnish can BAN on the cache tags. Varnish strips
+    ## them from the response before it reaches the client (see vcl_deliver).
+    fastcgi_param HTTP_PROXY    "";
+
+    upstream php {
+      server unix:/var/run/php/php-fpm.sock;
+    }
+
+    ## Translate X-Forwarded-Proto from Traefik into $fastcgi_https
+    map $http_x_forwarded_proto $fastcgi_https {
+      default $https;
+      http    '';
+      https   on;
+    }
+
+    ## Health-check user-agent map (GKE-style)
+    map $http_user_agent $hc_ua { default 0; 'GoogleHC/1.0' 1; }
+
+    ## Full-page caching for anonymous traffic is handled by Varnish in front of
+    ## nginx (see varnish-* templates), which is tag-purgeable by Drupal. nginx
+    ## here is just the PHP gateway and static/image-style server.
+    server {
+      server_name _;
+      listen 80 default_server;
+
+      if ($hc_ua) { return 200; }
+
+      root  /var/www/html/web;
+      index index.php;
+
+      ## ---------- Drupal 10 clean URLs ----------
+      location / {
+        try_files $uri /index.php$is_args$args;
+      }
+
+      ## ---------- PHP handler ----------
+      ## PHP runs only through the front controllers: index.php (every Drupal
+      ## route, and every fallback below), update.php with its /update.php/...
+      ## steps, and drupal-ping's _ping.php. Any other .php path gets a 404
+      ## without reaching PHP-FPM, so a script dropped in the writable files
+      ## volumes, or a library file under core/ or modules/, is never run as a
+      ## page.
+      location ~ '^/(index|update|_ping)\.php(/|$)' {
+        fastcgi_split_path_info ^(.+?\.php)(|/.*)$;
+        include fastcgi.conf;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_pass php;
+      }
+
+      location ~ '\.php(/|$)' {
+        return 404;
+      }
+
+      ## ---------- Drupal file handling ----------
+      ## Image styles - generated on first request, then served statically.
+      ## Only an existing derivative file gets the long-lived cache headers; a
+      ## miss falls through to @drupal_image_style (which carries no such
+      ## headers), so the dynamic generation path and any 404/500 are never
+      ## cached long. Derivatives are effectively immutable (the ?itok token
+      ## changes when the source image changes). add_header in a nested block
+      ## drops inherited headers, so HSTS is re-declared here.
+      location ~ ^/sites/.*/files/styles/ {
+        try_files $uri @drupal_image_style;
+        expires 365d;
+        add_header Cache-Control "public, immutable" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+      }
+
+      ## Image-style cache misses are generated by Drupal, without the long
+      ## cache headers above.
+      location @drupal_image_style {
+        try_files $uri /index.php$is_args$args;
+      }
+
+      ## Private files - block direct access
+      location ~ ^/sites/.*/files/private/ {
+        internal;
+      }
+
+      ## System/private file downloads - routed through Drupal
+      location ~ ^(/[a-z\-]+)?/system/files/ {
+        try_files $uri /index.php$is_args$args;
+      }
+
+      ## Aggregated CSS/JS - long cache, fallback to Drupal for regeneration
+      location ~ ^/sites/.*/files/(css|js)/ {
+        expires 365d;
+        add_header Cache-Control "immutable" always;
+        brotli_static on;
+        gzip_static   on;
+        log_not_found off;
+        try_files $uri /index.php$is_args$args;
+      }
+
+      ## ---------- Static assets ----------
+      location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|webp|avif|mp4|ogg|pdf)$ {
+        expires max;
+        log_not_found off;
+        try_files $uri /index.php$is_args$args;
+      }
+
+      ## ---------- Security ----------
+      location ~ /\.(?!well-known) {
+        deny all;
+      }
+
+      location ~* ^(?:.+\.(?:txt|engine|inc|install|make|module|profile|po|sh|.*sql|theme|twig|tpl(?:\.php)?|xtmpl|yml)(~|\.sw[op]|\.bak|\.orig|\.save)?|code-style\.pl|/Entries.*|/Repository|/Root|/Tag|/Template|composer\.(json|lock)|web\.config|yarn\.lock|package\.json)$ {
+        deny all;
+        return 404;
+      }
+
+      location ~ /vendor/.*\.php$ {
+        deny all;
+        return 404;
+      }
+
+      ## An exact match wins over the static-assets rule above, so the
+      ## favicon needs its own cache time. Its URL carries no version, hence
+      ## a week rather than a year.
+      location = /favicon.ico {
+        expires       7d;
+        log_not_found off;
+        access_log    off;
+      }
+
+      location = /robots.txt {
+        # Drupal serves robots.txt itself (robotstxt module) when no static file exists.
+        try_files     $uri /index.php$is_args$args;
+        allow         all;
+        log_not_found off;
+        access_log    off;
+      }
+    }
+
+  phpIni: |
+    memory_limit = 256M
+    upload_max_filesize = 256M
+    post_max_size = 256M
+    max_execution_time = 300
+    max_input_time = 300
+    expose_php = Off
+    ; The image ships no php.ini, so PHP's built-in defaults apply: errors
+    ; displayed, not logged. Anything raised before Drupal's error handler
+    ; (a deprecation at compile time, a startup warning) then went into the
+    ; response body, ahead of the headers. Log it to php-fpm's stderr instead.
+    display_errors = Off
+    display_startup_errors = Off
+    log_errors = On
+    ; Realpath cache: Drupal resolves very many deep include paths; the small
+    ; PHP defaults (16k / 120s) cause excessive stat() syscalls per request.
+    realpath_cache_size = 256k
+    realpath_cache_ttl = 3600
+    opcache.enable = 1
+    opcache.enable_cli = 0
+    opcache.memory_consumption = 128
+    opcache.interned_strings_buffer = 16
+    ; Drupal core + contrib easily exceeds 10k PHP files; raise the table so
+    ; OPcache doesn't evict and recompile hot files.
+    opcache.max_accelerated_files = 20000
+    ; Code is baked into an immutable image (copied to a read-only volume at
+    ; init), so files never change at runtime. validate_timestamps=0 stops
+    ; OPcache stat()-ing every file on every request -- the single biggest
+    ; PHP-level TTFB win. A new image -> new pod -> fresh OPcache, so it is
+    ; safe; to flush OPcache without a new image, restart the pod.
+    opcache.validate_timestamps = 0
+    apc.enable_cli = 1
+    apc.shm_size = 64M
+    ; Drupal reports upload progress through the uploadprogress extension and
+    ; never reads session.upload_progress, so turning it off costs nothing. Off
+    ; as a stopgap for the October 2026 PHP2Shell RCEs (CVE-2026-109618/9),
+    ; where upload progress is the suspected entry point.
+    session.upload_progress.enabled = Off
+
+  phpFpm: |
+    [www]
+    user = www-data
+    group = www-data
+    listen = /var/run/php/php-fpm.sock
+    listen.owner = www-data
+    listen.group = www-data
+    listen.mode = 0666
+    pm = dynamic
+    ; Sized to the container memory limit below: 20 children could each grow to
+    ; ~40-60MB and OOM-kill the pod under load. ~10 fits 640Mi alongside the
+    ; shared OPcache/APCu. Tune against real memory metrics.
+    pm.max_children = 10
+    pm.start_servers = 2
+    pm.min_spare_servers = 1
+    pm.max_spare_servers = 3
+    pm.process_idle_timeout = 30s
+    pm.max_requests = 500
+    request_terminate_timeout = 300

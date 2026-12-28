@@ -1,0 +1,5 @@
+# CI runs `composer install` before the build, so the context already
+# contains vendor/, web/core and contrib even though git does not.
+FROM harbor.vaderrp.com/operinko-labs/drupal-php-fpm:8.5-fpm-alpine-202612281404@sha256:9e5872a1265c1edb62a75df2883e724228a36f2f30dff9003b579f93a58963ba
+
+COPY --chown=www-data:www-data . /var/www/html

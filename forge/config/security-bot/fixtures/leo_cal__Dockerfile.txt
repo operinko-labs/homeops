@@ -1,0 +1,19 @@
+FROM harbor.vaderrp.com/operinko-labs/drupal-php-fpm:8.5-fpm-alpine-202612281404@sha256:9e5872a1265c1edb62a75df2883e724228a36f2f30dff9003b579f93a58963ba
+
+# The base image ships gd, pdo_mysql, zip, intl, mbstring, bcmath, exif, redis,
+# brotli, apcu, a built-in opcache and the php-fpm socket config.
+
+# entity_print uses the phpwkhtmltopdf engine with the binary at
+# /usr/local/bin/wkhtmltopdf. Alpine has no package for it, so take the static
+# build from surnet and install its runtime libraries and fonts.
+RUN apk add --no-cache \
+      libstdc++ libx11 libxrender libxext libssl3 ca-certificates \
+      fontconfig freetype ttf-dejavu ttf-droid ttf-freefont ttf-liberation
+COPY --from=surnet/alpine-wkhtmltopdf:3.24.3-0.12.6-full@sha256:ce8cbcdfd11a8f73ba0bb5a86301e17325c93a39485cf4165e3e99a08503dca9 /bin/wkhtmltopdf /usr/local/bin/wkhtmltopdf
+
+COPY --chown=www-data:www-data . /var/www/html
+WORKDIR /var/www/html
+
+RUN mkdir -p config/sync
+
+EXPOSE 9000

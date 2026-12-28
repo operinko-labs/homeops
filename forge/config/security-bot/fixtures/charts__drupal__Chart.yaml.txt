@@ -1,0 +1,6 @@
+apiVersion: v2
+name: drupal
+description: Drupal Site
+type: application
+version: 0.13.8
+appVersion: "10"

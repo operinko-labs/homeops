@@ -1,0 +1,15 @@
+FROM harbor.vaderrp.com/operinko-labs/drupal-php-fpm:8.5-fpm-alpine-202612281404@sha256:9e5872a1265c1edb62a75df2883e724228a36f2f30dff9003b579f93a58963ba
+
+COPY --chown=www-data:www-data . /var/www/html
+
+# Remove Plupload examples (security risk PSA-2011-02)
+RUN rm -rf web/libraries/plupload/examples
+
+# drupal/photoswipe 4.x checks for photoswipe.json; npm-asset only ships package.json
+RUN php -r "\
+  \$f = 'web/libraries/photoswipe/package.json'; \
+  if (file_exists(\$f)) { \
+    \$p = json_decode(file_get_contents(\$f), true); \
+    file_put_contents('web/libraries/photoswipe/photoswipe.json', \
+      json_encode(['name' => 'PhotoSwipe', 'version' => \$p['version']], JSON_PRETTY_PRINT)); \
+  }"
