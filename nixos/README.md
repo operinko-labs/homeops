@@ -44,6 +44,8 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation <N> \
 
 ## Replace the Debian bao2 with NixOS
 
+Steps 1 to 6 were done on 2026-12-28. CT 107 is stopped and still has to be destroyed (step 7).
+
 This is "Replace one dead node" from `openbao/README.md`, done on purpose. The new container is CT 141, with bao2's
 address, MAC and SSH host keys. From step 3 until step 5 has finished, the cluster runs on two nodes and tolerates no
 failure, so don't reboot meanie or TrueNAS then.
@@ -107,8 +109,7 @@ failure, so don't reboot meanie or TrueNAS then.
 
 6. **Check** (WSL): `just openbao status` shows three voters and one leader, `just nixos deploy bao2` finds nothing to
    restart, and `BAO_TOKEN=… BAO_SNAPSHOT_CHECK=1 just openbao smoke` passes.
-7. **Clean up:** `pct destroy 107 --purge` on the NUC, because it still holds the seal key and Raft data. Change bao2's
-   VMID in `openbao/README.md` to 141.
+7. **Clean up:** `pct destroy 107 --purge` on the NUC, because it still holds the seal key and Raft data.
 
 **Going back to Debian** at any point after step 3: stop CT 141, run `bao operator raft remove-peer bao2` if it had
 joined, and provision bao2 again as `openbao/README.md` describes. Don't start CT 107: its Raft state is out of date.
