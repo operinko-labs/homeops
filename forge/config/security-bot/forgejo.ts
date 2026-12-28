@@ -56,6 +56,13 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
     throw new Error(`Forgejo listed more than ${MAX_PAGES * PAGE} items for ${what}`)
   }
 
+  const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+
+  async function rawFile(repo: string, path: string, ref: string): Promise<Response> {
+    if (!ref) throw new Error(`no ref to read ${path} at`) // Forgejo would answer with main's
+    return call('GET', `${repoPath(repo)}/raw/${encodePath(path)}?ref=${encodeURIComponent(ref)}`, `the file ${path}`, undefined, 'text/plain')
+  }
+
   async function runsAgy(repo: string): Promise<boolean> {
     for (const dir of WORKFLOW_DIRS) {
       let entries: unknown
@@ -97,9 +104,23 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
   return {
     /** A file's content at a ref. */
     async raw(repo: string, path: string, ref: string): Promise<string> {
-      if (!ref) throw new Error(`no ref to read ${path} at`) // Forgejo would answer with main's
-      const encoded = path.split('/').map(encodeURIComponent).join('/')
-      return (await call('GET', `${repoPath(repo)}/raw/${encoded}?ref=${encodeURIComponent(ref)}`, `the file ${path}`, undefined, 'text/plain')).text()
+      return (await rawFile(repo, path, ref)).text()
+    },
+    /** `raw`, for a file that is written back or judged byte by byte: nothing is replaced or left out in decoding. */
+    async file(repo: string, path: string, ref: string): Promise<string> {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await (await rawFile(repo, path, ref)).arrayBuffer())
+    },
+    /** The branch's head, or null when there is no such branch. */
+    async branchHead(repo: string, branch: string): Promise<string | null> {
+      let found: any
+      try {
+        found = await getJson(`${repoPath(repo)}/branches/${encodePath(branch)}`, 'the branch')
+      } catch (e) {
+        if (e instanceof Refusal && e.status === 404) return null
+        throw e
+      }
+      if (!SHA.test(found?.commit?.id)) throw new Error('Forgejo returned no head for the branch')
+      return found.commit.id
     },
     async openPulls(repo: string, author: string): Promise<{ number: number; headSha: string; branch: string }[]> {
       const pulls = await paged(`${repoPath(repo)}/pulls?state=open`, 'the open pull requests')
@@ -107,9 +128,9 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
         .filter(p => p?.user?.login === author)
         .map(p => ({ number: Number(p.number), headSha: String(p.head?.sha), branch: String(p.head?.ref) }))
     },
-    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergeBase: string; base: string }> {
+    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedAt: string | null; mergeBase: string; base: string }> {
       const p = (await getJson(`${repoPath(repo)}/pulls/${n}`, 'the pull request')) as any
-      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergeBase: String(p.merge_base ?? ''), base: String(p.base?.ref) }
+      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergedAt: p.merged_at ?? null, mergeBase: String(p.merge_base ?? ''), base: String(p.base?.ref) }
     },
     /** Every path the PR touches. */
     async changedFiles(repo: string, n: number): Promise<string[]> {

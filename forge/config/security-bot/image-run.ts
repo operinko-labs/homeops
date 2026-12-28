@@ -1,0 +1,430 @@
+// The image lane's pull requests and rebuilds: open, merge, follow the rollout. Which of them are due is image-scan.ts's
+// business. Everything the lane does is saved before or right after it happens, so a run may die anywhere: the next one
+// picks up what it finds in the state, never by the look of a branch or a pull request.
+import type { forgejo } from './forgejo.ts'
+import type { ImagePr, ImageState, PendingImagePush, Rebuild } from './image-state.ts'
+import type { RunReport } from './notify.ts'
+import { HARBOR, PINS, pathsOf, pinDiffProblem, refIn, type Pin } from './pins.ts'
+import { imageRolloutOf, runsImage, tagOf } from './rollout.ts'
+import { prActionOf, viewOf } from './rules.ts'
+import type { Scan } from './scan.ts'
+import { AGY, BOT, OLLI, type Site } from './sites.ts'
+import type { SeenLog } from './state.ts'
+import { FORGEJO } from './workspace.ts'
+
+const MIN = 60_000
+export const DAY = 24 * 60 * MIN
+const SITE_BUDGET = { ms: 45 * MIN, text: '45 minutes' }
+// The chart is polled hourly, and a lab-images build waits for a runner and Harbor's scan.
+const LONG_BUDGET = { ms: 120 * MIN, text: '2 hours' }
+type Budget = typeof SITE_BUDGET
+// drupal-init restarts twice before it succeeds on two of the sites, which looks like a failure for a few minutes.
+const FAILING_FOR = 10 * MIN
+const SHA = /^[0-9a-f]{40}$/
+
+export interface ImageDeps {
+  state: ImageState
+  findings(): Promise<string> // site-overview's answer
+  nvd(product: string, version: string): Promise<string[]>
+  tags(image: string): Promise<string[]>
+  digest(image: string, tag: string): Promise<string>
+  scan(ref: string): Scan
+  pods(namespace: string): any[]
+  siteImage(site: Site): string // the image a site's Deployment names now
+}
+export type ImageForge = Pick<ReturnType<typeof forgejo>, 'file' | 'branchHead' | 'openPulls' | 'pull' | 'changedFiles' | 'reviews' | 'comments' | 'gate' | 'check' | 'commitFiles' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'dispatch' | 'runState'>
+
+export interface Outcome { kind: 'acted' | 'wait' | 'ask-olli' | 'no-fix' | 'handed-off' | 'error'; why: string }
+
+/** What this lane shares with the run around it. */
+export interface ImageCtx {
+  dry: boolean; report: RunReport
+  waiting: string[] // rebuilt on every pass
+  notes: string[] // kept for the whole run
+  problem(what: string, e: unknown): void
+  told: { key: string; what: string }[] // to be marked once the summary is out
+  open: Set<string> // the keys of everything still open, and which keys that speaks for
+  covers: ((key: string) => boolean)[]
+  outcomes: { label: string; id: string; keys: string[]; sites: string[]; outcome: Outcome }[]
+  deps: { sites: Site[]; forgejo: ImageForge; seen: SeenLog; images: ImageDeps; now(): Date; log(line: string): void; rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' }
+}
+
+export const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const refusalOf = (e: unknown) => /HTTP (4\d\d)\b/.exec(messageOf(e))?.[1]
+export const nameOf = (r: { repo: string; number: number }) => `${r.repo.split('/')[1]}#${r.number}`
+const urlOf = (r: { repo: string; number: number }) => `${FORGEJO}/${r.repo}/pulls/${r.number}`
+
+export const isLab = (pin: Pin) => pin.workflow !== undefined
+export const siteOf = (ctx: ImageCtx, pin: Pin): Site | undefined => (pin.path === 'Dockerfile' ? ctx.deps.sites.find(s => s.repo === pin.serves[0].site) : undefined)
+export const siteRepository = (site: Site) => `${HARBOR}/${site.repo}`
+export const labRepository = (pin: Pin) => `${HARBOR}/${pin.path.split('/')[0]}`
+/** Every namespace a change of the pin rolls through: a chart release restarts all sites, whichever image moved. */
+export const reachOf = (ctx: ImageCtx, pin: Pin) => ctx.deps.sites.filter(s => pin.serves.some(v => v.site === s.repo)).map(s => s.namespace)
+
+function pinOf(rec: { pin: string }): Pin {
+  const pin = PINS.find(p => p.id === rec.pin)
+  if (!pin) throw new Error(`the bot's map has no ${rec.pin} any more`)
+  return pin
+}
+
+/** The pin's files on main and the ref in them. */
+export async function readPin(ctx: ImageCtx, pin: Pin, at = 'main'): Promise<{ files: Record<string, string>; ref: string }> {
+  const files = Object.fromEntries(await Promise.all(pathsOf(pin).map(async path => [path, await ctx.deps.forgejo.file(pin.repo, path, at)] as const)))
+  return { files, ref: refIn(pin, files[pin.path]) }
+}
+
+/**
+ * Why nothing may merge into these namespaces now: a hold, or a change that hasn't rolled out yet. `soon` when it can end
+ * within this run. The Composer lane asks about the image lane only: its own merges never held each other back.
+ */
+export function blockedBy(ctx: ImageCtx, namespaces: string[], asking: 'image' | 'composer' = 'image'): { why: string; soon: boolean } | null {
+  const { state } = ctx.deps.images
+  const [hold] = state.held(namespaces)
+  if (hold) return { why: `${hold.namespace}, which is on hold`, soon: false }
+  for (const rec of asking === 'image' ? ctx.deps.seen.unverifiedMerges() : []) {
+    const site = ctx.deps.sites.find(s => s.repo === rec.site)
+    if (site && namespaces.includes(site.namespace)) return { why: `the rollout of ${rec.site}#${rec.number}`, soon: true }
+  }
+  for (const rec of state.unverified()) {
+    if (reachOf(ctx, pinOf(rec)).some(n => namespaces.includes(n))) return { why: `the rollout of ${nameOf(rec)}`, soon: true }
+  }
+  for (const r of state.rebuilds()) {
+    if ((r.state === 'started' || r.state === 'built') && reachOf(ctx, pinOf(r)).some(n => namespaces.includes(n))) return { why: `the rebuild of ${r.pin}`, soon: true }
+  }
+  return null
+}
+
+/** Moves every open image pull request and rebuild on, and checks rollouts. True when another round is worth it. */
+export async function imagePass(ctx: ImageCtx): Promise<boolean> {
+  const { state } = ctx.deps.images
+  let more = false
+  const each = async <T>(items: T[], what: (item: T) => string, act: (item: T) => Promise<boolean>) => {
+    for (const item of items) {
+      try { if (await act(item)) more = true } catch (e) { ctx.problem(what(item), e) }
+    }
+  }
+  await each(state.holds(), h => `the hold on ${h.namespace}`, h => checkHold(ctx, h))
+  await each(state.rebuilds(), r => `the rebuild of ${r.pin}`, r => followRebuild(ctx, r))
+  await each([...new Set(PINS.map(p => p.repo))].flatMap(repo => state.openPr(repo) ?? []), nameOf, rec => advance(ctx, rec))
+  await each(state.unverified(), r => `${nameOf(r)} rollout`, r => followMerge(ctx, r))
+  return more
+}
+
+// --- pull requests ------------------------------------------------------------------------------------------------
+
+async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
+  const { deps, dry, report } = ctx
+  const fj = deps.forgejo, { state } = deps.images, { repo } = rec, name = nameOf(rec)
+  const pull = await fj.pull(repo, rec.number)
+  const isOpen = pull.state === 'open'
+  const gate = isOpen ? await fj.gate(repo) : { contexts: [], agy: false }
+  const [reviews, comments, check] = isOpen
+    ? await Promise.all([fj.reviews(repo, rec.number), fj.comments(repo, rec.number), fj.check(repo, pull.headSha, gate.contexts)])
+    : [[], [], 'missing' as const]
+  const action = prActionOf(viewOf({ ...rec, fixRounds: 0 }, pull, reviews, comments, gate, check, deps.now()))
+  switch (action.kind) {
+    case 'wait':
+      ctx.waiting.push(rec.state === 'flagged' ? `${name} (on Olli)` : `${name} (agy's review and the checks)`)
+      return rec.state !== 'flagged'
+    case 'rerequest-agy':
+      ctx.waiting.push(dry ? `${name} (would re-request agy)` : name)
+      if (dry) return false
+      await fj.requestReview(repo, rec.number, AGY)
+      state.savePr({ ...rec, agyRerequestedFor: pull.headSha })
+      return true
+    case 'flag':
+      await flag(ctx, rec, action.reason)
+      return false
+    case 'fix-round':
+      // Only Olli's own changes request gets here on a pull request that is already his.
+      if (rec.state === 'flagged') ctx.waiting.push(`${name} (on Olli: the bot can't change an image pull request)`)
+      else await flag(ctx, rec, `${{ agy: 'agy asked for changes', ci: 'A required check failed', olli: 'You asked for changes' }[action.trigger]}, and the bot has no fix round for image pull requests.`)
+      return false
+    case 'merge':
+      return merge(ctx, rec, pull, action.by)
+    case 'merged':
+      if (!dry) state.savePr({ ...rec, state: 'merged', mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
+      report.merged.push(`${name} (merged by hand)`)
+      return false
+    case 'closed':
+      if (!dry) state.savePr({ ...rec, state: 'closed', closedAt: deps.now().toISOString() })
+      report.handedOff.push(name)
+      return false
+  }
+}
+
+async function flag(ctx: ImageCtx, rec: ImagePr, reason: string): Promise<void> {
+  const { deps, report, dry } = ctx
+  if (!dry) {
+    // Saved first: a run that dies after the comment must not flag (and comment) again.
+    deps.images.state.savePr({ ...rec, state: 'flagged' })
+    await deps.forgejo.requestReview(rec.repo, rec.number, OLLI)
+    await deps.forgejo.comment(rec.repo, rec.number, `@${OLLI} ${reason}`)
+  }
+  report.flagged.push(`${nameOf(rec)}${dry ? ' (would flag)' : ''}: ${reason} ${urlOf(rec)}`)
+}
+
+type Pull = Awaited<ReturnType<ImageForge['pull']>>
+
+/** Why the pull request isn't exactly the change the bot scanned and pushed; null when it is. */
+async function contentProblem(ctx: ImageCtx, rec: ImagePr, pull: Pull): Promise<string | null> {
+  const pin = pinOf(rec), fj = ctx.deps.forgejo
+  if (pull.base !== 'main') return "The pull request's base isn't main."
+  if (pull.headSha !== rec.pushedHead) return "The branch has a commit the bot didn't push."
+  if (!SHA.test(pull.mergeBase)) throw new Error('Forgejo gave no merge base')
+  const changed = [...new Set(await fj.changedFiles(rec.repo, rec.number))]
+  // Told apart from the content first: a file the head doesn't have can't be read there.
+  if (changed.length !== pathsOf(pin).length || pathsOf(pin).some(p => !changed.includes(p))) return `${pinDiffProblem(pin, {}, {}, changed)}.`
+  const read = async (ref: string) => Object.fromEntries(await Promise.all(pathsOf(pin).map(async p => [p, await fj.file(rec.repo, p, ref)] as const)))
+  const [before, after] = await Promise.all([read(pull.mergeBase), read(pull.headSha)])
+  const why = pinDiffProblem(pin, before, after, changed)
+  if (why) return `${why}.`
+  if (refIn(pin, after[pin.path]) !== rec.ref) return `${pin.id}: the pull request pins another image than the one the bot scanned.`
+  // Two changes that both raise the version to the same number merge without a conflict, and the second never ships.
+  if (pin.chart && (await fj.file(rec.repo, pin.chart, 'main')) !== before[pin.chart]) return `${pin.id}: the chart version moved on main since the pull request was opened.`
+  return null
+}
+
+async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'): Promise<boolean> {
+  const { deps, dry, report } = ctx
+  const pin = pinOf(rec), name = nameOf(rec), { state } = deps.images
+  const why = await contentProblem(ctx, rec, pull)
+  if (why) {
+    if (rec.mergeRefusedFor === pull.headSha) ctx.waiting.push(`${name} (on Olli: ${why})`)
+    else await flag(ctx, { ...rec, mergeRefusedFor: pull.headSha }, `${why} The bot won't merge it: please merge it by hand, or close it.`)
+    return false
+  }
+  const block = blockedBy(ctx, reachOf(ctx, pin))
+  if (block) {
+    ctx.waiting.push(`${name} (approved; waits for ${block.why})`)
+    return block.soon
+  }
+  if (dry) {
+    report.merged.push(`${name} (would merge: ${by} approved it, the checks passed and only the pin changed)`)
+    return false
+  }
+  // Read again now: once it's merged, nothing tells any more where the old image ran.
+  const ready = { ...rec, ...whereItRuns(ctx, pin) }
+  state.savePr(ready)
+  try {
+    await deps.forgejo.merge(rec.repo, rec.number, pull.headSha)
+  } catch (e) {
+    const status = refusalOf(e)
+    if (status) {
+      if (rec.mergeRefusedFor === pull.headSha) ctx.waiting.push(`${name} (on Olli: Forgejo refused the merge again, HTTP ${status})`)
+      else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+      return false
+    }
+    // No clear answer: it may have merged, and then nothing else may merge into the same rollout.
+    if ((await deps.forgejo.pull(rec.repo, rec.number).catch(() => null))?.state !== 'merged') throw e
+  }
+  const after = await deps.forgejo.pull(rec.repo, rec.number).catch(() => null)
+  state.savePr({ ...ready, state: 'merged', mergedSha: after?.mergeSha ?? null, mergedAt: after?.mergedAt ?? deps.now().toISOString() })
+  report.merged.push(name)
+  return true
+}
+
+function whereItRuns(ctx: ImageCtx, pin: Pin): { namespaces: string[]; siteTag?: string } {
+  const site = siteOf(ctx, pin)
+  if (site) return { namespaces: [site.namespace], siteTag: tagOf(ctx.deps.images.siteImage(site)) }
+  return { namespaces: reachOf(ctx, pin).filter(n => runsImage(ctx.deps.images.pods(n), pin.image)) }
+}
+
+export async function openPull(ctx: ImageCtx, pin: Pin, files: Record<string, string>, p: Omit<PendingImagePush, 'head'>): Promise<string> {
+  const { forgejo: fj, images: { state } } = ctx.deps
+  // Before the commit: a branch from a run that died here is found again by its name.
+  state.setPending(pin.repo, { ...p, head: '' })
+  let head: string
+  try {
+    head = await fj.commitFiles(pin.repo, p.branch, p.title, files)
+  } catch (e) {
+    const status = refusalOf(e)
+    if (status === '422') { // the branch exists: only its content can tell whose it is
+      const adopted = await resume(ctx, pin.repo)
+      if (adopted) return adopted
+    } else if (status) state.setPending(pin.repo, null)
+    throw e
+  }
+  state.setPending(pin.repo, { ...p, head })
+  return nameOf(await record(ctx, { ...p, head }, pin, await fj.createPull(pin.repo, p.branch, p.title, p.body)))
+}
+
+async function record(ctx: ImageCtx, p: PendingImagePush, pin: Pin, number: number): Promise<ImagePr> {
+  const { state } = ctx.deps.images, now = ctx.deps.now().toISOString()
+  const rec: ImagePr = {
+    pin: p.pin, repo: pin.repo, number, branch: p.branch, state: 'pr-open', pushedHead: p.head, pushedAt: now, openedAt: now, agyRerequestedFor: null,
+    ref: p.ref, from: p.from, keys: p.keys, ...whereItRuns(ctx, pin), mergedSha: null, mergedAt: null, verifiedAt: null,
+  }
+  state.savePr(rec)
+  state.setPending(pin.repo, null)
+  ctx.report.opened.push(nameOf(rec))
+  return rec
+}
+
+/** A pull request the last run began but didn't record: open or adopt it, never a second one. Returns its name. */
+export async function resume(ctx: ImageCtx, repo: string): Promise<string | null> {
+  const { forgejo: fj, images: { state } } = ctx.deps
+  const p = state.pending(repo)
+  if (!p) return null
+  const recorded = state.prs().find(r => r.repo === repo && r.branch === p.branch)
+  const found = recorded ? undefined : (await fj.openPulls(repo, BOT)).find(x => x.branch === p.branch)
+  const head = recorded ? null : found?.headSha ?? (await fj.branchHead(repo, p.branch))
+  if (!head) { // recorded after all, or the commit never landed
+    if (!ctx.dry) state.setPending(repo, null)
+    return null
+  }
+  if (ctx.dry) {
+    ctx.report.opened.push(`${p.pin}: would take up the pull request of an earlier run on ${p.branch}`)
+    return p.branch
+  }
+  const rec = await record(ctx, { ...p, head: p.head || head }, pinOf(p), found?.number ?? (await fj.createPull(repo, p.branch, p.title, p.body)))
+  const why = await contentProblem(ctx, rec, await fj.pull(repo, rec.number))
+  if (why) await flag(ctx, rec, why)
+  return nameOf(rec)
+}
+
+// --- rebuilds -----------------------------------------------------------------------------------------------------
+
+export async function startRebuild(ctx: ImageCtx, pin: Pin, keys: string[]): Promise<void> {
+  const { state } = ctx.deps.images, site = siteOf(ctx, pin)
+  const r: Rebuild = { pin: pin.id, keys, at: ctx.deps.now().toISOString(), run: null, before: site ? tagOf(ctx.deps.images.siteImage(site)) : '', state: 'started' }
+  state.startRebuild(r)
+  try {
+    state.saveRebuild({ ...r, run: await ctx.deps.forgejo.dispatch(pin.repo, workflowOf(pin)) })
+  } catch (e) {
+    const status = refusalOf(e)
+    if (status) state.settleRebuild({ ...r, state: 'failed', why: `Forgejo refused to start ${workflowOf(pin)} (HTTP ${status})` }, keys)
+    throw e
+  }
+}
+
+export const workflowOf = (pin: Pin) => pin.workflow ?? 'ci.yml'
+
+async function followRebuild(ctx: ImageCtx, r: Rebuild): Promise<boolean> {
+  if (r.state !== 'started' && r.state !== 'built') return false
+  const { deps, dry } = ctx, { state } = deps.images
+  const pin = pinOf(r), site = siteOf(ctx, pin), now = deps.now()
+  const waits = (what: string) => { ctx.waiting.push(`${r.pin} (rebuild: ${what})`); return true }
+  // A rebuild that failed counts as tried, or it would be started again every day.
+  const failed = (why: string, rollout?: true) => {
+    if (dry) (rollout ? ctx.report.rolloutFailed : ctx.report.flagged).push(`the rebuild of ${r.pin} failed: ${why}`)
+    else state.settleRebuild({ ...r, state: 'failed', why, ...(rollout && { rollout }) }, r.keys)
+    return false
+  }
+  if (r.state === 'started') {
+    const late = now.getTime() - Date.parse(r.at) > LONG_BUDGET.ms
+    if (r.run === null) return late ? failed(`Forgejo never confirmed that ${workflowOf(pin)} started`) : waits('Forgejo has not confirmed the start')
+    const run = await deps.forgejo.runState(pin.repo, r.run)
+    if (run === 'failure') return failed(`${workflowOf(pin)} failed in ${pin.repo}`)
+    if (run === 'running') return late ? failed(`${workflowOf(pin)} still ran after ${LONG_BUDGET.text}`) : waits(`${workflowOf(pin)} runs`)
+    r = site ? { ...r, state: 'built', builtAt: now.toISOString() } : { ...r, state: 'done' }
+    if (!dry) state.saveRebuild(r)
+    if (!site) return false
+  }
+  const tag = tagOf(deps.images.siteImage(site!)), v = judge(tag === r.before ? 'pending' : siteState(ctx, site!, tag), r.builtAt!, r.failedSince, SITE_BUDGET, now)
+  if (v.verdict === 'failed') {
+    if (!dry) state.hold([site!.namespace], siteRepository(site!), tag, `the rebuild of ${r.pin} ${v.why}`, r.before)
+    return failed(v.why!, true)
+  }
+  if (!dry) state.saveRebuild({ ...r, state: v.verdict === 'done' ? 'done' : 'built', failedSince: v.failedSince })
+  return v.verdict === 'pending' && waits(v.failedSince ? 'its pods fail; looking again' : 'rollout')
+}
+
+// --- rollouts -----------------------------------------------------------------------------------------------------
+
+type State = 'done' | 'pending' | 'failed'
+
+/** A failure counts once it has lasted, a pending rollout once its time is up. */
+function judge(state: State, since: string, failedSince: string | undefined, budget: Budget, now: Date): { verdict: State; why?: string; failedSince?: string } {
+  if (state === 'done') return { verdict: 'done' }
+  if (state === 'failed') {
+    const first = failedSince ?? now.toISOString()
+    return now.getTime() - Date.parse(first) >= FAILING_FOR ? { verdict: 'failed', why: 'has pods that keep failing on the new image' } : { verdict: 'pending', failedSince: first }
+  }
+  return now.getTime() - Date.parse(since) > budget.ms ? { verdict: 'failed', why: `is not rolled out after ${budget.text}` } : { verdict: 'pending' }
+}
+
+/** How a site's rollout of the image it names now is going. */
+function siteState(ctx: ImageCtx, site: Site, tag: string): State {
+  const sha = /(?:^|-)sha-([0-9a-f]{7})(?:-\d+)?$/.exec(tag)?.[1]
+  return sha ? ctx.deps.rollout(site, sha) : 'pending'
+}
+
+/** A later change of the pin, by anyone, takes the ref's place; a return to the old one doesn't. */
+async function chartState(ctx: ImageCtx, pin: Pin, namespace: string, ref: string, before: string): Promise<State> {
+  const pods = ctx.deps.images.pods(namespace)
+  const state = imageRolloutOf(pods, pin.image, ref)
+  if (state === 'done') return state
+  const { ref: now } = await readPin(ctx, pin)
+  return now === ref || now === before ? state : imageRolloutOf(pods, pin.image, now)
+}
+
+async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
+  const { deps, dry, report } = ctx, { state } = deps.images
+  const pin = pinOf(rec), name = nameOf(rec), site = siteOf(ctx, pin), now = deps.now(), since = rec.mergedAt!
+  const save = (r: ImagePr) => { rec = r; if (!dry) state.savePr(r) }
+  if (isLab(pin)) {
+    const stamp = since.replace(/\D/g, '').slice(0, 12), prefix = `${pin.path.split('/')[1]}-`
+    const built = (await deps.images.tags(labRepository(pin))).some(t => t.startsWith(prefix) && /^\d{12}$/.test(t.slice(prefix.length)) && t.slice(prefix.length) >= stamp)
+    if (built) save({ ...rec, verifiedAt: now.toISOString() })
+    else if (now.getTime() - Date.parse(since) > LONG_BUDGET.ms) {
+      const why = `its build pushed no new image within ${LONG_BUDGET.text} of the merge`
+      if (dry) report.flagged.push(`${name}: ${why}`)
+      save({ ...rec, failures: { '': why }, verifiedAt: now.toISOString() })
+    } else {
+      ctx.waiting.push(`${name} (merged; its build)`)
+      return true
+    }
+    return false
+  }
+  if (site && !rec.mergedSha) {
+    const { mergeSha } = await deps.forgejo.pull(rec.repo, rec.number)
+    if (mergeSha) save({ ...rec, mergedSha: mergeSha })
+  }
+  const pending: string[] = []
+  for (const namespace of rec.namespaces.filter(n => !rec.settled?.includes(n))) {
+    const now1 = site ? (rec.mergedSha && SHA.test(rec.mergedSha) ? deps.rollout(site, rec.mergedSha.slice(0, 7)) : 'pending') : await chartState(ctx, pin, namespace, rec.ref, rec.from)
+    const v = judge(now1, since, rec.failedSince?.[namespace], site ? SITE_BUDGET : LONG_BUDGET, now)
+    const { [namespace]: _, ...others } = rec.failedSince ?? {}
+    if (v.verdict === 'pending') {
+      pending.push(namespace)
+      save({ ...rec, failedSince: v.failedSince ? { ...others, [namespace]: v.failedSince } : others })
+      continue
+    }
+    if (v.verdict === 'failed') {
+      if (dry) report.rolloutFailed.push(`${name} in ${namespace}: ${v.why} (would hold every change that reaches it)`)
+      // The hold comes first: a run that dies here judges the namespace again, but nothing merges in between.
+      else if (site) state.hold([namespace], siteRepository(site), `sha-${rec.mergedSha?.slice(0, 7)}`, `${name} ${v.why}`, rec.siteTag ?? '')
+      else state.hold([namespace], pin.image, rec.ref, `${name} ${v.why}`, rec.from)
+    }
+    save({ ...rec, failedSince: others, settled: [...(rec.settled ?? []), namespace], ...(v.why && { failures: { ...rec.failures, [namespace]: v.why } }) })
+  }
+  if (!pending.length) {
+    save({ ...rec, verifiedAt: now.toISOString() })
+    return false
+  }
+  ctx.waiting.push(`${name} (merged; rollout in ${pending.join(', ')})`)
+  return true
+}
+
+/** Ends a hold once the namespace is healthy on the held image or a newer one. Back on the old image is not enough. */
+async function checkHold(ctx: ImageCtx, h: ReturnType<ImageState['holds']>[number]): Promise<boolean> {
+  const { sites, images, log } = ctx.deps
+  const site = sites.find(s => s.namespace === h.namespace && siteRepository(s) === h.image)
+  let state: State
+  if (site) {
+    const tag = tagOf(images.siteImage(site))
+    state = tag === h.before ? 'pending' : siteState(ctx, site, tag)
+  } else {
+    const pin = PINS.find(p => p.image === h.image && !isLab(p) && reachOf(ctx, p).includes(h.namespace))
+    if (!pin) throw new Error(`the bot's map has no pin for ${h.image} any more`)
+    state = await chartState(ctx, pin, h.namespace, h.ref, h.before)
+  }
+  if (state !== 'done') ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; nothing that reaches it merges until it runs that image or a newer one)`)
+  else if (ctx.dry) ctx.waiting.push(`${h.namespace} (healthy again; would end its hold)`)
+  else {
+    images.state.release(h.namespace, h.image)
+    log(`${h.namespace} is healthy again; its hold ended`)
+  }
+  return false
+}

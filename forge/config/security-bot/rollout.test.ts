@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { imageRolloutOf, kubectlArgs, rolloutStateOf } from './rollout.ts'
+import { imageRolloutOf, kubectlArgs, rolloutStateOf, runsImage, siteImageOf } from './rollout.ts'
 
 const IMG = (tag: string) => `harbor.vaderrp.com/operinko-labs/ruoka-admin:${tag}`
 const deploy = (tag: string, over: any = {}) => ({
@@ -150,4 +150,17 @@ test('crash loops on another ref, or a drupal-init that succeeded after restarts
   const p: any = workload(nu)
   p.status.initContainerStatuses[0].restartCount = 2
   assert.equal(of(p), 'done')
+})
+
+test('runsImage: any tag of the image on a live pod counts, a finished pod or another image does not', () => {
+  const pod = (image: string, phase = 'Running') => ({ status: { phase }, spec: { initContainers: [{ image: 'busybox:1' }], containers: [{ image }] } })
+  assert.equal(runsImage([pod('docker.io/wodby/vinyl:9.1')], 'wodby/vinyl'), true)
+  assert.equal(runsImage([pod('wodby/vinyl:9.1', 'Succeeded'), pod('wodby/vinyl-extra:9.1')], 'wodby/vinyl'), false)
+  assert.equal(runsImage([], 'wodby/vinyl'), false)
+})
+
+test("siteImageOf: the Deployment's php-fpm image, and an error without one", () => {
+  const deploy = (name: string) => ({ spec: { template: { spec: { containers: [{ name: 'nginx', image: 'n:1' }, { name, image: 'site:sha-abc1234' }] } } } })
+  assert.equal(siteImageOf(deploy('php-fpm')), 'site:sha-abc1234')
+  assert.throws(() => siteImageOf(deploy('other')), /no php-fpm/)
 })

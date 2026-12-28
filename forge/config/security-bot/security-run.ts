@@ -9,9 +9,14 @@ import { fileURLToPath } from 'node:url'
 import { keyOf, type Advisory } from './audit.ts'
 import { movesOf, prBodyOf, prTitleOf, roundBrief, scanBrief } from './brief.ts'
 import { forgejo } from './forgejo.ts'
+import { blockedBy, imagePass, messageOf, type ImageCtx, type ImageDeps, type ImageForge } from './image-run.ts'
+import { imageReport, imageScan } from './image-scan.ts'
+import { ImageState } from './image-state.ts'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
-import { kubectlJson, rolloutStateOf } from './rollout.ts'
-import { prActionOf, type CommentView, type Gate, type PrAction, type PrView, type ReviewView } from './rules.ts'
+import { registry } from './registry.ts'
+import { kubectlJson, kubectlRaw, rolloutStateOf, siteImageOf } from './rollout.ts'
+import { prActionOf, viewOf, type CommentView, type PrAction, type ReviewView } from './rules.ts'
+import { scanImage } from './scan.ts'
 import { AGY, BOT, OLLI, OWNER, SITES, type Site } from './sites.ts'
 import { SeenLog, type PrRecord } from './state.ts'
 import { reviewItemsOf } from './gate.ts'
@@ -26,7 +31,7 @@ const ROLLOUT_BUDGET = 45 * 60_000
 const SHA = /^[0-9a-f]{40}$/
 
 type Mode = 'scan' | 'advance' | 'dry-run'
-type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'gate' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
+type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'gate' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'> & ImageForge
 /**
  * Extra fields in the record's JSON: a merged record's merge time (for the rollout's 45-minute budget), the Olli
  * changes request whose fix round found no fix (not run again), and the head whose merge Forgejo refused (flagged once).
@@ -47,6 +52,7 @@ export interface RunDeps {
   checkout(site: Site, rev: string): Promise<Checkout | { cannotFix: string }>
   branchHead(site: Site, branch: string): Promise<string | null>
   rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed'
+  images: ImageDeps
   log(line: string): void
 }
 
@@ -73,12 +79,11 @@ export function modeOf(argv: string[], now: Date, scanned: (slot: string) => boo
 const repoOf = (site: Site) => `${OWNER}/${site.repo}`
 const urlOf = (site: Site, n: number) => `${FORGEJO}/${repoOf(site)}/pulls/${n}`
 const idsOf = (a: Advisory[]) => [...new Set(a.map(x => x.advisoryId))].join(', ')
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** Model-written text going into a PR comment or the summary: one line, short, in a code span (no mentions or links). */
 const quoted = (s: string) => `\`${s.replace(/\s+/g, ' ').trim().replace(/`/g, "'").slice(0, 300)}\``
 
-interface Ctx {
-  mode: Mode; deps: RunDeps; report: RunReport; dry: boolean; broken: boolean; waiting: string[]; notes: string[]
+interface Ctx extends ImageCtx {
+  mode: Mode; deps: RunDeps; broken: boolean
   acted: Set<string> // PRs this run already fixed, flagged, merged or re-requested
   stuck: Set<string> // PRs whose fix round threw in this run: not tried again until the next run
 }
@@ -91,14 +96,14 @@ function problem(ctx: Ctx, what: string, e: unknown): void {
 }
 
 export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
-  const report: RunReport = { mode, merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [] }
+  const report: RunReport = { mode, merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rebuilt: [], rolloutFailed: [], usageLimit: false, errors: [] }
   // The lock comes first: a run that finds it held leaves no trace, not even a Healthchecks ping.
   const release = deps.lock()
   if (!release) {
     deps.log('another run holds the lock')
     return report
   }
-  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set() }
+  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], outcomes: [], problem: (what, e) => problem(ctx, what, e) }
   try {
     await deps.hc('/start')
     if (!ctx.dry) {
@@ -106,13 +111,17 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     }
     let more = await pass(ctx)
     if (mode !== 'advance') await scan(ctx)
-    more ||= report.opened.length > 0
+    // Every run does the images: they cost no model time, and Monday's builds are to go out the same day.
+    if (await imagePass(ctx)) more = true
+    await imageScan(ctx)
+    more ||= report.opened.length > 0 || report.rebuilt.length > 0
     // Poll while a PR waits on agy or CI (not on Olli) or a rollout is still within its budget.
     if (!ctx.dry) {
       const until = deps.now().getTime() + POLL_FOR
       while (more && deps.now().getTime() + POLL_EVERY <= until) {
         await deps.sleep(POLL_EVERY)
         more = await pass(ctx)
+        if (await imagePass(ctx)) more = true
       }
     }
   } catch (e) {
@@ -120,11 +129,17 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
   } finally {
     release()
   }
+  try { imageReport(ctx) } catch (e) { problem(ctx, 'image report', e) }
   report.waiting = [...ctx.waiting, ...ctx.notes]
   try {
     await deps.ntfy(summaryOf(report))
+    // Only now: marked before, what a failed send held would never be told.
+    if (!ctx.dry) {
+      deps.images.state.markTold(ctx.told)
+      deps.images.state.forgetGone(ctx.open, key => ctx.covers.some(covers => covers(key)))
+    }
   } catch (e) {
-    deps.log(`summary not sent: ${messageOf(e)}`)
+    deps.log(`summary not sent, or not marked as sent: ${messageOf(e)}`)
     ctx.broken = true
   }
   await deps.hc(ctx.broken ? '/fail' : '')
@@ -145,22 +160,6 @@ async function pass(ctx: Ctx): Promise<boolean> {
     }
   }
   return (await verify(ctx)) || more
-}
-
-/** What rules.ts sees: the agy notice a re-request answered is old news. */
-function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string; base: string }, reviews: ReviewView[], comments: CommentView[], gate: Gate, check: PrView['check'], now: Date): PrView {
-  let all = comments
-  if (rec.agyRerequestedFor === pull.headSha) {
-    const answered = all
-      .filter(c => c.user === AGY && Date.parse(c.createdAt) > Date.parse(rec.pushedAt))
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0]
-    all = all.filter(c => c !== answered)
-  }
-  return {
-    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, base: pull.base, gate, check, reviews, comments: all,
-    flagged: rec.state === 'flagged', fixRounds: rec.fixRounds, agyRerequestedFor: rec.agyRerequestedFor, now: now.toISOString(),
-    olliNoFix: rec.olliNoFix ?? null,
-  }
 }
 
 /** A fix round pushed but the run ended before recording it: record it as the round would have. */
@@ -211,8 +210,7 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
       await flag(ctx, site, rec, action.reason)
       return false
     case 'merge':
-      await merge(ctx, site, rec, pull.headSha, action.by)
-      return false
+      return merge(ctx, site, rec, pull.headSha, action.by)
     case 'merged':
       // Merged by hand, or by a run that ended before recording it: the PR's findings are merged all the same.
       if (!dry) {
@@ -250,7 +248,7 @@ async function flag(ctx: Ctx, site: Site, rec: Rec, reason: string): Promise<voi
   ctx.report.flagged.push(`${tag}: ${reason} ${url}`)
 }
 
-async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli' | 'agy'): Promise<void> {
+async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli' | 'agy'): Promise<boolean> {
   const { deps, report } = ctx
   const tag = `${site.repo}#${rec.number}`, repo = repoOf(site)
   // A package that moved repository merges only on Olli's approval. Checked here, on the head that would merge, so no
@@ -260,12 +258,18 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli'
     const items = reviewItemsOf(JSON.parse(before), JSON.parse(after))
     if (items.length) {
       await flag(ctx, site, rec, needsOlli(items))
-      return
+      return false
     }
+  }
+  // An image change is rolling out there, or failed to: two changes in one rollout couldn't be told apart.
+  const block = blockedBy(ctx, [site.namespace], 'composer')
+  if (block) {
+    ctx.waiting.push(`${tag} (approved; waits for ${block.why})`)
+    return block.soon
   }
   if (ctx.dry) {
     report.merged.push(`${tag} (would merge)`)
-    return
+    return false
   }
   try {
     await deps.forgejo.merge(repo, rec.number, headSha)
@@ -276,13 +280,14 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli'
     if (!status) throw e
     if (rec.mergeRefusedFor === headSha) ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
     else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
-    return
+    return false
   }
   const mergedSha = await deps.forgejo.pull(repo, rec.number).then(p => p.mergeSha, () => null)
   const now = deps.now()
   deps.seen.savePr({ ...rec, state: 'merged', mergedSha, mergedAt: now.toISOString() })
   deps.seen.mark(deps.seen.openKeysOf(site.repo, rec.number), 'merged', now, { pr: rec.number })
   report.merged.push(tag)
+  return false
 }
 
 async function fixRound(ctx: Ctx, site: Site, rec: Rec, headSha: string, action: Extract<PrAction, { kind: 'fix-round' }>, reviews: ReviewView[], comments: CommentView[]): Promise<boolean> {
@@ -393,6 +398,8 @@ async function scan(ctx: Ctx): Promise<void> {
   for (const site of deps.sites) {
     try {
       const advisories = await deps.audit(site, 'main')
+      advisories.forEach(a => ctx.open.add(toldKeyOf(a)))
+      ctx.covers.push(key => key.startsWith(`composer|${site.repo}|`))
       if ((await resumePending(ctx, site, advisories)) !== 'none') continue
       if (!deps.seen.due(advisories, now).length) continue
       const open = deps.seen.openPr(site.repo)
@@ -426,8 +433,15 @@ async function scan(ctx: Ctx): Promise<void> {
 
 const needsOlli = (items: string[]) => `This fix needs your review before it merges: ${items.join('; ')}.`
 
+/** Apart from the image lane's keys, which have as many parts. */
+const toldKeyOf = (a: Advisory) => `composer|${keyOf(a)}`
+
 function noFix(ctx: Ctx, site: Site, advisories: Advisory[], reason: string): void {
   ctx.deps.seen.mark(advisories.map(keyOf), 'no-fix', ctx.deps.now(), { reason: reason.slice(0, 1000) })
+  // Named once while it lasts, whatever the model's reason: that is worded anew at every try.
+  const news = advisories.map(toldKeyOf).filter(key => !ctx.deps.images.state.wasTold(key, 'no-fix'))
+  if (!news.length) return ctx.deps.log(`${site.repo}: still no fix: ${quoted(reason)}`)
+  ctx.told.push(...news.map(key => ({ key, what: 'no-fix' })))
   ctx.report.noFix.push(`${site.repo}: ${quoted(reason)}`)
 }
 
@@ -506,12 +520,39 @@ function realRollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed
   return rolloutStateOf(deploy, pods, shortSha)
 }
 
+const SITE_OVERVIEW = '/api/v1/namespaces/tools/services/http:site-overview:8080/proxy/bot'
+
+/** The CVEs NVD lists for a version. A refusal throws: it never reads as "no CVEs". */
+export function parseNvd(json: string, product: string, version: string): string[] {
+  const doc = JSON.parse(json)
+  if (doc?.product !== product || doc.version !== version || !Array.isArray(doc.cves) || doc.cves.some((c: unknown) => typeof c !== 'string')) throw new Error(`site-overview's NVD answer for ${product} ${version} is unreadable`)
+  return doc.cves
+}
+
+function realImages(state: ImageState): ImageDeps {
+  const { tags, digest } = registry()
+  const nvd = new Map<string, string[]>()
+  return {
+    state, tags, digest,
+    findings: async () => kubectlRaw(`${SITE_OVERVIEW}/findings`),
+    async nvd(product, version) {
+      const query = new URLSearchParams({ product, version }).toString()
+      const known = nvd.get(query) ?? parseNvd(kubectlRaw(`${SITE_OVERVIEW}/nvd?${query}`), product, version)
+      nvd.set(query, known)
+      return known
+    },
+    scan: ref => scanImage(ref),
+    pods: namespace => kubectlJson(['-n', namespace, 'get', 'pods']).items ?? [],
+    siteImage: site => siteImageOf(kubectlJson(['-n', site.namespace, 'get', 'deployment', site.deployment])),
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   process.chdir(CWD) // sudo keeps the runner's working directory, which secbot (so its podman) can't enter
   assertUser('secbot')
   const token = secret('forgejo-token'), ntfyToken = secret('ntfy-token'), hcUrl = secret('hc-url')
   const fj = forgejo(FORGEJO, token)
-  const seen = new SeenLog(STATE_DB)
+  const seen = new SeenLog(STATE_DB), images = new ImageState(STATE_DB)
   try {
     const now = new Date()
     const mode = modeOf(argv, now, slot => seen.scannedOn(slot))
@@ -529,12 +570,14 @@ async function main(argv: string[]): Promise<number> {
       checkout: (site, rev) => checkoutOf(site, rev, { token, now: new Date() }),
       branchHead: async (site, branch) => branchHeadOf(site, branch, token),
       rollout: realRollout,
+      images: realImages(images),
       log: line => process.stderr.write(`security-run: ${line}\n`),
     })
     const s = summaryOf(report)
     process.stdout.write(`${s.title}\n${s.body}\n`)
     return report.errors.length ? 1 : 0
   } finally {
+    images.close()
     seen.close()
   }
 }

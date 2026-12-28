@@ -4,12 +4,13 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ImageState } from './image-state.ts'
 import { SeenLog, type PrRecord } from './state.ts'
 import { keyOf, type Advisory } from './audit.ts'
 import type { Site } from './sites.ts'
 import type { PipelineResult } from './pipeline.ts'
 import type { CommentView, Gate, PrView, ReviewView } from './rules.ts'
-import { modeOf, run, scanSlotOf, type RunDeps } from './security-run.ts'
+import { modeOf, parseNvd, run, scanSlotOf, type RunDeps } from './security-run.ts'
 
 const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
 const REPO = 'operinko-labs/leo_cal'
@@ -44,7 +45,7 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async openPulls(repo) {
       return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch }))
     },
-    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergeBase: 'a'.repeat(40), base: p.base ?? 'main' } },
+    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergedAt: null, mergeBase: 'a'.repeat(40), base: p.base ?? 'main' } },
     async reviews(repo, n) { return at(repo, n).reviews },
     async comments(repo, n) { return at(repo, n).comments },
     async reviewComments(_repo, _n, id) { calls.push(['reviewComments', id]); return opts.inline?.[id] ?? [] },
@@ -61,7 +62,15 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async requestReview(repo, n, login) { calls.push(['requestReview', repo, n, login]) },
     async comment(repo, n, body) { calls.push(['comment', repo, n, body]) },
     async close(repo, n) { calls.push(['close', repo, n]); at(repo, n).state = 'closed' },
+    // The image lane's calls, which nothing here should lead to.
+    async file() { throw new Error('not here') },
+    async branchHead() { throw new Error('not here') },
+    async changedFiles() { throw new Error('not here') },
+    async commitFiles() { throw new Error('not here') },
+    async dispatch() { throw new Error('not here') },
+    async runState() { throw new Error('not here') },
   }
+  const sources = () => [...(opts.sites ?? [LEO]).map(s => s.repo), 'lab-images', 'charts'].flatMap(site => ['images', 'runtimes'].map(source => ({ site, source, last_success: iso(t), interval: 86400 })))
   const deps: RunDeps = {
     sites: opts.sites ?? [LEO],
     forgejo,
@@ -97,6 +106,12 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     branchHead: async (_site, branch) => branches.get(branch) ?? null,
     rollout: () => opts.rollout ?? 'done',
     log: () => {},
+    images: {
+      state: new ImageState(dbPath),
+      findings: async () => JSON.stringify({ findings: [], sources: sources(), unscanned: [] }),
+      nvd: async () => [], tags: async () => [], digest: async () => '', pods: () => [], siteImage: () => '',
+      scan: () => { throw new Error('not here') },
+    },
   }
   const findings = () => (new DatabaseSync(dbPath).prepare('SELECT key, state, pr FROM findings ORDER BY key').all() as { key: string; state: string; pr: number | null }[]).map(r => ({ ...r }))
   const prs = () => (new DatabaseSync(dbPath).prepare('SELECT json FROM prs ORDER BY number').all() as { json: string }[]).map(r => JSON.parse(r.json) as PrRecord & { mergedAt?: string })
@@ -325,13 +340,37 @@ test('a fixed pipeline with no version change opens no PR', async () => {
   assert.match(report.noFix[0], /no version change/)
 })
 
-test('a no-fix finding is tried again at the next day\'s scan', async () => {
-  const w = world({ results: [{ kind: 'cannot-fix', reason: 'no patched release' }, { kind: 'cannot-fix', reason: 'no patched release' }] })
-  await run('scan', w.deps)
+test('a no-fix finding is tried again at the next day\'s scan, and named in the first summary only', async () => {
+  const noFix = (reason: string): PipelineResult => ({ kind: 'cannot-fix', reason })
+  const advisories = { leo_cal: [adv()] }
+  const w = world({ advisories, results: [noFix('no patched release'), noFix('still no patched release'), noFix('none'), noFix('none again')] })
+  const first = await run('scan', w.deps)
+  assert.match(first.noFix[0], /no patched release/)
   w.setTime(T0 + 86400_000)
-  const report = await run('scan', w.deps)
+  const second = await run('scan', w.deps)
   assert.equal(w.named('pipeline').length, 2)
-  assert.match(report.noFix[0], /no patched release/)
+  assert.deepEqual(second.noFix, []) // the model words its reason anew each time: that is no news
+  // A second advisory is.
+  advisories.leo_cal = [adv(), adv({ advisoryId: 'PKSA-2' })]
+  w.setTime(T0 + 2 * 86400_000)
+  assert.equal((await run('scan', w.deps)).noFix.length, 1)
+  // One that went away and came back is named again; a run without a scan forgets nothing.
+  advisories.leo_cal = []
+  w.setTime(T0 + 3 * 86400_000)
+  await run('scan', w.deps)
+  advisories.leo_cal = [adv()]
+  w.setTime(T0 + 4 * 86400_000)
+  assert.equal((await run('scan', w.deps)).noFix.length, 1)
+})
+
+test('a no-fix finding is named again when its summary was not sent', async () => {
+  const w = world({ results: [{ kind: 'cannot-fix', reason: 'none' }, { kind: 'cannot-fix', reason: 'none' }] })
+  const ntfy = w.deps.ntfy
+  w.deps.ntfy = async () => { throw new Error('ntfy refused: HTTP 500') }
+  await run('scan', w.deps)
+  w.deps.ntfy = ntfy
+  w.setTime(T0 + 86400_000)
+  assert.equal((await run('scan', w.deps)).noFix.length, 1)
 })
 
 test('a fix that moves a package to another repository opens its PR and hands it to Olli', async () => {
@@ -839,4 +878,12 @@ test('every run sends one summary and pings Healthchecks start and success', asy
   assert.equal(w.named('ntfy').length, 1)
   assert.equal(w.named('ntfy')[0][1], 'security-bot: nothing to do')
   assert.deepEqual(w.named('hc'), [['hc', '/start'], ['hc', '']])
+})
+
+test("parseNvd: only an answer about the very version asked for counts", () => {
+  const answer = (over = {}) => JSON.stringify({ product: 'php', version: '8.5.14', cves: ['CVE-1'], ...over })
+  assert.deepEqual(parseNvd(answer(), 'php', '8.5.14'), ['CVE-1'])
+  for (const bad of ['{}', 'null', answer({ version: '8.5.13' }), answer({ product: 'nginx' }), answer({ cves: null }), answer({ cves: [1] })]) {
+    assert.throws(() => parseNvd(bad, 'php', '8.5.14'), /unreadable/)
+  }
 })

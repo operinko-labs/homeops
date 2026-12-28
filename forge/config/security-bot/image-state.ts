@@ -5,12 +5,32 @@ export interface ImagePr {
   pin: string; repo: string; number: number; branch: string; state: 'pr-open' | 'flagged' | 'merged' | 'closed'
   pushedHead: string; pushedAt: string; openedAt: string; agyRerequestedFor: string | null; mergeRefusedFor?: string
   ref: string; keys: string[] // the new image ref, and the findings it is meant to clear
-  mergedSha: string | null; mergedAt: string | null; verifiedAt: string | null
+  from: string // the ref it replaces
+  namespaces: string[] // where the image ran before the merge: only there can a rollout be seen
+  siteTag?: string // for a site's own Dockerfile: the tag of the site image that ran before the merge
+  mergedSha: string | null; mergedAt: string | null
+  verifiedAt: string | null // when the rollout was judged in every namespace, well or badly
+  failedSince?: Record<string, string> // per namespace, when its pods were first seen failing
+  settled?: string[] // the namespaces already judged
+  failures?: Record<string, string> // what went wrong, per namespace; '' for a build that gave no image
+  closedAt?: string // closed by hand
 }
-/** A pushed branch whose pull request isn't recorded yet: enough to open or adopt it. */
-export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[] }
-/** An image that failed to roll out in a namespace, at the ref that failed. */
-export interface Hold { namespace: string; image: string; ref: string; why: string }
+/**
+ * A branch whose pull request isn't recorded yet: enough to open or adopt it. Written before the commit, so that a run
+ * that dies in between leaves no branch nobody knows of; `head` is '' until the commit's answer is in.
+ */
+export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[]; from: string; title: string; body: string }
+/** An image that failed to roll out in a namespace, at the ref that failed; `before` is the ref it replaced. */
+export interface Hold { namespace: string; image: string; ref: string; why: string; before: string }
+/** The newest rebuild the bot started for a pin. */
+export interface Rebuild {
+  pin: string; keys: string[] // the findings it is meant to clear
+  at: string; run: number | null // null: Forgejo hasn't confirmed the start
+  before: string // for a site: the tag that ran before
+  state: 'started' | 'built' | 'done' | 'failed' // built: a site's image exists, its rollout isn't judged yet
+  builtAt?: string; failedSince?: string
+  why?: string; rollout?: true // a failure's reason, and whether it broke a site
+}
 
 export class ImageState {
   private db: DatabaseSync
@@ -24,14 +44,25 @@ export class ImageState {
       CREATE TABLE IF NOT EXISTS image_prs (repo TEXT NOT NULL, number INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, number));
       CREATE TABLE IF NOT EXISTS image_pending (repo TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_rebuilds (pin TEXT PRIMARY KEY, at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY (namespace, image));
+      CREATE TABLE IF NOT EXISTS image_rebuild_runs (pin TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS image_tries (key TEXT PRIMARY KEY, n INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS image_waits (key TEXT PRIMARY KEY, why TEXT NOT NULL, since TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, before TEXT NOT NULL, PRIMARY KEY (namespace, image));
       CREATE TABLE IF NOT EXISTS image_told (key TEXT PRIMARY KEY, what TEXT NOT NULL);
     `)
   }
 
   close(): void { this.db.close() }
 
-  private prs(): ImagePr[] {
+  private atOnce(write: () => void): void {
+    this.db.exec('BEGIN')
+    try {
+      write()
+      this.db.exec('COMMIT')
+    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+
+  prs(): ImagePr[] {
     return (this.db.prepare('SELECT json FROM image_prs').all() as { json: string }[]).map((r) => JSON.parse(r.json) as ImagePr)
   }
 
@@ -61,23 +92,59 @@ export class ImageState {
     return (this.db.prepare('SELECT at FROM image_rebuilds WHERE pin = ?').get(pinId) as { at: string } | undefined)?.at
   }
 
-  saveRebuild(pinId: string, at: Date): void {
-    this.db.prepare('INSERT OR REPLACE INTO image_rebuilds (pin, at) VALUES (?, ?)').run(pinId, at.toISOString())
+  /** For before Forgejo is asked: a run that dies in between must not start a second one the same day. */
+  startRebuild(r: Rebuild): void {
+    this.atOnce(() => {
+      this.db.prepare('INSERT OR REPLACE INTO image_rebuilds (pin, at) VALUES (?, ?)').run(r.pin, r.at)
+      this.saveRebuild(r)
+    })
   }
 
+  saveRebuild(r: Rebuild): void {
+    this.db.prepare('INSERT OR REPLACE INTO image_rebuild_runs (pin, json) VALUES (?, ?)').run(r.pin, JSON.stringify(r))
+  }
+
+  rebuilds(): Rebuild[] {
+    return (this.db.prepare('SELECT json FROM image_rebuild_runs ORDER BY pin').all() as { json: string }[]).map((r) => JSON.parse(r.json) as Rebuild)
+  }
+
+  rebuild(pinId: string): Rebuild | undefined { return this.rebuilds().find((r) => r.pin === pinId) }
+
+  /** Counts the rebuild for the findings it didn't clear, and saves `r` or, when there is nothing left to tell, drops it. */
+  settleRebuild(r: Rebuild | null, uncleared: string[], pinId = r!.pin): void {
+    const count = this.db.prepare('INSERT INTO image_tries (key, n) VALUES (?, 1) ON CONFLICT (key) DO UPDATE SET n = n + 1')
+    this.atOnce(() => {
+      for (const key of uncleared) count.run(key)
+      if (r) this.saveRebuild(r)
+      else this.db.prepare('DELETE FROM image_rebuild_runs WHERE pin = ?').run(pinId)
+    })
+  }
+
+  /** The bot's rebuilds that didn't clear the finding. */
+  rebuildsTried(key: string): number {
+    return (this.db.prepare('SELECT n FROM image_tries WHERE key = ?').get(key) as { n: number } | undefined)?.n ?? 0
+  }
+
+  /** Since when the finding has waited for this same reason; undefined when it hasn't. */
+  waitedSince(key: string, why: string): string | undefined {
+    return (this.db.prepare('SELECT since FROM image_waits WHERE key = ? AND why = ?').get(key, why) as { since: string } | undefined)?.since
+  }
+
+  saveWait(key: string, why: string, now: Date): void {
+    if (this.waitedSince(key, why) === undefined) this.db.prepare('INSERT OR REPLACE INTO image_waits (key, why, since) VALUES (?, ?, ?)').run(key, why, now.toISOString())
+  }
+
+  clearWait(key: string): void { this.db.prepare('DELETE FROM image_waits WHERE key = ?').run(key) }
+
   /** All the namespaces or none: a half-written hold would let a chart change through. */
-  hold(namespaces: string[], image: string, ref: string, why: string): void {
-    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, image, ref, why) VALUES (?, ?, ?, ?)')
-    this.db.exec('BEGIN')
-    try {
-      for (const namespace of namespaces) put.run(namespace, image, ref, why)
-      this.db.exec('COMMIT')
-    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  hold(namespaces: string[], image: string, ref: string, why: string, before: string): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, image, ref, why, before) VALUES (?, ?, ?, ?, ?)')
+    this.atOnce(() => { for (const namespace of namespaces) put.run(namespace, image, ref, why, before) })
   }
 
   /** The open holds, one per namespace and image. */
   holds(): Hold[] {
-    const rows = this.db.prepare('SELECT namespace, image, ref, why FROM image_holds ORDER BY namespace, image').all()
+    const rows = this.db.prepare('SELECT namespace, image, ref, why, before FROM image_holds ORDER BY namespace, image').all()
     return rows.map((r) => ({ ...r }) as unknown as Hold)
   }
 
@@ -103,14 +170,17 @@ export class ImageState {
   }
 
   /**
-   * Forgets what was said about findings that went away, so one that comes back is named again. `covers` says which
-   * keys `open` speaks for: one it can't judge (a stale source, the other lane's) is kept.
+   * Forgets what was said about findings that went away, so one that comes back is named again, and drops their waits
+   * and rebuild counts. `covers` says which keys `open` speaks for: one it can't judge (a stale source, the other
+   * lane's) is kept.
    */
   forgetGone(open: Iterable<string>, covers: (key: string) => boolean): void {
     const still = new Set(open)
-    const drop = this.db.prepare('DELETE FROM image_told WHERE key = ?')
-    for (const { key } of this.db.prepare('SELECT key FROM image_told').all() as { key: string }[]) {
-      if (covers(key) && !still.has(key)) drop.run(key)
+    for (const table of ['image_told', 'image_waits', 'image_tries']) {
+      const drop = this.db.prepare(`DELETE FROM ${table} WHERE key = ?`)
+      for (const { key } of this.db.prepare(`SELECT key FROM ${table}`).all() as { key: string }[]) {
+        if (covers(key) && !still.has(key)) drop.run(key)
+      }
     }
   }
 }

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 const KUBECONFIG = '/etc/security-bot/kubeconfig'
 
 /** The tag of an image reference: after the last `:` (past the last `/`), before any `@digest`. */
-function tagOf(image: string): string {
+export function tagOf(image: string): string {
   const ref = image.split('@')[0]
   const colon = ref.lastIndexOf(':')
   return colon > ref.lastIndexOf('/') ? ref.slice(colon + 1) : ''
@@ -18,7 +18,7 @@ function runsSha(image: string | undefined, shortSha: string): boolean {
 }
 
 // A pod spec may spell Docker Hub out or leave it off.
-const repositoryOf = (image: string): string => {
+export const repositoryOf = (image: string): string => {
   const ref = image.split('@')[0]
   const tag = tagOf(ref)
   return (tag ? ref.slice(0, -tag.length - 1) : ref).replace(/^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/, '')
@@ -31,6 +31,13 @@ const refOf = (image: string): string => {
   return tag + (at < 0 ? '' : image.slice(at))
 }
 
+const finished = (p: any): boolean => Boolean(p.metadata?.deletionTimestamp) || p.status?.phase === 'Succeeded' || p.status?.phase === 'Failed'
+const imagesOf = (p: any): string[] => [...(p.spec?.initContainers ?? []), ...(p.spec?.containers ?? [])].map((c: any) => c.image)
+
+/** Does any live pod among these use the image, at whatever tag? */
+export const runsImage = (pods: any[], image: string): boolean =>
+  pods.some((p) => !finished(p) && imagesOf(p).some((i) => repositoryOf(i) === repositoryOf(image)))
+
 /**
  * Has the new `ref` (`tag@sha256:…`, or a bare tag) of the image reached the pods of one namespace? Judged on the pod
  * specs: a container's status names the image by its id. Finished and terminating pods are leftovers. `failed` wins:
@@ -41,9 +48,8 @@ export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' 
   const repository = repositoryOf(image)
   let ready = 0, unready = 0, old = false
   for (const p of pods) {
-    if (p.metadata?.deletionTimestamp || p.status?.phase === 'Succeeded' || p.status?.phase === 'Failed') continue
-    const refs: string[] = [...(p.spec?.initContainers ?? []), ...(p.spec?.containers ?? [])]
-      .filter((c: any) => repositoryOf(c.image) === repository).map((c: any) => refOf(c.image))
+    if (finished(p)) continue
+    const refs = imagesOf(p).filter((i) => repositoryOf(i) === repository).map(refOf)
     if (!refs.length) continue
     if (refs.some((r) => r !== ref)) {
       old = true
@@ -84,6 +90,13 @@ export function rolloutStateOf(deploy: any, pods: any[], shortSha: string): 'don
     && replicas > 0 && (s.updatedReplicas ?? 0) === replicas && (s.availableReplicas ?? 0) === replicas
   const initDone = newPods.some((p) => initOf(p)?.state?.terminated?.exitCode === 0)
   return rolledOut && initDone ? 'done' : 'pending'
+}
+
+/** The php-fpm image a site's Deployment names now. */
+export function siteImageOf(deploy: any): string {
+  const image = phpFpmImage(deploy?.spec?.template?.spec?.containers)
+  if (!image) throw new Error('the Deployment has no php-fpm container')
+  return image
 }
 
 export function kubectlArgs(args: string[]): string[] {

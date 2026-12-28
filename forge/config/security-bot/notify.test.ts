@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
 
-const empty = (over: Partial<RunReport> = {}): RunReport => ({ mode: 'scan', merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rolloutFailed: [], usageLimit: false, errors: [], ...over })
+const empty = (over: Partial<RunReport> = {}): RunReport => ({ mode: 'scan', merged: [], opened: [], waiting: [], flagged: [], handedOff: [], noFix: [], rebuilt: [], rolloutFailed: [], usageLimit: false, errors: [], ...over })
 
 test('nothing happened', () => {
   assert.deepEqual(summaryOf(empty()), { title: 'security-bot: nothing to do', body: '', priority: 3 })
@@ -52,4 +52,9 @@ test('hcPing appends the suffix and never throws', async () => {
   await hcPing('https://hc.example/ping/abc/', '', (async (u: any) => { urls.push(u); return new Response('') }) as typeof fetch)
   assert.deepEqual(urls, ['https://hc.example/ping/abc/start', 'https://hc.example/ping/abc'])
   await hcPing('u', '/fail', (async () => { throw new Error('down') }) as typeof fetch)
+})
+test('a started rebuild gets its own line', () => {
+  const s = summaryOf(empty({ rebuilt: ['lab-images/dragonfly: started dragonfly.yml'] }))
+  assert.equal(s.body, 'Rebuild: lab-images/dragonfly: started dragonfly.yml')
+  assert.notEqual(s.title, 'security-bot: nothing to do')
 })

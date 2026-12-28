@@ -13,6 +13,8 @@ export interface PrView {
   gate: Gate // main's
   olliNoFix?: string | null // submittedAt of the Olli changes request whose fix round found no fix
 }
+/** What the bot remembers of a PR it opened, as far as these rules go. */
+export interface PrMemory { state: string; pushedHead: string; pushedAt: string; fixRounds: number; agyRerequestedFor: string | null; olliNoFix?: string }
 export type PrAction =
   | { kind: 'merge'; by: 'olli' | 'agy' } | { kind: 'wait' } | { kind: 'closed' } | { kind: 'merged' }
   | { kind: 'rerequest-agy' } | { kind: 'flag'; reason: string }
@@ -21,6 +23,22 @@ export type PrAction =
 export const STILL_LOOK_MARK = 'Approved only so the earlier "Changes required" no longer holds the merge'
 const MAX_FIX_ROUNDS = 3
 const DAY_MS = 24 * 3600 * 1000
+
+/** The PR as the rules see it: the agy notice a re-request answered is old news. */
+export function viewOf(rec: PrMemory, pull: { state: PrView['state']; headSha: string; base: string }, reviews: ReviewView[], comments: CommentView[], gate: Gate, check: PrView['check'], now: Date): PrView {
+  let all = comments
+  if (rec.agyRerequestedFor === pull.headSha) {
+    const answered = all
+      .filter(c => c.user === AGY && Date.parse(c.createdAt) > Date.parse(rec.pushedAt))
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0]
+    all = all.filter(c => c !== answered)
+  }
+  return {
+    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, base: pull.base, gate, check, reviews, comments: all,
+    flagged: rec.state === 'flagged', fixRounds: rec.fixRounds, agyRerequestedFor: rec.agyRerequestedFor, now: now.toISOString(),
+    olliNoFix: rec.olliNoFix ?? null,
+  }
+}
 
 // The newest live review by `user` on the PR's current head; `states` limits which kinds count.
 function latestOnHead(v: PrView, user: string, states: ReviewView['state'][]): ReviewView | undefined {

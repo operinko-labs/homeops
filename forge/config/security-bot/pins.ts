@@ -13,7 +13,7 @@ export interface Pin {
   workflow?: string // for lab-images pins: the workflow that rebuilds it
 }
 
-const HARBOR = `harbor.vaderrp.com/${OWNER}`
+export const HARBOR = `harbor.vaderrp.com/${OWNER}`
 // site-overview names each Drupal site after its repo.
 const DRUPAL_SITES = SITES.map((s) => s.repo)
 
@@ -104,7 +104,8 @@ function nextPatch(pin: Pin, text: string): string {
   return lines.join('\n')
 }
 
-const pathsOf = (pin: Pin): string[] => (pin.chart ? [pin.path, pin.chart] : [pin.path])
+/** The files a pull request for the pin changes, all of them. */
+export const pathsOf = (pin: Pin): string[] => (pin.chart ? [pin.path, pin.chart] : [pin.path])
 
 /** `files` with the pin at `next` and, for a chart, the next patch version. */
 export function applyPin(pin: Pin, files: Record<string, string>, next: string): Record<string, string> {

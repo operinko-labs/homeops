@@ -76,8 +76,8 @@ test('openPulls keeps the author’s open PRs and follows pages', async () => {
 
 test('pull reports merged when merged, else the API state', async () => {
   const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, merge_base: 'b', base: { ref: 'main' }, ...o })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergeBase: 'b', base: 'main' })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergeBase: 'b', base: 'main' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergedAt: null, mergeBase: 'b', base: 'main' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergedAt: null, mergeBase: 'b', base: 'main' })
   assert.equal((await make([[/./, pr({ state: 'open', merged: false })]]).api.pull(REPO, 1)).state, 'open')
   assert.equal((await make([[/./, pr({ state: 'open', base: { ref: 'production' } })]]).api.pull(REPO, 1)).base, 'production')
 })
@@ -331,4 +331,26 @@ test('failedJobLog says why when there is no run, no failed job, or the API refu
   const refused = await make([[/./, (() => new Response('secret body', { status: 500 })) as any]]).api.failedJobLog(REPO, 'abc')
   assert.match(refused, /^CI log unavailable: .*HTTP 500/)
   assert.ok(!refused.includes('secret'))
+})
+
+test('pull gives the time of the merge, so that a merge found hours later is judged by when it happened', async () => {
+  const { api } = make([[/pulls\/3$/, { number: 3, state: 'closed', merged: true, merged_at: '2026-12-28T10:00:00Z', head: { sha: 'abc' } }], [/pulls\/4$/, { number: 4, state: 'open', head: { sha: 'abc' } }]])
+  assert.equal((await api.pull(REPO, 3)).mergedAt, '2026-12-28T10:00:00Z')
+  assert.equal((await api.pull(REPO, 4)).mergedAt, null)
+})
+
+test('file keeps every byte of the text and refuses what is not UTF-8', async () => {
+  const reply = (bytes: number[]) => make([[/raw/, (() => new Response(new Uint8Array(bytes))) as any]]).api.file(REPO, 'a.yaml', 'main')
+  assert.equal(await reply([0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a]), '\ufeffa\r\n')
+  await assert.rejects(reply([0x61, 0xff]))
+  await assert.rejects(make([]).api.file(REPO, 'a.yaml', ''), /no ref/)
+})
+
+test('branchHead gives the head of a branch, null when there is none, and throws on any other refusal', async () => {
+  const head = 'a'.repeat(40)
+  const { api, calls } = make([[/branches/, { name: 'x', commit: { id: head } }]])
+  assert.equal(await api.branchHead(REPO, 'security/image-charts-nginx-1'), head)
+  assert.equal(calls[0].url, `${API}/branches/security/image-charts-nginx-1`)
+  assert.equal(await make([]).api.branchHead(REPO, 'x'), null)
+  await assert.rejects(make([[/./, (() => new Response('', { status: 500 })) as any]]).api.branchHead(REPO, 'x'), /HTTP 500/)
 })

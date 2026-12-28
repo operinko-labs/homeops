@@ -182,8 +182,9 @@ they got.
 
 ## security-bot
 
-Design: `docs/superpowers/specs/2026-12-15-security-update-bot-design.md`. A bot on LXC 134 that fixes Composer
-advisories on the five Drupal sites. The `operinko-labs/security-bot` repo's `.forgejo/workflows/run.yaml` runs three
+Design: `docs/superpowers/specs/2026-12-15-security-update-bot-design.md`, and for images
+`docs/superpowers/specs/2026-12-28-security-bot-every-cve-design.md`. A bot on LXC 134 that fixes Composer advisories on
+the five Drupal sites, and CVEs in the images they run. The `operinko-labs/security-bot` repo's `.forgejo/workflows/run.yaml` runs three
 times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the `security-bot` runner. It only names a mode, and the job runs
 `sudo -n -u secbot /usr/local/bin/security-run` (no argument, `--scan` or `--dry-run`).
 
@@ -216,12 +217,26 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
 - **Modes:** `auto` (a cron, or no `mode`) scans on the first run of a UTC day at or after 03:00, and again on the
   first run after 22:00 UTC on a Wednesday (after Drupal's security release window, 16:00-22:00 UTC), and otherwise
   only advances the open PRs. `scan` (`--scan`) forces a scan. `dry-run` (`--dry-run`) scans but changes
-  nothing in Forgejo, the seen log or the cluster, and skips cleanup and polling; its ntfy title starts `[dry-run]`
-  (the summary and the Healthchecks pings still go out).
+  nothing in Forgejo, the bot's state or the cluster, and skips cleanup and polling; its ntfy title starts `[dry-run]`
+  (the summary and the Healthchecks pings still go out). Every mode looks at the images; a dry run says what it would do
+  about each finding and why, also about those Olli has already heard of.
 - **PRs:** each site gets at most 3 new PRs per UTC day (a brake on a fix that never sticks). An advisory with no
-  fix is tried again at the first scan 12 hours later, and each summary names it while it lasts. A fix that moves a
+  fix is tried again at the first scan 12 hours later, but only the first summary names it. A fix that moves a
   package to another source or dist repository (the project moved home) is not a gate failure: the bot opens the PR
   and hands it to Olli, and agy's approval never merges such a head (`merge()` checks the lock before merging).
+- **Images:** the bot reads site-overview's Trivy and NVD findings through the API server, finds the file that pins the
+  image (`pins.ts`), and scans the pinned image and the newest build of the same variant and branch. No model takes part.
+  - A build that clears a CVE and adds none gets a pull request that changes only the pin (and the chart's patch
+    version): one open per repo, at most 3 new ones per repo and UTC day. Before the merge the bot checks the diff again;
+    a failed check, a changes request or anything beyond the pin goes to Olli, with no fix round.
+  - A CVE that only a rebuild clears starts the `lab-images` workflow, or the site's `ci.yml`, at most once a day. After
+    two rebuilds that didn't clear it, Olli is asked.
+  - Only one change at a time rolls out on a site, whichever lane made it. A site gets 45 minutes, a chart or HelmRelease
+    2 hours. A failed rollout is reported at priority 5 and puts the namespace on hold: nothing that reaches it merges
+    until it is healthy on that image or a newer one. Going back to the old image doesn't end the hold.
+  - A finding with no fix, or one for Olli, is named in one summary only. One that waits is named every time, and goes to
+    Olli when its fix is pinned but still doesn't show after a day. Stale or unreadable data ends the run in `/fail`.
+  - A pull request closed by hand isn't opened again for 30 days.
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
 - **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:
