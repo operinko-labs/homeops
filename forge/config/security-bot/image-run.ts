@@ -47,7 +47,7 @@ export interface ImageCtx {
   told: { key: string; what: string }[] // to be marked once the summary is out
   open: Set<string> // the keys of everything still open, and which keys that speaks for
   covers: ((key: string) => boolean)[]
-  notMerged: Set<string> // in a dry run: pull requests marked as merging that were read again and are still open
+  notMerged: Set<string> // in a dry run: pull requests marked as merging that were read again and aren't merged
   audits: Map<string, Advisory[]> // by site, the Composer audits of main that this run's scan made
   outcomes: { label: string; id: string; keys: string[]; sites: string[]; outcome: Outcome }[]
   deps: { sites: Site[]; forgejo: ImageForge; seen: SeenLog; images: ImageDeps; now(): Date; log(line: string): void; rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' }
@@ -107,7 +107,7 @@ export async function rereadMarks(ctx: ImageCtx): Promise<void> {
   const { seen, images: { state }, forgejo } = ctx.deps
   for (const rec of [...state.merging(), ...seen.merging().map(r => ({ repo: `${OWNER}/${r.site}`, number: r.number }))]) {
     try {
-      if ((await forgejo.pull(rec.repo, rec.number)).state === 'open') ctx.notMerged.add(nameOf(rec))
+      if ((await forgejo.pull(rec.repo, rec.number)).state !== 'merged') ctx.notMerged.add(nameOf(rec))
     } catch (e) { ctx.problem(nameOf(rec), e) }
   }
 }
@@ -170,7 +170,7 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
     case 'merged':
       // The bot's own merge noted where the image ran; one by hand is found later, when the image is still there.
       if (!dry) state.savePr({ ...rec, ...(!own && { namespaces: whereItRuns(ctx, pinOf(rec)) }), state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
-      report.merged.push(own ? name : `${name} (merged by hand)`)
+      report.merged.push(mergedLine(name, pull))
       return false
     case 'closed':
       return closed(ctx, rec)
@@ -276,25 +276,33 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   const ready = { ...rec, namespaces: whereItRuns(ctx, pin) }
   // The mark goes first: if the answer is lost, nothing else may merge until the pull request was read again.
   state.savePr({ ...ready, merging: deps.now().toISOString() })
+  let after: Pull | null = null, said = name
   try {
     await deps.forgejo.merge(rec.repo, rec.number, pull.headSha)
   } catch (e) {
+    // Only the pull request tells: Forgejo refuses (4xx) one that is merged already too, and one whose merge landed but
+    // whose branch it couldn't delete. When it can't be read, the mark stays.
     const status = refusalOf(e)
-    if (status) {
-      // A refusal is a clear answer, so the mark goes; flag() saves the record without it too.
-      if (rec.mergeRefusedFor === pull.headSha) {
-        state.savePr(ready)
-        ctx.waiting.push(`${name} (on Olli: Forgejo refused the merge again, HTTP ${status})`)
-      } else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+    after = await deps.forgejo.pull(rec.repo, rec.number).catch(() => null)
+    if (after?.state !== 'merged') {
+      if (!status || !after) throw e
+      state.savePr(ready) // it didn't land: the mark goes
+      if (after.state === 'closed') return true // the next pass deals with that
+      if (rec.mergeRefusedFor === pull.headSha) ctx.waiting.push(`${name} (on Olli: Forgejo refused the merge again, HTTP ${status})`)
+      else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
       return false
     }
-    if ((await deps.forgejo.pull(rec.repo, rec.number).catch(() => null))?.state !== 'merged') throw e
+    said = mergedLine(name, after)
   }
-  const after = await deps.forgejo.pull(rec.repo, rec.number).catch(() => null)
+  after ??= await deps.forgejo.pull(rec.repo, rec.number).catch(() => null)
   state.savePr({ ...ready, state: 'merged', mergedSha: after?.mergeSha ?? null, mergedAt: after?.mergedAt ?? deps.now().toISOString() })
-  report.merged.push(name)
+  report.merged.push(said)
   return true
 }
+
+/** For a merge the bot didn't see through itself: who did it is Forgejo's to say. */
+export const mergedLine = (name: string, pull: { mergedBy: string | null }): string =>
+  pull.mergedBy === BOT ? name : `${name} (${pull.mergedBy ? 'merged by hand' : "merged; Forgejo doesn't say by whom"})`
 
 const whereItRuns = (ctx: ImageCtx, pin: Pin): string[] =>
   reachOf(ctx, pin).filter(n => siteOf(ctx, pin) !== undefined || runsImage(ctx.deps.images.pods(n), pin.image))

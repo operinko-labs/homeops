@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { keyOf, type Advisory } from './audit.ts'
 import { movesOf, prBodyOf, prTitleOf, roundBrief, scanBrief } from './brief.ts'
 import { forgejo } from './forgejo.ts'
-import { blockedBy, imagePass, messageOf, rereadMarks, type ImageCtx, type ImageDeps, type ImageForge } from './image-run.ts'
+import { blockedBy, imagePass, mergedLine, messageOf, rereadMarks, type ImageCtx, type ImageDeps, type ImageForge } from './image-run.ts'
 import { imageReport, imageScan } from './image-scan.ts'
 import { ImageState } from './image-state.ts'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
@@ -186,8 +186,7 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
   const { deps, report, dry } = ctx
   const fj = deps.forgejo, repo = repoOf(site), tag = `${site.repo}#${rec.number}`
   const pull = await fj.pull(repo, rec.number)
-  const own = rec.merging !== undefined
-  if (own && pull.state === 'open') { // the merge asked for earlier didn't land
+  if (rec.merging && pull.state === 'open') { // the merge asked for earlier didn't land
     rec = { ...rec, merging: undefined }
     if (!dry) deps.seen.savePr(rec)
   }
@@ -224,7 +223,7 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
         deps.seen.savePr({ ...rec, state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: now.toISOString() })
         deps.seen.mark(deps.seen.openKeysOf(site.repo, rec.number), 'merged', now, { pr: rec.number })
       }
-      report.merged.push(own ? tag : `${tag} (merged by hand)`)
+      report.merged.push(mergedLine(tag, pull))
       return false
     case 'closed':
       // Closed by hand: the PR's findings are handed off for 30 days.
@@ -279,25 +278,30 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli'
   }
   // Marked first: if the answer is lost, no image change may merge until the PR was read again.
   deps.seen.savePr({ ...rec, merging: deps.now().toISOString() })
+  let after: Awaited<ReturnType<Forge['pull']>> | null = null, said = tag
   try {
     await deps.forgejo.merge(repo, rec.number, headSha)
   } catch (e) {
     // A refusal (4xx: a conflict with main, branch protection) needs a person; a server error or no answer is an
-    // error, retried next run.
+    // error, retried next run. But Forgejo also answers 4xx for a PR that is merged already, or whose merge landed and
+    // whose branch it couldn't delete, so only the PR tells. When it can't be read, the mark stays.
     const status = /HTTP (4\d\d)\b/.exec(messageOf(e))?.[1]
-    if (!status) throw e
-    // A refusal is a clear answer, so the mark goes; flag() saves the record without it too.
-    if (rec.mergeRefusedFor === headSha) {
-      deps.seen.savePr(rec)
-      ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
-    } else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
-    return false
+    after = await deps.forgejo.pull(repo, rec.number).catch(() => null)
+    if (after?.state !== 'merged') {
+      if (!status || !after) throw e
+      deps.seen.savePr(rec) // it didn't land: the mark goes
+      if (after.state === 'closed') return true // the next pass deals with that
+      if (rec.mergeRefusedFor === headSha) ctx.waiting.push(`${tag} (Forgejo refused the merge again: HTTP ${status})`)
+      else await flag(ctx, site, { ...rec, mergeRefusedFor: headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
+      return false
+    }
+    said = mergedLine(tag, after)
   }
-  const mergedSha = await deps.forgejo.pull(repo, rec.number).then(p => p.mergeSha, () => null)
+  after ??= await deps.forgejo.pull(repo, rec.number).catch(() => null)
   const now = deps.now()
-  deps.seen.savePr({ ...rec, state: 'merged', mergedSha, mergedAt: now.toISOString() })
+  deps.seen.savePr({ ...rec, state: 'merged', mergedSha: after?.mergeSha ?? null, mergedAt: now.toISOString() })
   deps.seen.mark(deps.seen.openKeysOf(site.repo, rec.number), 'merged', now, { pr: rec.number })
-  report.merged.push(tag)
+  report.merged.push(said)
   return false
 }
 

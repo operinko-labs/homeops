@@ -36,7 +36,7 @@ const podOf = (p: Pod) => ({
   metadata: {}, spec: { containers: [{ name: 'c', image: p.image }] },
   status: { phase: 'Running', conditions: [{ type: 'Ready', status: p.ready === false || p.crash ? 'False' : 'True' }], containerStatuses: [{ state: p.crash ? { waiting: { reason: 'CrashLoopBackOff' } } : { running: {} } }] },
 })
-interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedAt: string | null; branch: string; base: string; reviews: ReviewView[]; check: PrView['check']; extra: string[] }
+interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedAt: string | null; mergedBy?: string; branch: string; base: string; reviews: ReviewView[]; check: PrView['check']; extra: string[] }
 
 const finding = (site: string, container: string, id: string, over: any = {}) => {
   const p = PINS.find(q => q.serves.some(s => s.site === site && s.container === container))
@@ -128,7 +128,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
       },
       async branchHead(repo, branch) { return branches.get(`${repo}:${branch}`) ?? null },
       async openPulls(repo) { return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch })) },
-      async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergedAt: p.mergedAt, mergeBase: mains.get(`${repo}#${n}`)!, base: p.base } },
+      async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergedAt: p.mergedAt, mergedBy: p.mergedBy ?? null, mergeBase: mains.get(`${repo}#${n}`)!, base: p.base } },
       async changedFiles(repo, n) {
         const p = at(repo, n), before = trees.get(mains.get(`${repo}#${n}`)!)!, now = trees.get(p.headSha)!
         return [...Object.keys(now).filter(f => now[f] !== before[f]), ...p.extra]
@@ -158,7 +158,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
         calls.push(['merge', repo, n, head])
         const p = at(repo, n)
         setMain(repo, trees.get(p.headSha)!)
-        Object.assign(p, { state: 'merged', mergeSha: mains.get(repo), mergedAt: iso(t) })
+        Object.assign(p, { state: 'merged', mergeSha: mains.get(repo), mergedAt: iso(t), mergedBy: 'security-bot' })
         after('merge', null)
       },
       async requestReview(repo, n, login) { calls.push(['requestReview', repo, n, login]) },
@@ -583,6 +583,123 @@ test('a Composer merge Forgejo keeps refusing does not hold the image lane back'
   await run('advance', w.deps)
   assert.deepEqual(w.seen.merging(), [])
   assert.equal(w.at(CHARTS, 70).state, 'merged')
+})
+
+/** Merges in this repository land, by the bot's call or just before it by Olli's hand, but Forgejo answers with a 4xx. */
+function landRefused(w: World, repo: string, status: number, by = 'security-bot', readable = true) {
+  const { merge, pull } = w.deps.forgejo
+  let landed = false
+  w.deps.forgejo.merge = async (r, n, head) => {
+    await merge(r, n, head)
+    if (r !== repo) return
+    w.at(r, n).mergedBy = by
+    landed = true
+    throw new Error(`Forgejo refused the merge: HTTP ${status}`)
+  }
+  w.deps.forgejo.pull = async (r, n) => { if (landed && r === repo && !readable) throw new Error('fetch failed'); return pull(r, n) }
+  return () => Object.assign(w.deps.forgejo, { merge, pull })
+}
+// Answer, who merged, and what the summary says: 403 is a landed merge whose branch couldn't be deleted.
+const LANDED: [number, string, string][] = [[403, 'security-bot', ''], [405, 'ollie-admin', ' (merged by hand)'], [409, 'security-bot', '']]
+
+test('an image merge that landed is followed as one, though Forgejo answered with a refusal', async () => {
+  for (const [status, by, said] of LANDED) for (const again of [false, true]) {
+    const w = await opened(), what = `${status} ${again}`
+    w.approve(CHARTS, 70)
+    if (again) w.state.savePr({ ...w.state.openPr(CHARTS)!, mergeRefusedFor: w.at(CHARTS, 70).headSha })
+    const restore = landRefused(w, CHARTS, status, by)
+    w.deps.sleep = async () => { throw new Error('the run was killed') }
+    const report = await run('advance', w.deps)
+    assert.deepEqual(report.merged, [`charts#70${said}`], what)
+    assert.deepEqual(report.flagged, [], what)
+    assert.equal(w.state.unverified()[0]?.mergedSha, w.at(CHARTS, 70).mergeSha, what)
+    restore()
+    composerReady(w)
+    w.later(MIN)
+    await run('advance', w.deps)
+    assert.equal(w.at(LEO, 7).state, 'open', what)
+  }
+})
+
+test('a Composer merge that landed is followed as one, though Forgejo answered with a refusal', async () => {
+  for (const [status, by, said] of LANDED) for (const again of [false, true]) {
+    const w = await opened(), what = `${status} ${again}`
+    composerReady(w)
+    if (again) w.seen.savePr({ ...w.seen.openPr('leo_cal')!, mergeRefusedFor: 'c'.repeat(40) } as any)
+    w.approve(CHARTS, 70)
+    w.rollout = 'pending'
+    landRefused(w, LEO, status, by)
+    w.deps.sleep = async () => { throw new Error('the run was killed') }
+    const report = await run('advance', w.deps)
+    assert.deepEqual(report.merged, [`leo_cal#7${said}`], what)
+    assert.deepEqual(report.flagged, [], what)
+    assert.equal(w.seen.unverifiedMerges()[0]?.mergedSha, w.at(LEO, 7).mergeSha, what)
+    assert.equal(w.at(CHARTS, 70).state, 'open', what) // the other lane, in the same run
+  }
+})
+
+test('a refusal whose pull request cannot be read again keeps the other lane waiting, whichever lane asked', async () => {
+  for (const again of [false, true]) {
+    const w = await opened()
+    w.approve(CHARTS, 70)
+    if (again) w.state.savePr({ ...w.state.openPr(CHARTS)!, mergeRefusedFor: w.at(CHARTS, 70).headSha })
+    const restore = landRefused(w, CHARTS, 405, 'security-bot', false)
+    w.deps.sleep = async () => { throw new Error('the run was killed') }
+    const report = await run('advance', w.deps)
+    assert.equal(w.state.merging().length, 1)
+    assert.deepEqual(report.flagged, [])
+    assert.match(report.errors.join('\n'), /charts#70: .*HTTP 405/)
+    restore()
+    composerReady(w)
+    w.later(MIN)
+    await run('advance', w.deps)
+    assert.equal(w.at(LEO, 7).state, 'open')
+
+    const x = await opened()
+    composerReady(x)
+    if (again) x.seen.savePr({ ...x.seen.openPr('leo_cal')!, mergeRefusedFor: 'c'.repeat(40) } as any)
+    x.approve(CHARTS, 70)
+    landRefused(x, LEO, 405, 'security-bot', false)
+    x.deps.sleep = async () => { throw new Error('the run was killed') }
+    const second = await run('advance', x.deps)
+    assert.equal(x.seen.merging().length, 1)
+    assert.deepEqual(second.flagged, [])
+    assert.match(second.errors.join('\n'), /leo_cal#7: .*HTTP 405/)
+    assert.equal(x.at(CHARTS, 70).state, 'open')
+  }
+})
+
+test('a refusal because the pull request was just closed hands it off, whichever lane asked', async () => {
+  for (const repo of [CHARTS, LEO]) {
+    const w = await opened(), n = repo === LEO ? 7 : 70
+    if (repo === LEO) composerReady(w)
+    else w.approve(CHARTS, 70)
+    w.deps.forgejo.merge = async (r, m) => { w.at(r, m).state = 'closed'; throw new Error('Forgejo refused the merge: HTTP 405') }
+    const report = await run('advance', w.deps)
+    assert.deepEqual(report.flagged, [])
+    assert.match(report.handedOff.join('\n'), new RegExp(`#${n}\\b`))
+    assert.equal(w.state.merging().length + w.seen.merging().length, 0)
+  }
+})
+
+test('who merged is taken from Forgejo, not from what the bot was about to do', async () => {
+  for (const [by, said] of [['ollie-admin', 'charts#70 (merged by hand)'], ['security-bot', 'charts#70'], [undefined, "charts#70 (merged; Forgejo doesn't say by whom)"]] as const) {
+    for (const merging of [undefined, iso(T0)]) {
+      const w = await opened()
+      w.state.savePr({ ...w.state.openPr(CHARTS)!, merging })
+      Object.assign(w.at(CHARTS, 70), { state: 'merged', mergeSha: 'd'.repeat(40), mergedAt: iso(w.now()), mergedBy: by })
+      w.deps.sleep = async () => { throw new Error('the run was killed') }
+      assert.deepEqual((await run('advance', w.deps)).merged, [said])
+    }
+  }
+})
+
+test('a dry run does not call a marked pull request that was closed a blocker', async () => {
+  const w = await opened()
+  composerReady(w)
+  w.state.savePr({ ...w.state.openPr(CHARTS)!, merging: iso(T0) })
+  w.at(CHARTS, 70).state = 'closed'
+  assert.match((await run('dry-run', w.deps)).merged.join('\n'), /leo_cal#7 \(would merge/)
 })
 
 test('a dry run looks again at a merge with a lost answer before it calls it a blocker', async () => {

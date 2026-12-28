@@ -22,7 +22,7 @@ const adv = (over: Partial<Advisory> = {}): Advisory => ({ site: 'leo_cal', advi
 const lock = (v: string) => ({ packages: [{ name: 'a/b', version: v }] })
 const WRITES = ['push', 'createPull', 'merge', 'comment', 'requestReview', 'close']
 
-interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; base?: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
+interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedBy?: string; branch: string; base?: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
 
 function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string; inline?: Record<number, { path: string; line: number; body: string }[]>; gate?: Gate } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'secrun-'))
@@ -45,7 +45,7 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async openPulls(repo) {
       return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch }))
     },
-    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergedAt: null, mergeBase: 'a'.repeat(40), base: p.base ?? 'main' } },
+    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergedAt: null, mergedBy: p.mergedBy ?? null, mergeBase: 'a'.repeat(40), base: p.base ?? 'main' } },
     async reviews(repo, n) { return at(repo, n).reviews },
     async comments(repo, n) { return at(repo, n).comments },
     async reviewComments(_repo, _n, id) { calls.push(['reviewComments', id]); return opts.inline?.[id] ?? [] },
@@ -732,7 +732,7 @@ test('a PR closed by hand shows up in the summary as handed off', async () => {
 
 test('a PR merged by hand: its pr-open findings become merged', async () => {
   const w = world({ advisories: { leo_cal: [adv({ installed: '1.1.0' })] }, rollout: 'pending' })
-  w.openPr({ state: 'merged', mergeSha: MERGE })
+  w.openPr({ state: 'merged', mergeSha: MERGE, mergedBy: 'ollie-admin' })
   w.seen.mark([keyOf(adv())], 'pr-open', new Date(T0 - 3600_000), { pr: 7 })
   const report = await run('advance', w.deps)
   assert.deepEqual(w.findings(), [{ key: keyOf(adv()), state: 'merged', pr: 7 }])

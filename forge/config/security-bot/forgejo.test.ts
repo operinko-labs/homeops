@@ -76,8 +76,8 @@ test('openPulls keeps the author’s open PRs and follows pages', async () => {
 
 test('pull reports merged when merged, else the API state', async () => {
   const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, merge_base: 'b', base: { ref: 'main' }, ...o })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergedAt: null, mergeBase: 'b', base: 'main' })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergedAt: null, mergeBase: 'b', base: 'main' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1', merged_by: { login: 'ollie-admin' } })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergedAt: null, mergedBy: 'ollie-admin', mergeBase: 'b', base: 'main' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergedAt: null, mergedBy: null, mergeBase: 'b', base: 'main' })
   assert.equal((await make([[/./, pr({ state: 'open', merged: false })]]).api.pull(REPO, 1)).state, 'open')
   assert.equal((await make([[/./, pr({ state: 'open', base: { ref: 'production' } })]]).api.pull(REPO, 1)).base, 'production')
 })

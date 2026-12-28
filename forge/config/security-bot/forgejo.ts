@@ -128,9 +128,9 @@ export function forgejo(baseUrl: string, token: string, fetchImpl: typeof fetch 
         .filter(p => p?.user?.login === author)
         .map(p => ({ number: Number(p.number), headSha: String(p.head?.sha), branch: String(p.head?.ref) }))
     },
-    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedAt: string | null; mergeBase: string; base: string }> {
+    async pull(repo: string, n: number): Promise<{ state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; mergedAt: string | null; mergedBy: string | null; mergeBase: string; base: string }> {
       const p = (await getJson(`${repoPath(repo)}/pulls/${n}`, 'the pull request')) as any
-      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergedAt: p.merged_at ?? null, mergeBase: String(p.merge_base ?? ''), base: String(p.base?.ref) }
+      return { state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed', headSha: String(p.head?.sha), mergeSha: p.merge_commit_sha ?? null, mergedAt: p.merged_at ?? null, mergedBy: p.merged_by?.login ?? null, mergeBase: String(p.merge_base ?? ''), base: String(p.base?.ref) }
     },
     /** Every path the PR touches. */
     async changedFiles(repo: string, n: number): Promise<string[]> {
