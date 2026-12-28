@@ -34,12 +34,12 @@ const refOf = (image: string): string => {
 /**
  * Has the new `ref` (`tag@sha256:…`, or a bare tag) of the image reached the pods of one namespace? Judged on the pod
  * specs: a container's status names the image by its id. Finished and terminating pods are leftovers. `failed` wins:
- * a pod on the new ref with a crash-looping container or a failed `drupal-init`. `done` needs a Ready pod on the new
- * ref and no pod left on another one.
+ * a pod on the new ref with a crash-looping container or a failed `drupal-init`. `done` needs no pod left on another
+ * ref, and every pod on the new one Ready, at least one of them. A Job's pod doesn't have to be, and doesn't count.
  */
 export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' | 'pending' | 'failed' {
   const repository = repositoryOf(image)
-  let ready = false, old = false
+  let ready = 0, unready = 0, old = false
   for (const p of pods) {
     if (p.metadata?.deletionTimestamp || p.status?.phase === 'Succeeded' || p.status?.phase === 'Failed') continue
     const refs: string[] = [...(p.spec?.initContainers ?? []), ...(p.spec?.containers ?? [])]
@@ -53,9 +53,11 @@ export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' 
     const exit = init.find((s) => s.name === 'drupal-init')?.state?.terminated?.exitCode
     const looping = [...init, ...(p.status?.containerStatuses ?? [])].some((s: any) => s.state?.waiting?.reason === 'CrashLoopBackOff')
     if (looping || (exit !== undefined && exit !== 0)) return 'failed'
-    ready ||= p.status?.conditions?.some((c: any) => c.type === 'Ready' && c.status === 'True') ?? false
+    if (p.metadata?.ownerReferences?.some((o: any) => o.kind === 'Job')) continue
+    if (p.status?.conditions?.some((c: any) => c.type === 'Ready' && c.status === 'True')) ready++
+    else unready++
   }
-  return ready && !old ? 'done' : 'pending'
+  return ready && !unready && !old ? 'done' : 'pending'
 }
 
 const phpFpmImage = (containers: any[] | undefined) => containers?.find((c) => c.name === 'php-fpm')?.image

@@ -105,6 +105,18 @@ test('image ref matches whole: the tag or the digest alone is not enough', () =>
   assert.equal(of(workload(`${NGINX}:alpine-other${D('b')}`)), 'pending')
   assert.equal(of(workload(`harbor.vaderrp.com/operinko-labs/nginx-brotli-extra:${NEW}`)), 'pending')
 })
+test('image pending while any other pod on the new ref is not Ready yet', () => {
+  assert.equal(of(workload(nu), workload(nu, { ready: false, phase: 'Pending' })), 'pending')
+  assert.equal(of(workload(nu), workload(nu, { ready: false })), 'pending')
+})
+test('a Job pod on the new ref need not be Ready, and alone does not make it done', () => {
+  const job: any = workload(nu, { ready: false })
+  job.metadata.ownerReferences = [{ kind: 'Job' }]
+  assert.equal(of(workload(nu), job), 'done')
+  assert.equal(of(job), 'pending')
+  job.status.conditions[0].status = 'True'
+  assert.equal(of(job), 'pending')
+})
 test('the docker.io prefix does not matter, on either side', () => {
   const ref = `9.1${D('b')}`
   assert.equal(imageRolloutOf([workload(`wodby/vinyl:${ref}`)], 'docker.io/wodby/vinyl', ref), 'done')

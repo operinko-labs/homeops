@@ -9,8 +9,8 @@ export interface ImagePr {
 }
 /** A pushed branch whose pull request isn't recorded yet: enough to open or adopt it. */
 export interface PendingImagePush { branch: string; head: string; pin: string; ref: string; keys: string[] }
-export interface Hold { namespace: string; why: string }
-export type ToldKind = 'no-fix' | 'ask-olli'
+/** An image that failed to roll out in a namespace, at the ref that failed. */
+export interface Hold { namespace: string; image: string; ref: string; why: string }
 
 export class ImageState {
   private db: DatabaseSync
@@ -24,8 +24,8 @@ export class ImageState {
       CREATE TABLE IF NOT EXISTS image_prs (repo TEXT NOT NULL, number INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, number));
       CREATE TABLE IF NOT EXISTS image_pending (repo TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_rebuilds (pin TEXT PRIMARY KEY, at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT PRIMARY KEY, why TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS image_told (key TEXT NOT NULL, kind TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY (key, kind, why));
+      CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY (namespace, image));
+      CREATE TABLE IF NOT EXISTS image_told (key TEXT PRIMARY KEY);
     `)
   }
 
@@ -65,25 +65,35 @@ export class ImageState {
     this.db.prepare('INSERT OR REPLACE INTO image_rebuilds (pin, at) VALUES (?, ?)').run(pinId, at.toISOString())
   }
 
-  hold(namespaces: string[], why: string): void {
-    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, why) VALUES (?, ?)')
-    for (const namespace of namespaces) put.run(namespace, why)
+  /** All the namespaces or none: a half-written hold would let a chart change through. */
+  hold(namespaces: string[], image: string, ref: string, why: string): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO image_holds (namespace, image, ref, why) VALUES (?, ?, ?, ?)')
+    this.db.exec('BEGIN')
+    try {
+      for (const namespace of namespaces) put.run(namespace, image, ref, why)
+      this.db.exec('COMMIT')
+    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+
+  /** The open holds, one per namespace and image. */
+  holds(): Hold[] {
+    const rows = this.db.prepare('SELECT namespace, image, ref, why FROM image_holds ORDER BY namespace, image').all()
+    return rows.map((r) => ({ ...r }) as unknown as Hold)
   }
 
   /** The holds among `namespaces`: a change that reaches any of them waits. */
-  held(namespaces: string[]): Hold[] {
-    const get = this.db.prepare('SELECT why FROM image_holds WHERE namespace = ?')
-    return namespaces.flatMap((namespace) => {
-      const row = get.get(namespace) as { why: string } | undefined
-      return row ? [{ namespace, why: row.why }] : []
-    })
+  held(namespaces: string[]): Hold[] { return this.holds().filter((h) => namespaces.includes(h.namespace)) }
+
+  release(namespace: string, image: string): void {
+    this.db.prepare('DELETE FROM image_holds WHERE namespace = ? AND image = ?').run(namespace, image)
   }
 
-  release(namespace: string): void { this.db.prepare('DELETE FROM image_holds WHERE namespace = ?').run(namespace) }
+  wasTold(key: string): boolean { return this.db.prepare('SELECT 1 FROM image_told WHERE key = ?').get(key) !== undefined }
 
-  /** True once per key, kind and reason, until `forgetGone` drops the key. */
-  firstTime(key: string, kind: ToldKind, why: string): boolean {
-    return this.db.prepare('INSERT OR IGNORE INTO image_told (key, kind, why) VALUES (?, ?, ?)').run(key, kind, why).changes === 1
+  /** For after the summary has gone out: marked before, a failed send would silence the finding for good. */
+  markTold(keys: string[]): void {
+    const put = this.db.prepare('INSERT OR IGNORE INTO image_told (key) VALUES (?)')
+    for (const key of keys) put.run(key)
   }
 
   /**
@@ -93,7 +103,7 @@ export class ImageState {
   forgetGone(open: Iterable<string>, covers: (key: string) => boolean): void {
     const still = new Set(open)
     const drop = this.db.prepare('DELETE FROM image_told WHERE key = ?')
-    for (const { key } of this.db.prepare('SELECT DISTINCT key FROM image_told').all() as { key: string }[]) {
+    for (const { key } of this.db.prepare('SELECT key FROM image_told').all() as { key: string }[]) {
       if (covers(key) && !still.has(key)) drop.run(key)
     }
   }

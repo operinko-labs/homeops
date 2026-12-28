@@ -58,44 +58,70 @@ test('rebuiltAt is the last rebuild of that pin', () => {
   s.close()
 })
 
+const NGINX = 'harbor.vaderrp.com/operinko-labs/nginx-brotli'
+const hold = (namespace: string, over = {}) => ({ namespace, image: NGINX, ref: 'r1', why: 'charts#1 failed to roll out', ...over })
+
 test('a hold on one namespace blocks a chart change but not another site, and survives a restart', () => {
   const path = newPath()
   const s = new ImageState(path)
-  s.hold(['ruoka'], 'charts#1 failed to roll out')
+  s.hold(['ruoka'], NGINX, 'r1', 'charts#1 failed to roll out')
   s.close()
   const again = new ImageState(path)
-  assert.deepEqual(again.held(['leo-cal', 'ruoka', 'medikabalans']), [{ namespace: 'ruoka', why: 'charts#1 failed to roll out' }])
+  assert.deepEqual(again.held(['leo-cal', 'ruoka', 'medikabalans']), [hold('ruoka')])
   assert.deepEqual(again.held(['leo-cal']), [])
-  again.release('ruoka')
+  assert.deepEqual(again.holds(), [hold('ruoka')])
+  again.release('ruoka', NGINX)
   assert.deepEqual(again.held(['ruoka']), [])
+  assert.deepEqual(again.holds(), [])
   again.close()
 })
 
-test('firstTime is true once per key, kind and reason', () => {
+test('a namespace stays held until every failed image in it is released', () => {
+  const s = new ImageState(newPath())
+  s.hold(['ruoka', 'leo-cal'], NGINX, 'r1', 'charts#1 failed to roll out')
+  s.hold(['ruoka'], 'wodby/vinyl', 'r2', 'charts#2 failed to roll out')
+  const vinyl = hold('ruoka', { image: 'wodby/vinyl', ref: 'r2', why: 'charts#2 failed to roll out' })
+  assert.deepEqual(s.held(['ruoka']), [hold('ruoka'), vinyl])
+  assert.deepEqual(s.holds(), [hold('leo-cal'), hold('ruoka'), vinyl])
+  s.release('ruoka', NGINX)
+  assert.deepEqual(s.held(['ruoka']), [vinyl])
+  assert.deepEqual(s.held(['leo-cal']), [hold('leo-cal')])
+  s.hold(['leo-cal'], NGINX, 'r3', 'again')
+  assert.deepEqual(s.held(['leo-cal']), [hold('leo-cal', { ref: 'r3', why: 'again' })])
+  s.close()
+})
+
+test('a hold over several namespaces is written whole or not at all', () => {
+  const s = new ImageState(newPath())
+  assert.throws(() => s.hold(['ruoka', null as any], NGINX, 'r1', 'why'))
+  assert.deepEqual(s.holds(), [])
+  s.hold(['leo-cal'], NGINX, 'r1', 'why') // no transaction is left open
+  assert.equal(s.holds().length, 1)
+  s.close()
+})
+
+test('a key counts as told only once it is marked, and stays so after a restart', () => {
   const path = newPath()
   const s = new ImageState(path)
-  assert.equal(s.firstTime('k', 'no-fix', 'upstream'), true)
-  assert.equal(s.firstTime('k', 'no-fix', 'upstream'), false)
-  assert.equal(s.firstTime('k', 'ask-olli', 'upstream'), true)
-  assert.equal(s.firstTime('k', 'no-fix', 'another reason'), true)
-  assert.equal(s.firstTime('k2', 'no-fix', 'upstream'), true)
+  assert.equal(s.wasTold('k'), false)
+  assert.equal(s.wasTold('k'), false) // asking records nothing
+  s.markTold(['k', 'k2'])
+  s.markTold(['k'])
   s.close()
   const again = new ImageState(path)
-  assert.equal(again.firstTime('k', 'no-fix', 'upstream'), false)
+  assert.deepEqual(['k', 'k2', 'k3'].map((k) => again.wasTold(k)), [true, true, false])
   again.close()
 })
 
 test('a finding that went away is new again; keys the caller cannot judge are kept', () => {
   const s = new ImageState(newPath())
-  for (const key of ['a|gone', 'a|open', 'b|stale']) s.firstTime(key, 'no-fix', 'why')
+  s.markTold(['a|gone', 'a|open', 'b|stale'])
   s.forgetGone(['a|open'], (key) => key.startsWith('a|'))
-  assert.equal(s.firstTime('a|gone', 'no-fix', 'why'), true)
-  assert.equal(s.firstTime('a|open', 'no-fix', 'why'), false)
-  assert.equal(s.firstTime('b|stale', 'no-fix', 'why'), false)
+  assert.deepEqual(['a|gone', 'a|open', 'b|stale'].map((k) => s.wasTold(k)), [false, true, true])
   s.close()
 })
 
-test('shares the file with SeenLog: neither locks the other out, and its tables are untouched', () => {
+test('shares the file with SeenLog: each keeps its own tables', () => {
   const path = newPath()
   const seen = new SeenLog(path)
   const s = new ImageState(path)
