@@ -56,6 +56,18 @@ spec:
             summary: "{{ $labels.site }}: {{ $value }} fixable {{ $labels.severity }} CVE(s) in the {{ $labels.container }} image"
             description: "The {{ $labels.container }} image on {{ $labels.site }} has {{ $value }} fixable {{ $labels.severity }} CVE(s); rebuilding or re-pulling it usually clears them. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
 
+        # An image without a scan report has no CVE findings, which looks like a
+        # clean one. A new image is scanned within minutes of its first poll.
+        - alert: SiteImageUnscanned
+          expr: label_replace(max by (site, container) (site_overview_image_unscanned), "namespace", "$1", "site", "(.*)")
+          for: 6h
+          labels:
+            app: site-overview
+            severity: warning
+          annotations:
+            summary: "{{ $labels.site }}: no CVE scan of the {{ $labels.container }} image"
+            description: "Harbor has had no current scan report for the {{ $labels.container }} image on {{ $labels.site }} for 6 hours, so its CVEs are unknown. https://site-overview.vaderrp.com/sites/{{ $labels.site }}"
+
         # Counted per site, container and severity like SiteImageCVE: one alert
         # per CVE reached 2,295 in a single group on 2026-12-09, and ntfy
         # rejected the webhook body with 413.
