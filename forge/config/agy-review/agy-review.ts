@@ -71,7 +71,7 @@ async function main(argv: string[]): Promise<number> {
   const token = readFileSync(TOKEN_FILE, 'utf8').trim()
   const api = forgejo(FORGEJO, token)
   // Enough to address the PR before its details are known (the request and the comment need nothing more).
-  const target: PrEvent = { owner: args.owner, repo: args.repo, index: args.index, base: '', headSha: '', title: '', body: '', reviewer: REVIEWER }
+  const target: PrEvent = { owner: args.owner, repo: args.repo, index: args.index, base: '', headSha: '', title: '', body: '', author: '', reviewer: REVIEWER }
   // An approve or request-changes review replaces the bot's pending request on its own, so a plain re-request works
   // after it. A COMMENT review ("needs a closer look") or a plain comment does not: there the bot removes its own
   // request first ("refused to review"), which Forgejo allows only before it posts. That also leaves no official

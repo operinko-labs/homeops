@@ -4,7 +4,7 @@ import { FALLBACK_MODEL, delegateResultOf, argsOf, dependencyOnly, fetchUntil, b
 
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
 const apiPull = () => ({ number: 7, state: 'open', title: 'Fix the daily job', body: 'Loops over the members.', base: { ref: 'main' }, head: { sha: HEAD } })
-const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.', reviewer: 'agy-reviewer' }
+const ev: PrEvent = { owner: 'operinko-labs', repo: 'torn-tracker', index: 7, base: 'main', headSha: HEAD, title: 'Fix the daily job', body: 'Loops over the members.', author: '', reviewer: 'agy-reviewer' }
 const RANGE = 'origin/main...abc1234'
 
 const answer = (block: string) => `Some prose first.\n\n\`\`\`json\n${block}\n\`\`\`\n`
@@ -767,10 +767,21 @@ test('imagePinsOnly refuses a diff that changes anything else', () => {
 
 test('briefOf adds the image section only for an image-only diff, never with the dependency one', () => {
   const section = /This pull request only changes which image versions are used/
-  assert.match(briefOf(ev, [], ['Dockerfile'], fromBump), section)
-  assert.doesNotMatch(briefOf(ev, [], ['Dockerfile'], fromBump), /only changes dependency versions/)
-  assert.doesNotMatch(briefOf(ev, [], ['Dockerfile']), section)
-  const composer = briefOf(ev, [], ['composer.lock'], fileDiff('composer.lock', ['-"a": 1', '+"a": 2']))
+  const bot = { ...ev, author: 'security-bot' }
+  assert.match(briefOf(bot, [], ['Dockerfile'], fromBump), section)
+  assert.doesNotMatch(briefOf(bot, [], ['Dockerfile'], fromBump), /only changes dependency versions/)
+  assert.doesNotMatch(briefOf(bot, [], ['Dockerfile']), section)
+  const composer = briefOf(bot, [], ['composer.lock'], fileDiff('composer.lock', ['-"a": 1', '+"a": 2']))
   assert.match(composer, /only changes dependency versions/)
   assert.doesNotMatch(composer, section)
+})
+
+test('briefOf keeps the general brief for an image-only diff unless security-bot opened the pull request', () => {
+  // The section says the author scanned the images and checks the rollout, which holds for the bot alone.
+  const section = /This pull request only changes which image versions are used/
+  const from = (user: unknown) => prOf('operinko-labs', 'torn-tracker', { ...apiPull(), title: 'security-bot', user })
+  assert.match(briefOf(from({ login: 'security-bot' }), [], ['Dockerfile'], fromBump), section)
+  for (const user of [{ login: 'ollie-admin' }, { login: 'security-bot2' }, { login: '' }, {}, null, undefined]) {
+    assert.doesNotMatch(briefOf(from(user), [], ['Dockerfile'], fromBump), section, JSON.stringify(user) ?? 'no user')
+  }
 })

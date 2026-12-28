@@ -9,6 +9,8 @@ export interface PrEvent {
   headSha: string
   title: string
   body: string
+  /** The login that opened the PR, per Forgejo; empty when it names none. */
+  author: string
   /** The requested reviewer: the bot's own login. */
   reviewer: string
 }
@@ -61,6 +63,9 @@ const RETRY = 'Re-request agy-reviewer to try again.'
 
 /** The bot's own login. */
 export const REVIEWER = 'agy-reviewer'
+
+/** The account whose image updates come with both images scanned and the rollout checked. */
+const SECURITY_BOT = 'security-bot'
 
 /**
  * The model a review falls back to when the delegate's quota gate refuses agy's default (Gemini 4 Neon High). agy's
@@ -130,6 +135,7 @@ export function prOf(owner: string, repo: string, pull: unknown): PrEvent {
     headSha: String(field(pr.head?.sha, 'head.sha')),
     title: String(pr.title ?? ''),
     body: String(pr.body ?? ''),
+    author: String(pr.user?.login ?? ''),
     reviewer: REVIEWER,
   }
 }
@@ -326,7 +332,7 @@ export function briefOf(ev: PrEvent, threads: Thread[] = [], files: string[] = [
         '',
       ]
     : []
-  const imageSection = imagePinsOnly(diff)
+  const imageSection = ev.author === SECURITY_BOT && imagePinsOnly(diff)
     ? [
         'This pull request only changes which image versions are used. Judge what the diff shows:',
         '- the registry, repository and variant of each image are unchanged;',
