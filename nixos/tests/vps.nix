@@ -150,8 +150,17 @@ in
           vps.succeed("journalctl -t haproxy | grep 'ft_smtp bk_smtp/talos7'")
 
       with subtest("a tunnel peer reaches the internet through the VPS"):
-          vps.succeed("nft list table ip homeops_nat | grep masquerade")
-          vps.succeed("test $(sysctl -n net.ipv4.ip_forward) = 1")
+          home.succeed(
+              "wg set wg0 peer ${pub "peer0"} allowed-ips 172.16.8.2/32,${ip.client}/32",
+              "ip route add ${ip.client}/32 dev wg0 src 172.16.8.1",
+          )
+          home.succeed("ping -c2 -W2 ${ip.client}")
+          home.succeed("ip route del ${ip.client}/32 dev wg0")
+
+      with subtest("nobody outside the tunnel can route into it"):
+          client.succeed(f"ip route add 172.16.8.0/24 via {vps_ip}")
+          client.fail("echo hi | nc -u -w 3 172.16.8.12 30002 | grep rtc")
+          client.succeed("ip route del 172.16.8.0/24")
 
       with subtest("fail2ban bans on ssh, and a firewall reload keeps the ban"):
           vps.wait_until_succeeds("fail2ban-client status sshd")

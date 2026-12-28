@@ -15,7 +15,7 @@ let
   haproxyCfg = read "haproxy.cfg";
   # Every port haproxy binds is public.
   haproxyPorts = lib.unique (
-    map lib.toInt (lib.concatLists (lib.filter lib.isList (builtins.split "bind :::([0-9]+)" haproxyCfg)))
+    map lib.toInt (lib.concatLists (lib.filter lib.isList (builtins.split "\n *bind :::([0-9]+)" haproxyCfg)))
   );
 
   # main.cf as an attribute set. The module wants lists for these keys.
@@ -166,6 +166,11 @@ in
       allowedTCPPorts = haproxyPorts;
       allowedUDPPorts = [ 51820 ];
       trustedInterfaces = [ "wg0" ];
+      # Forward only for tunnel peers, and what homeops-rtc.nft sends to LiveKit.
+      filterForward = true;
+      extraForwardRules = ''
+        iifname "wg0" oifname { "wg0", "${cfg.publicInterface}" } accept
+      '';
     };
     networking.nftables = {
       enable = true;

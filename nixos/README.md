@@ -127,6 +127,7 @@ the same config until the swap. The firewall opens every port haproxy binds. Wha
 - **Updates are not automatic.** Ubuntu installs security fixes itself and reboots at 04:30. Here, run `just nixos update`,
   commit `flake.lock` and `just nixos deploy wg-haproxy`. A new kernel needs a reboot after that.
 - **fail2ban only watches sshd.** The haproxy filter never matched a log line, and Postfix only listens in the tunnel.
+- **Forwarding is filtered.** Ubuntu forwards anything. Here only tunnel peers and the MatrixRTC port are forwarded.
 - The NAT rule that lets tunnel peers reach the internet was only in the VPS's saved iptables rules. It is in the module now.
 
 A change to the WireGuard peers alone is synced in place. After a boot, haproxy can hold a backend down for a minute
