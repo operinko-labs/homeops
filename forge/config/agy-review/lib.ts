@@ -193,43 +193,56 @@ export function openThreadsOf(threads: Thread[]): Map<string, Thread> {
 /** True when the change touches only composer.json and composer.lock, so the brief can ask for a dependency review. */
 export const dependencyOnly = (files: string[]): boolean => files.length > 0 && files.every(f => f === 'composer.json' || f === 'composer.lock')
 
-const DIGEST = '@sha256:[0-9a-f]{64}'
+const DIGEST = '(?<digest>@sha256:[0-9a-f]{64})'
 const TAG = '[A-Za-z0-9_][A-Za-z0-9_.-]*'
 // The end of an image reference: a tag, a digest or both. What comes before it (registry and repository) must not change.
-const PINNED = `(?::${TAG}(?:${DIGEST})?|${DIGEST})`
+const PINNED = `(?=[:@])(?::${TAG})?(?:${DIGEST})?`
 const REPOSITORY = '[A-Za-z0-9][A-Za-z0-9._/-]*(?::[0-9]+/[A-Za-z0-9._/-]+)?'
 // No \s and no bare dot: a carriage return inside a comment is a line break to YAML, so it would hide a second line.
 const COMMENT = '(?:[ \\t]+#[^\\r\\n\\u0085\\u2028\\u2029]*)?'
 
-/** Per kind of file, the lines that pin an image: group 1 and the last group are what stays, the version between them goes. */
-const PIN_LINES: { file: RegExp; line: RegExp }[] = [
+/**
+ * Per kind of file, the lines that pin an image: group 1 and the last group are what stays, the version between them goes.
+ * A chart's own version is not an image pin, only what may change beside one.
+ */
+const PIN_LINES: { file: RegExp; line: RegExp; chart?: true; not?: RegExp }[] = [
   {
     file: /(^|\/)([^/]+\.)?Dockerfile(\.[^/]+)?$/,
     line: new RegExp(`^(FROM (?:--platform=[a-z0-9/]+ )?${REPOSITORY})${PINNED}((?: AS [A-Za-z0-9._-]+)?)$`),
   },
   { file: /\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?image: (["']?)${REPOSITORY})${PINNED}(\\2${COMMENT})$`) },
-  { file: /\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?tag: (["']?))${TAG}(?:${DIGEST})?(\\2${COMMENT})$`) },
-  { file: /(^|\/)Chart\.yaml$/, line: new RegExp(`^(version: (["']?))[0-9]+\\.[0-9]+\\.[0-9]+(\\2${COMMENT})$`) },
+  // An OCIRepository's tag picks a chart's version, not an image's.
+  { file: /\.ya?ml$/, not: /(^|\/)ocirepository\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?tag: (["']?))${TAG}(?:${DIGEST})?(\\2${COMMENT})$`) },
+  { file: /(^|\/)Chart\.yaml$/, line: new RegExp(`^(version: (["']?))[0-9]+\\.[0-9]+\\.[0-9]+(\\2${COMMENT})$`), chart: true },
 ]
 
-/** A pin line with its version taken out, or undefined when the line pins no image. */
-function pinShapeOf(path: string, line: string): string | undefined {
+interface Pin {
+  line: string
+  /** The line with its version taken out. */
+  shape: string
+  digest: boolean
+  image: boolean
+}
+
+/** A changed line as a pin, or undefined when it pins nothing. */
+function pinOf(path: string, line: string): Pin | undefined {
   for (const [kind, pin] of PIN_LINES.entries()) {
-    const m = pin.file.test(path) ? line.match(pin.line) : null
-    if (m) return `${kind}\0${m[1]}\0${m.at(-1)}`
+    const m = pin.file.test(path) && !pin.not?.test(path) ? line.match(pin.line) : null
+    if (m) return { line, shape: `${kind}\0${m[1]}\0${m.at(-1)}`, digest: m.groups?.digest !== undefined, image: !pin.chart }
   }
   return undefined
 }
 
 /**
- * True when the diff only moves image versions, so the brief can ask for a pin review. It decides that agy need not
+ * True when the diff moves image versions and nothing else, so the brief can ask for a pin review. It decides that agy need not
  * ask for a person, so it accepts only what it fully reads: modified regular files, hunks counted line by line (a
  * content line can look like a header), and in each change every old line replaced by a new one that differs in its
- * version alone. New, deleted, renamed, binary and mode-changed files are false.
+ * version alone and keeps a digest if it had one. New, deleted, renamed, binary and mode-changed files are false.
  */
 export function imagePinsOnly(diff: string): boolean {
   const lines = diff.replace(/\n$/, '').split('\n')
   let i = 0
+  let images = 0
   do {
     const path = lines[i]?.match(/^diff --git a\/(\S+) b\/\1$/)?.[1]
     if (!path || !/^index [0-9a-f]+\.\.[0-9a-f]+ 100(644|755)$/.test(lines[i + 1] ?? '') || lines[i + 2] !== `--- a/${path}` || lines[i + 3] !== `+++ b/${path}`) return false
@@ -240,11 +253,18 @@ export function imagePinsOnly(diff: string): boolean {
       if (!hunk) return false
       let oldLeft = Number(hunk[1] ?? 1)
       let newLeft = Number(hunk[2] ?? 1)
-      let removed: (string | undefined)[] = []
-      let added: (string | undefined)[] = []
+      let removed: (Pin | undefined)[] = []
+      let added: (Pin | undefined)[] = []
       // Ends a run of changed lines: its old and new lines must pair up, in order.
       const paired = () => {
-        const ok = removed.length === added.length && removed.every((shape, n) => shape !== undefined && shape === added[n])
+        const ok =
+          removed.length === added.length &&
+          removed.every((old, n) => {
+            const now = added[n]
+            if (!old || !now || old.shape !== now.shape || (old.digest && !now.digest)) return false
+            if (now.image && now.line !== old.line) images++
+            return true
+          })
         changed += removed.length
         removed = []
         added = []
@@ -254,10 +274,10 @@ export function imagePinsOnly(diff: string): boolean {
         const line = lines[i++]
         if (line === undefined) return false
         if (line.startsWith('-')) {
-          removed.push(pinShapeOf(path, line.slice(1)))
+          removed.push(pinOf(path, line.slice(1)))
           oldLeft--
         } else if (line.startsWith('+')) {
-          added.push(pinShapeOf(path, line.slice(1)))
+          added.push(pinOf(path, line.slice(1)))
           newLeft--
         } else if (line.startsWith(' ')) {
           if (!paired()) return false
@@ -269,7 +289,7 @@ export function imagePinsOnly(diff: string): boolean {
     } while (lines[i]?.startsWith('@@ '))
     if (!changed) return false
   } while (i < lines.length)
-  return true
+  return images > 0
 }
 
 /**

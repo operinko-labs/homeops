@@ -785,3 +785,38 @@ test('briefOf keeps the general brief for an image-only diff unless security-bot
     assert.doesNotMatch(briefOf(from(user), [], ['Dockerfile'], fromBump), section, JSON.stringify(user) ?? 'no user')
   }
 })
+
+const pinChange = (path: string, before: string, after: string) => fileDiff(path, [`-${before}`, `+${after}`])
+
+test('imagePinsOnly refuses a removed digest, and accepts an added or changed one', () => {
+  const at = (c: string) => `@${sha(c)}`
+  const kinds: [string, (version: string) => string][] = [
+    ['a.yaml', v => `image: a/b${v}`],
+    ['Dockerfile', v => `FROM a/b${v} AS x`],
+    ['helmrelease.yaml', v => `tag: ${v.slice(1)}`],
+  ]
+  for (const [path, line] of kinds) {
+    const change = (before: string, after: string) => imagePinsOnly(pinChange(path, line(before), line(after)))
+    assert.equal(change(`:1.0${at('a')}`, ':1.0'), false, `${path}: digest dropped`)
+    assert.equal(change(`:1.0${at('a')}`, ':latest'), false, `${path}: digest dropped for another tag`)
+    assert.equal(change(':1.0', `:1.0${at('a')}`), true, `${path}: digest added`)
+    assert.equal(change(`:1.0${at('a')}`, `:1.0${at('b')}`), true, `${path}: digest changed`)
+  }
+  // A digest named in a comment is not the pin's.
+  const noted = ` # was ${at('c')}`
+  assert.equal(imagePinsOnly(pinChange('a.yaml', `image: a/b:1.0${at('a')}${noted}`, `image: a/b:1.0${noted}`)), false)
+})
+
+test('imagePinsOnly needs an image pin: a chart version alone is not one', () => {
+  assert.equal(imagePinsOnly(pinChange('charts/drupal/Chart.yaml', 'version: 1.4.2', 'version: 1.4.3')), false)
+})
+
+test('imagePinsOnly refuses the chart tag in an ocirepository.yaml', () => {
+  assert.equal(imagePinsOnly(pinChange('apps/site/ocirepository.yaml', '    tag: 4.2.0', '    tag: 4.3.0')), false)
+})
+
+test('imagePinsOnly refuses another platform, another registry port and a later hunk that changes more', () => {
+  assert.equal(imagePinsOnly(pinChange('Dockerfile', 'FROM --platform=linux/amd64 a/b:1.0', 'FROM --platform=linux/arm64 a/b:1.1')), false)
+  assert.equal(imagePinsOnly(pinChange('a.yaml', 'image: registry.example:5000/a:1.0', 'image: registry.example:5001/a:1.1')), false)
+  assert.equal(imagePinsOnly(`${fromBump}@@ -9 +9 @@\n-RUN true\n+RUN false\n`), false)
+})

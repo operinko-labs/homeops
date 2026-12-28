@@ -125,7 +125,7 @@ async function review(
   })
   if (threads.length) process.stdout.write(`agy-review: ${threads.length} earlier finding(s), ${threads.filter(t => t.resolvedBy).length} resolved by a person.\n`)
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
-  const files = git(dir, ['diff', '--name-only', '-z', '--no-renames', `origin/${ev.base}...HEAD`, '--']).split('\0').filter(Boolean)
+  const files = git(dir, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `origin/${ev.base}...HEAD`, '--']).split('\0').filter(Boolean)
   const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--ignore-submodules=none', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   writeFileSync(briefFile, briefOf(ev, threads, files, diff), { mode: 0o600 })
 
