@@ -34,8 +34,13 @@ OpenBao comes from nixpkgs. If its version is not the one in `openbao/versions.e
 not have the version yet, wait for it.
 
 `deploy` restarts OpenBao only when its binary or config changed, and only while the other two nodes are healthy. To
-undo a deploy, run `/nix/var/nix/profiles/system-<N>-link/bin/switch-to-configuration switch` on the host with the
-number of an older generation, then `systemctl restart openbao` if its version or config differs.
+undo a deploy, run this on the host with the number of an older generation, then `systemctl restart openbao` if its
+version or config differs:
+
+```sh
+nix-env -p /nix/var/nix/profiles/system --switch-generation <N> \
+  && /nix/var/nix/profiles/system/bin/switch-to-configuration switch
+```
 
 ## Replace the Debian bao2 with NixOS
 
