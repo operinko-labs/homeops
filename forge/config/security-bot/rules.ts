@@ -1,12 +1,15 @@
-import { AGY, BOT, OLLI } from './sites.ts'
+import { AGY, BOT, KONFLATE, OLLI } from './sites.ts'
 
 export interface ReviewView { id: number; user: string; state: 'APPROVED' | 'REQUEST_CHANGES' | 'COMMENT' | 'REQUEST_REVIEW'; commitId: string; body: string; submittedAt: string; dismissed: boolean }
 export interface CommentView { user: string; body: string; createdAt: string }
+/** What `main` asks of a merge: its required checks (none without protection), and whether agy reviews the repo's PRs. */
+export interface Gate { contexts: string[]; agy: boolean }
 export interface PrView {
   state: 'open' | 'closed' | 'merged'; headSha: string; pushedHead: string; pushedAt: string
   check: 'success' | 'failure' | 'error' | 'pending' | 'missing'
   reviews: ReviewView[]; comments: CommentView[]
   flagged: boolean; fixRounds: number; agyRerequestedFor: string | null; now: string
+  gate: Gate
   olliNoFix?: string | null // submittedAt of the Olli changes request whose fix round found no fix
 }
 export type PrAction =
@@ -41,6 +44,8 @@ function approvedWaiting(v: PrView): PrAction {
     : { kind: 'wait' }
 }
 
+const NO_CHECKS: PrAction = { kind: 'flag', reason: "main has no required checks, so the bot won't merge this: please review it and merge it by hand." }
+
 export function prActionOf(v: PrView): PrAction {
   if (v.state === 'closed') return { kind: 'closed' }
   if (v.state === 'merged') return { kind: 'merged' }
@@ -50,6 +55,7 @@ export function prActionOf(v: PrView): PrAction {
   if (olli?.state === 'APPROVED') {
     if (v.check === 'success') return { kind: 'merge', by: 'olli' }
     if (v.flagged) return { kind: 'wait' }
+    if (!v.gate.contexts.length) return NO_CHECKS
     return ciFailed(v) ? ciFix(v) : approvedWaiting(v)
   }
   if (olli?.state === 'REQUEST_CHANGES') {
@@ -59,8 +65,12 @@ export function prActionOf(v: PrView): PrAction {
 
   if (v.flagged) return { kind: 'wait' }
 
+  // agy's approval merges only behind a whole gate. Without one there is nothing to wait for, so Olli is asked at once.
+  if (!v.gate.contexts.length) return NO_CHECKS
+  if (!v.gate.agy) return { kind: 'flag', reason: 'The repository has no agy review workflow, so this merges only on your approval.' }
+
   if (v.headSha !== v.pushedHead) return { kind: 'flag', reason: "The branch has a commit the bot didn't push (its head differs from the one the bot pushed)." }
-  if (v.comments.some(c => c.user !== BOT && c.user !== AGY && c.user !== OLLI)) return { kind: 'flag', reason: 'Someone else commented on the PR.' }
+  if (v.comments.some(c => c.user !== BOT && c.user !== AGY && c.user !== OLLI && c.user !== KONFLATE)) return { kind: 'flag', reason: 'Someone else commented on the PR.' }
 
   if (ciFailed(v)) return ciFix(v)
 

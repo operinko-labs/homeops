@@ -11,7 +11,7 @@ import { movesOf, prBodyOf, prTitleOf, roundBrief, scanBrief } from './brief.ts'
 import { forgejo } from './forgejo.ts'
 import { hcPing, ntfy, summaryOf, type RunReport } from './notify.ts'
 import { kubectlJson, rolloutStateOf } from './rollout.ts'
-import { prActionOf, type CommentView, type PrAction, type PrView, type ReviewView } from './rules.ts'
+import { prActionOf, type CommentView, type Gate, type PrAction, type PrView, type ReviewView } from './rules.ts'
 import { AGY, BOT, OLLI, OWNER, SITES, type Site } from './sites.ts'
 import { SeenLog, type PrRecord } from './state.ts'
 import { reviewItemsOf } from './gate.ts'
@@ -26,7 +26,7 @@ const ROLLOUT_BUDGET = 45 * 60_000
 const SHA = /^[0-9a-f]{40}$/
 
 type Mode = 'scan' | 'advance' | 'dry-run'
-type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
+type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'gate' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'>
 /**
  * Extra fields in the record's JSON: a merged record's merge time (for the rollout's 45-minute budget), the Olli
  * changes request whose fix round found no fix (not run again), and the head whose merge Forgejo refused (flagged once).
@@ -148,7 +148,7 @@ async function pass(ctx: Ctx): Promise<boolean> {
 }
 
 /** What rules.ts sees: foreign reviews count as foreign comments, and the agy notice a re-request answered is old news. */
-function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, reviews: ReviewView[], comments: CommentView[], check: PrView['check'], now: Date): PrView {
+function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, reviews: ReviewView[], comments: CommentView[], gate: Gate, check: PrView['check'], now: Date): PrView {
   const known = new Set([BOT, AGY, OLLI])
   const foreign = reviews.filter(r => !known.has(r.user) && r.state !== 'REQUEST_REVIEW').map(r => ({ user: r.user, body: r.body, createdAt: r.submittedAt }))
   let all: CommentView[] = [...comments, ...foreign]
@@ -159,7 +159,7 @@ function viewOf(rec: Rec, pull: { state: PrView['state']; headSha: string }, rev
     all = all.filter(c => c !== answered)
   }
   return {
-    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, check, reviews, comments: all,
+    state: pull.state, headSha: pull.headSha, pushedHead: rec.pushedHead, pushedAt: rec.pushedAt, gate, check, reviews, comments: all,
     flagged: rec.state === 'flagged', fixRounds: rec.fixRounds, agyRerequestedFor: rec.agyRerequestedFor, now: now.toISOString(),
     olliNoFix: rec.olliNoFix ?? null,
   }
@@ -189,10 +189,12 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
   const fj = deps.forgejo, repo = repoOf(site), tag = `${site.repo}#${rec.number}`
   const pull = await fj.pull(repo, rec.number)
   if (!dry) rec = await adoptPendingPush(ctx, site, rec, pull.headSha)
+  // Read on every pass: a gate that was removed stops merging too.
+  const gate = pull.state === 'open' ? await fj.gate(repo) : { contexts: [], agy: false }
   const [reviews, comments, check] = pull.state === 'open'
-    ? await Promise.all([fj.reviews(repo, rec.number), fj.comments(repo, rec.number), fj.check(repo, pull.headSha)])
+    ? await Promise.all([fj.reviews(repo, rec.number), fj.comments(repo, rec.number), fj.check(repo, pull.headSha, gate.contexts)])
     : [[], [], 'missing' as const]
-  const action = prActionOf(viewOf(rec, pull, reviews, comments, check, deps.now()))
+  const action = prActionOf(viewOf(rec, pull, reviews, comments, gate, check, deps.now()))
   if (['rerequest-agy', 'flag', 'merge', 'fix-round'].includes(action.kind)) ctx.acted.add(tag)
   switch (action.kind) {
     case 'wait':

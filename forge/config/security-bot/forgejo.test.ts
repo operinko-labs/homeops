@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { forgejo } from './forgejo.ts'
-import { REQUIRED_CHECK } from './sites.ts'
 
 const BASE = 'https://forgejo.example'
 const REPO = 'operinko-labs/ruoka-admin'
@@ -55,6 +54,12 @@ test('raw URL-encodes the path parts and the ref', async () => {
   assert.equal(calls[0].url, `${API}/raw/dir/a%20b.json?ref=feat%2Fx%20y`)
 })
 
+test('raw refuses an empty ref, which Forgejo would read as main', async () => {
+  const { api, calls } = make([[/./, 'text']])
+  await assert.rejects(api.raw(REPO, 'Dockerfile', ''), /no ref/)
+  assert.equal(calls.length, 0)
+})
+
 test('openPulls keeps the author’s open PRs and follows pages', async () => {
   const page1 = Array.from({ length: 50 }, (_, i) => ({ number: i + 1, user: { login: 'someone' }, head: { sha: 's', ref: 'b' } }))
   page1[49] = { number: 50, user: { login: 'security-bot' }, head: { sha: 'h50', ref: 'fix/50' } }
@@ -66,9 +71,9 @@ test('openPulls keeps the author’s open PRs and follows pages', async () => {
 })
 
 test('pull reports merged when merged, else the API state', async () => {
-  const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, ...o })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1' })
-  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null })
+  const pr = (o: object) => ({ number: 1, head: { sha: 'h' }, merge_commit_sha: null, merge_base: 'b', ...o })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: true, merge_commit_sha: 'm1' })]]).api.pull(REPO, 1), { state: 'merged', headSha: 'h', mergeSha: 'm1', mergeBase: 'b' })
+  assert.deepEqual(await make([[/./, pr({ state: 'closed', merged: false })]]).api.pull(REPO, 1), { state: 'closed', headSha: 'h', mergeSha: null, mergeBase: 'b' })
   assert.equal((await make([[/./, pr({ state: 'open', merged: false })]]).api.pull(REPO, 1)).state, 'open')
 })
 
@@ -123,26 +128,149 @@ test('comments maps the fields and follows pagination', async () => {
   assert.equal(calls[0].url, `${API}/issues/7/comments?limit=50&page=1`)
 })
 
-test('check maps the required context’s newest status', async () => {
-  for (const s of ['success', 'failure', 'error', 'pending']) {
-    const { api, calls } = make([[/./, [{ context: 'other', status: 'failure' }, { context: REQUIRED_CHECK, status: s }, { context: REQUIRED_CHECK, status: 'success' }]]])
-    assert.equal(await api.check(REPO, 'abc'), s)
-    assert.equal(calls[0].url, `${API}/commits/abc/statuses?sort=recentupdate&limit=50&page=1`)
-  }
-  assert.equal(await make([[/./, [{ context: REQUIRED_CHECK, status: 'warning' }]]]).api.check(REPO, 'abc'), 'pending')
+const BUILD = 'Build & Push / Build & Push (pull_request)'
+const refuse = (status: number): Reply => () => new Response('refused', { status })
+const status = (id: number, context: string, state: string) => ({ id, context, status: state })
+
+test('gate reads the required contexts and finds the agy workflow in the directory Forgejo runs', async () => {
+  const main = { protected: true, enable_status_check: true, status_check_contexts: [BUILD, '*Web tests (push)'] }
+  const { api, calls } = make([[/branches\/main$/, main], [/\.forgejo\/workflows/, [{ name: 'ci.yml', type: 'file' }, { name: 'agy-review.yaml', type: 'file' }]]])
+  assert.deepEqual(await api.gate(REPO), { contexts: [BUILD, '*Web tests (push)'], agy: true })
+  assert.deepEqual(calls.map(c => c.url).sort(), [`${API}/branches/main`, `${API}/contents/.forgejo/workflows?ref=main`])
+  const yml = make([[/branches\/main$/, main], [/\.forgejo\/workflows/, [{ name: 'agy-review.yml', type: 'file' }]]])
+  assert.equal((await yml.api.gate(REPO)).agy, true)
+  const github = make([[/branches\/main$/, main], [/\.github\/workflows/, [{ name: 'agy-review.yaml', type: 'file' }]]])
+  assert.equal((await github.api.gate(REPO)).agy, true)
 })
 
-test('check says missing when the context is absent, after paging through everything', async () => {
-  const other = Array.from({ length: 50 }, () => ({ context: 'other', status: 'success' }))
-  const { api, calls } = make([[/page=2/, [{ context: 'x', status: 'success' }]], [/page=1/, other]])
-  assert.equal(await api.check(REPO, 'abc'), 'missing')
+test('gate says agy: false without the workflow, or with one in a directory Forgejo ignores', async () => {
+  const main = { protected: true, enable_status_check: true, status_check_contexts: [BUILD] }
+  assert.deepEqual(await make([[/branches\/main$/, main]]).api.gate(REPO), { contexts: [BUILD], agy: false })
+  // .forgejo/workflows wins, so a workflow left in .github/workflows never runs.
+  const shadowed = make([[/branches\/main$/, main], [/\.forgejo\/workflows/, [{ name: 'ci.yml', type: 'file' }]], [/\.github\/workflows/, [{ name: 'agy-review.yaml', type: 'file' }]]])
+  assert.equal((await shadowed.api.gate(REPO)).agy, false)
+  const dir = make([[/branches\/main$/, main], [/\.forgejo\/workflows/, [{ name: 'agy-review.yaml', type: 'dir' }]]])
+  assert.equal((await dir.api.gate(REPO)).agy, false)
+})
+
+test('gate has no contexts without protection or with status checks off', async () => {
+  const contexts = async (main: object) => (await make([[/branches\/main$/, main]]).api.gate(REPO)).contexts
+  assert.deepEqual(await contexts({ protected: false, enable_status_check: false, status_check_contexts: [] }), [])
+  assert.deepEqual(await contexts({ protected: true, enable_status_check: false, status_check_contexts: [BUILD] }), [])
+  assert.deepEqual(await contexts({ protected: true, enable_status_check: true, status_check_contexts: null }), [])
+  assert.deepEqual(await contexts({}), [])
+})
+
+test('gate throws when Forgejo fails or answers something unreadable', async () => {
+  const main = { protected: true, enable_status_check: true, status_check_contexts: [BUILD] }
+  await assert.rejects(make([[/branches\/main$/, refuse(500)]]).api.gate(REPO), /HTTP 500/)
+  await assert.rejects(make([[/branches\/main$/, refuse(404)]]).api.gate(REPO), /HTTP 404/)
+  await assert.rejects(make([[/branches\/main$/, main], [/workflows/, refuse(502)]]).api.gate(REPO), /HTTP 502/)
+  await assert.rejects(make([[/branches\/main$/, main], [/workflows/, { name: 'a file' }]]).api.gate(REPO), /did not list/)
+  await assert.rejects(make([[/branches\/main$/, { ...main, status_check_contexts: [BUILD, null] }]]).api.gate(REPO), /required checks/)
+})
+
+test('check is success only when every context’s newest status is success', async () => {
+  const lint = 'Lint / YAML Lint (pull_request)'
+  const { api, calls } = make([[/./, [status(1, BUILD, 'success'), status(2, lint, 'success'), status(3, 'other', 'failure')]]])
+  assert.equal(await api.check(REPO, 'abc', [BUILD, lint]), 'success')
+  assert.equal(calls[0].url, `${API}/commits/abc/statuses?sort=highestindex&limit=50&page=1`)
+  const of = (state: string) => make([[/./, [status(1, lint, 'success'), status(2, BUILD, state)]]]).api.check(REPO, 'abc', [lint, BUILD])
+  assert.equal(await of('failure'), 'failure')
+  assert.equal(await of('error'), 'error')
+  assert.equal(await of('pending'), 'pending')
+  // Neither says the check passed. Forgejo itself would let a skipped one through.
+  assert.equal(await of('skipped'), 'pending')
+  assert.equal(await of('warning'), 'pending')
+})
+
+test('check takes the highest id of a context as its newest status, in any order', async () => {
+  const older = [status(4, BUILD, 'failure'), status(9, BUILD, 'success')]
+  assert.equal(await make([[/./, older]]).api.check(REPO, 'abc', [BUILD]), 'success')
+  assert.equal(await make([[/./, [...older].reverse()]]).api.check(REPO, 'abc', [BUILD]), 'success')
+  assert.equal(await make([[/./, [status(9, BUILD, 'failure'), status(4, BUILD, 'success')]]]).api.check(REPO, 'abc', [BUILD]), 'failure')
+})
+
+test('check says missing when any context is absent, after paging through everything', async () => {
+  const other = Array.from({ length: 50 }, (_, i) => status(i + 1, BUILD, 'success'))
+  const { api, calls } = make([[/page=2/, [status(51, 'x', 'success')]], [/page=1/, other]])
+  assert.equal(await api.check(REPO, 'abc', [BUILD, 'absent']), 'missing')
   assert.equal(calls.length, 2)
+  assert.equal(await api.check(REPO, 'abc', [BUILD, 'x']), 'success')
 })
 
-test('check finds the context on a later page', async () => {
-  const other = Array.from({ length: 50 }, () => ({ context: 'other', status: 'success' }))
-  const { api } = make([[/page=2/, [{ context: REQUIRED_CHECK, status: 'failure' }]], [/page=1/, other]])
-  assert.equal(await api.check(REPO, 'abc'), 'failure')
+test('check says missing, never success, without contexts', async () => {
+  assert.equal(await make([[/./, [status(1, BUILD, 'success')]]]).api.check(REPO, 'abc', []), 'missing')
+})
+
+test('check finds a newer failure on a later page', async () => {
+  const first = Array.from({ length: 50 }, (_, i) => status(i + 1, BUILD, 'success'))
+  const { api } = make([[/page=2/, [status(51, BUILD, 'failure')]], [/page=1/, first]])
+  assert.equal(await api.check(REPO, 'abc', [BUILD]), 'failure')
+})
+
+test('check reads * as a wildcard and everything else literally', async () => {
+  const of = (contexts: string[], ...found: [string, string][]) => make([[/./, found.map(([c, s], i) => status(i + 1, c, s))]]).api.check(REPO, 'abc', contexts)
+  assert.equal(await of(['*Web tests (push)'], ['/ Web tests (push)', 'success']), 'success')
+  assert.equal(await of(['*Web tests (push)'], ['/ Web tests (pull_request)', 'success']), 'missing')
+  // Every context a wildcard covers has to pass.
+  assert.equal(await of(['*tests (push)'], ['/ Web tests (push)', 'success'], ['/ Server tests (push)', 'failure']), 'failure')
+  assert.equal(await of(['CI (push)'], ['CI push', 'success']), 'missing')
+  assert.equal(await of(['a.c'], ['abc', 'success']), 'missing')
+  assert.equal(await of(['CI'], ['CI / Lint', 'success']), 'missing')
+})
+
+test('changedFiles lists every path, both sides of a rename, following pages', async () => {
+  const page1 = Array.from({ length: 50 }, (_, i) => ({ filename: `f${i}`, status: 'changed' }))
+  const { api, calls } = make([[/page=2/, [{ filename: 'new', previous_filename: 'old', status: 'renamed' }]], [/page=1/, page1]])
+  const files = await api.changedFiles(REPO, 7)
+  assert.equal(files.length, 52)
+  assert.deepEqual(files.slice(-2), ['new', 'old'])
+  assert.equal(calls[0].url, `${API}/pulls/7/files?limit=50&page=1`)
+  // Forgejo answers null, not [], past the last file.
+  assert.equal((await make([[/page=2/, null], [/page=1/, page1]]).api.changedFiles(REPO, 7)).length, 50)
+  await assert.rejects(make([[/./, null]]).api.changedFiles(REPO, 7), /did not list/)
+})
+
+test('commitFiles makes one commit on a new branch from main and returns its sha', async () => {
+  const sha = 'c'.repeat(40)
+  const { api, calls } = make([[/./, { commit: { sha } }]])
+  assert.equal(await api.commitFiles(REPO, 'security/x', 'fix: y', { 'a/values.yaml': 'tag: ä\n', Dockerfile: 'FROM x\n' }), sha)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, `${API}/contents`)
+  assert.equal(calls[0].init.method, 'POST')
+  assert.deepEqual(bodyOf(calls[0]), {
+    branch: 'main', new_branch: 'security/x', message: 'fix: y',
+    files: [
+      { operation: 'update', path: 'a/values.yaml', content: Buffer.from('tag: ä\n').toString('base64') },
+      { operation: 'update', path: 'Dockerfile', content: Buffer.from('FROM x\n').toString('base64') },
+    ],
+  })
+})
+
+test('commitFiles refuses main, an existing branch and an answer without a sha', async () => {
+  const { api, calls } = make([])
+  // Forgejo reads an empty new_branch as the default branch.
+  for (const branch of ['main', '']) await assert.rejects(api.commitFiles(REPO, branch, 'm', { a: 'b' }), /not a new branch/)
+  assert.equal(calls.length, 0)
+  await assert.rejects(make([[/./, refuse(422)]]).api.commitFiles(REPO, 'x', 'm', { a: 'b' }), /HTTP 422/)
+  await assert.rejects(make([[/./, { commit: null }]]).api.commitFiles(REPO, 'x', 'm', { a: 'b' }), /no commit/)
+})
+
+test('dispatch starts the workflow on main and returns the run id', async () => {
+  const { api, calls } = make([[/./, { id: 12487, run_number: 134, jobs: ['build'] }]])
+  assert.equal(await api.dispatch(REPO, 'drupal-php-fpm.yml'), 12487)
+  assert.equal(calls[0].url, `${API}/actions/workflows/drupal-php-fpm.yml/dispatches`)
+  assert.equal(calls[0].init.method, 'POST')
+  assert.deepEqual(bodyOf(calls[0]), { ref: 'main', return_run_info: true })
+  await assert.rejects(make([[/./, {}]]).api.dispatch(REPO, 'x.yml'), /no run id/)
+})
+
+test('runState: only success is a success, and a cancelled or skipped run is a failure', async () => {
+  const of = (state: unknown) => make([[/actions\/runs\/12487$/, { id: 12487, status: state }]]).api.runState(REPO, 12487)
+  for (const s of ['waiting', 'blocked', 'running', 'unknown']) assert.equal(await of(s), 'running', s)
+  assert.equal(await of('success'), 'success')
+  for (const s of ['failure', 'cancelled', 'skipped', undefined]) assert.equal(await of(s), 'failure', String(s))
 })
 
 test('createPull posts base main, head, title and body, and returns the number', async () => {

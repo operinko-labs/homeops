@@ -8,7 +8,7 @@ import { SeenLog, type PrRecord } from './state.ts'
 import { keyOf, type Advisory } from './audit.ts'
 import type { Site } from './sites.ts'
 import type { PipelineResult } from './pipeline.ts'
-import type { CommentView, PrView, ReviewView } from './rules.ts'
+import type { CommentView, Gate, PrView, ReviewView } from './rules.ts'
 import { modeOf, run, scanSlotOf, type RunDeps } from './security-run.ts'
 
 const LEO: Site = { repo: 'leo_cal', namespace: 'leo-cal', deployment: 'leo-cal' }
@@ -23,7 +23,7 @@ const WRITES = ['push', 'createPull', 'merge', 'comment', 'requestReview', 'clos
 
 interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; mergeSha: string | null; branch: string; reviews: ReviewView[]; comments: CommentView[]; check: PrView['check'] }
 
-function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string; inline?: Record<number, { path: string; line: number; body: string }[]> } = {}) {
+function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: Record<string, Advisory[]>; rollout?: 'done' | 'pending' | 'failed'; branchLock?: string; inline?: Record<number, { path: string; line: number; body: string }[]>; gate?: Gate } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'secrun-'))
   const dbPath = join(dir, 'seen.db')
   const seen = new SeenLog(dbPath)
@@ -44,11 +44,12 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     async openPulls(repo) {
       return [...pulls].filter(([k, p]) => k.startsWith(`${repo}#`) && p.state === 'open').map(([k, p]) => ({ number: Number(k.split('#')[1]), headSha: p.headSha, branch: p.branch }))
     },
-    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha } },
+    async pull(repo, n) { const p = at(repo, n); return { state: p.state, headSha: p.headSha, mergeSha: p.mergeSha, mergeBase: 'a'.repeat(40) } },
     async reviews(repo, n) { return at(repo, n).reviews },
     async comments(repo, n) { return at(repo, n).comments },
     async reviewComments(_repo, _n, id) { calls.push(['reviewComments', id]); return opts.inline?.[id] ?? [] },
-    async check(_repo, sha) { return [...pulls.values()].find(p => p.headSha === sha)?.check ?? 'missing' },
+    async gate() { return opts.gate ?? { contexts: ['CI'], agy: true } },
+    async check(_repo, sha, contexts) { calls.push(['check', sha, contexts]); return [...pulls.values()].find(p => p.headSha === sha)?.check ?? 'missing' },
     async failedJobLog() { return 'ci log line' },
     async createPull(repo, branch, title, body) {
       calls.push(['createPull', repo, branch, title, body])
@@ -375,6 +376,36 @@ test('advance, merge: merged, saved merged with mergedSha, findings merged', asy
   assert.equal(w.seen.openPr('leo_cal'), undefined)
   assert.deepEqual(w.findings(), [{ key: keyOf(adv()), state: 'merged', pr: 7 }])
   assert.deepEqual(report.merged, ['leo_cal#7'])
+})
+
+test("advance: the check covers the contexts of the site's own gate", async () => {
+  const w = world({ gate: { contexts: ['CI / Lint', '*tests'], agy: true } })
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  await run('advance', w.deps)
+  assert.deepEqual(w.named('check'), [['check', HEAD, ['CI / Lint', '*tests']]])
+  assert.equal(w.named('merge').length, 1)
+})
+
+test("advance: without required checks or an agy workflow, agy's approval goes to Olli instead of merging", async () => {
+  for (const gate of [{ contexts: [], agy: true }, { contexts: ['CI'], agy: false }]) {
+    const w = world({ gate })
+    w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+    const report = await run('advance', w.deps)
+    assert.deepEqual(w.named('merge'), [])
+    assert.deepEqual(w.named('requestReview'), [['requestReview', REPO, 7, 'ollie-admin']])
+    assert.equal(w.seen.openPr('leo_cal')!.state, 'flagged')
+    assert.equal(report.flagged.length, 1)
+  }
+})
+
+test('advance: a gate that cannot be read is an error, not a merge or a flag', async () => {
+  const w = world()
+  w.deps.forgejo.gate = async () => { throw new Error('Forgejo refused the branch main: HTTP 500') }
+  w.openPr({ check: 'success', reviews: [review('agy-reviewer', 'APPROVED')] })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.writes(), [])
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open')
+  assert.match(report.errors[0], /leo_cal#7: .*HTTP 500/)
 })
 
 test('advance, merge: the merged record carries the merge commit and time', async () => {

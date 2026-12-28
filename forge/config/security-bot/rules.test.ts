@@ -6,7 +6,7 @@ const NOW = '2026-12-16T12:00:00Z'
 const hoursAgo = (h: number) => new Date(Date.parse(NOW) - h * 3600e3).toISOString()
 const view = (over: Partial<PrView> = {}): PrView => ({
   state: 'open', headSha: 'h1', pushedHead: 'h1', pushedAt: hoursAgo(1), check: 'success',
-  reviews: [], comments: [], flagged: false, fixRounds: 0, agyRerequestedFor: null, now: NOW, ...over,
+  reviews: [], comments: [], flagged: false, fixRounds: 0, agyRerequestedFor: null, now: NOW, gate: { contexts: ['CI'], agy: true }, ...over,
 })
 const review = (over: Partial<ReviewView> = {}): ReviewView => ({ id: 1, user: 'agy-reviewer', state: 'APPROVED', commitId: 'h1', body: 'Looks good.', submittedAt: hoursAgo(0.5), dismissed: false, ...over })
 const comment = (over: Partial<CommentView> = {}): CommentView => ({ user: 'agy-reviewer', body: 'could not review', createdAt: hoursAgo(0.5), ...over })
@@ -41,6 +41,7 @@ test('a head the bot did not push flags and says so', () => {
   assert.match((a as { reason: string }).reason, /head/)
 })
 test('a foreign comment flags', () => assert.equal(kind(view({ comments: [comment({ user: 'someone-else' })] })), 'flag'))
+test('a konflate comment does not flag', () => assert.equal(kind(view({ comments: [comment({ user: 'konflate' })] })), 'wait'))
 test('an Olli comment does not flag', () => assert.equal(kind(view({ comments: [comment({ user: 'ollie-admin' })] })), 'wait'))
 test('25 h without a verdict flags', () => assert.equal(kind(view({ pushedAt: hoursAgo(25) })), 'flag'))
 test('flagged: Olli approval merges on green, waits otherwise', () => {
@@ -104,4 +105,22 @@ test('comment times compare as instants against pushedAt', () => {
   // 12:30+02:00 = 10:30Z, before the 11:00Z push although it sorts higher as a string
   const v = view({ pushedAt: '2026-12-16T11:00:00Z', comments: [comment({ createdAt: '2026-12-16T12:30:00+02:00' })] })
   assert.equal(kind(v), 'wait')
+})
+test('no required checks: Olli is asked at once, whatever agy says', () => {
+  const gate = { contexts: [], agy: true }
+  for (const v of [view({ gate, check: 'missing' }), view({ gate, check: 'missing', reviews: [review()] }), view({ gate, reviews: [review()] }), view({ gate, check: 'missing', reviews: [review({ user: 'ollie-admin' })] })]) {
+    const a = prActionOf(v)
+    assert.equal(a.kind, 'flag')
+    assert.match((a as { reason: string }).reason, /no required checks.*by hand/)
+  }
+  assert.equal(kind(view({ gate, check: 'missing', flagged: true })), 'wait')
+})
+test('no agy workflow: Olli is asked at once, and only his approval merges', () => {
+  const gate = { contexts: ['CI'], agy: false }
+  const a = prActionOf(view({ gate, reviews: [review()] }))
+  assert.equal(a.kind, 'flag')
+  assert.match((a as { reason: string }).reason, /no agy review workflow/)
+  assert.equal(kind(view({ gate })), 'flag')
+  assert.equal(kind(view({ gate, flagged: true, reviews: [review()] })), 'wait')
+  assert.equal(kind(view({ gate, flagged: true, reviews: [review({ user: 'ollie-admin' })] })), 'merge')
 })
