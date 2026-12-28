@@ -9,6 +9,7 @@ mod talos "talos"
 mod vps "vps"
 mod forge "forge"
 mod openbao "openbao"
+mod nixos "nixos"
 
 [private]
 default:

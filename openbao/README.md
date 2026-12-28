@@ -21,6 +21,7 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   `BAO_TOKEN=…` adds the Raft, mount, policy and auth checks;
   `BAO_SNAPSHOT_CHECK=1` adds the snapshot-age check.
 - `just openbao ssh <1|2|3>`
+- `nixos/README.md`: bao2 as a NixOS host. `apply-node` works on Debian and NixOS nodes.
 
 ## Secrets in OpenBao
 

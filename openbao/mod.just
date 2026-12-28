@@ -69,6 +69,7 @@ apply-node n:
     set -euo pipefail
     source {{ openbao_dir }}/versions.env
     ip=$(just openbao node-ip {{ n }})
+    if ssh root@$ip 'test -e /etc/NIXOS'; then exec just nixos deploy bao{{ n }}; fi
     ssh root@$ip 'rm -rf /root/.homeops-staging; mkdir -p -m 700 /root/.homeops-staging'
     for t in openbao.hcl nftables.conf; do
         just openbao render {{ n }} $t.j2 | ssh root@$ip "umask 077; cat > /root/.homeops-staging/$t"
@@ -185,6 +186,11 @@ upgrade:
         ready $n || { echo "upgrade: autopilot does not report bao$n healthy with a failure to spare" >&2; exit 1; }
     done
     [[ -n "$leader" ]] || { echo "upgrade: no active node" >&2; exit 1; }
+    # A NixOS node takes OpenBao from nixpkgs, and its build fails if that is not
+    # the version in versions.env. Find out before any node has been touched.
+    for n in 1 2 3; do
+        if ssh root@$(just openbao node-ip $n) 'test -e /etc/NIXOS'; then just nixos build bao$n; fi
+    done
     for n in 1 2 3; do
         [[ $n == "$leader" ]] && continue
         echo "upgrade: applying standby bao$n"

@@ -8,7 +8,7 @@ This is a GitOps homelab Kubernetes cluster running on [Talos Linux](https://git
 
 ## Commands
 
-The task runner is **`just`**. Submodules are `bootstrap`, `kube`, `talos`, `vps` and `forge`.
+The task runner is **`just`**. Submodules are `bootstrap`, `kube`, `talos`, `vps`, `forge`, `openbao` and `nixos`.
 
 ### Talos
 
@@ -97,6 +97,7 @@ shellcheck scripts/**/*.sh    # Lint shell scripts (config: .shellcheckrc)
 │   ├── secrets.sops.yaml       # SOPS-encrypted cluster secrets
 │   └── talenv.yaml             # Talos + Kubernetes version pins (Renovate-managed)
 ├── forge/             # Forgejo, its runners, the edge Traefik, the agy reviewer and the security bot (hosts on meanie)
+├── nixos/             # LXCs defined as NixOS hosts (flake, deploy script, VM test)
 ├── vps/               # UpCloud mail relay VPS (haproxy + postfix + WireGuard)
 ├── scripts/           # Shell/Python utility scripts
 ├── docs/              # Design specs and plans
