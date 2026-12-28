@@ -27,7 +27,7 @@ const OLD_TAG = 'alpine-202612280300', NEW_TAG = 'alpine-202612290300', NEW = `$
 const SITE_BASE = refIn(pin('leo_cal/php-fpm'), fixture(LEO, 'Dockerfile'))
 const WRITES = ['commitFiles', 'createPull', 'merge', 'comment', 'requestReview', 'close', 'dispatch']
 
-const scanOf = (os: string[] = [], over: Partial<Scan> = {}): Scan => ({ os: new Set(os), lang: new Set(), env: {}, ...over })
+const scanOf = (os: string[] = [], over: Partial<Scan> = {}): Scan => ({ os: new Set(os), lang: new Set(), composer: new Set(), env: {}, ...over })
 const nginx = (os: string[] = [], version = '1.31.10') => scanOf(os, { env: { NGINX_VERSION: version } })
 const php = (os: string[] = [], version = '8.5.13') => scanOf(os, { env: { PHP_VERSION: version } })
 
@@ -82,6 +82,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
     rollout: 'done' as 'done' | 'pending' | 'failed',
     rollouts: new Map<string, 'done' | 'pending' | 'failed'>(), // by commit, before `rollout`
     runs: new Map<number, 'running' | 'success' | 'failure'>(),
+    sitePods: true, // each namespace also runs its site's own image
     ntfyFails: false,
     fail: new Map<string, Error>(), // a Forgejo call that throws after it took effect
   }
@@ -116,7 +117,10 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
         return s
       },
       nvd: async (product, version) => { calls.push(['nvd', product, version]); return w.nvd.get(`${product} ${version}`) ?? [] },
-      pods: ns => (w.pods.get(ns) ?? []).map(podOf),
+      pods: ns => {
+        const site = SITES.find(s => s.namespace === ns)
+        return [...(w.pods.get(ns) ?? []), ...(site && w.sitePods ? [{ image: `${HARBOR}/${site.repo}:${w.siteTags.get(site.repo)}` }] : [])].map(podOf)
+      },
       siteImage: site => `${HARBOR}/${site.repo}:${w.siteTags.get(site.repo)}`,
     },
     forgejo: {
@@ -884,6 +888,182 @@ test("the Composer lane's own unverified merge does not hold its next one back",
   assert.equal(w.named('merge').length, 1)
 })
 
+// --- a base image goes to one site first ----------------------------------------------------------------------------
+
+const PHP = pin('leo_cal/php-fpm').image, BASE_REF = `8.5-fpm-alpine-202612290400@${digest('9')}`
+const repoOf = (site: string) => `operinko-labs/${site}`
+/** Open pull requests that move these sites to the same new base image, and what their rollouts say (done by default). */
+async function baseWave(sites = ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri']) {
+  const w = world({ findings: sites.map(site => finding(site, 'php-fpm', 'CVE-1')) })
+  w.tags.set(PHP, [BASE_REF.split('@')[0]])
+  for (const site of sites) w.scans.set(`${PHP}:${refIn(pin(`${site}/php-fpm`), fixture(repoOf(site), 'Dockerfile'))}`, php(['busybox|CVE-1']))
+  await run('advance', w.deps)
+  w.trees.set('0000000', { Dockerfile: fixture(LEO, 'Dockerfile') }) // what every site runs at first
+  const rolls = new Map<string, 'done' | 'pending' | 'failed'>()
+  w.deps.rollout = site => rolls.get(site.repo) ?? 'done'
+  w.later(6 * HOUR)
+  const number = (site: string) => w.state.openPr(repoOf(site))!.number, numbers = new Map(sites.map(s => [s, number(s)]))
+  const pr = (site: string) => w.at(repoOf(site), numbers.get(site)!)
+  const name = (site: string) => `${site}#${numbers.get(site)}`
+  return Object.assign(w, { rolls, pr, name, ok: (site: string, user?: string) => w.approve(repoOf(site), numbers.get(site)!, 'APPROVED', user), mergedSites: () => sites.filter(s => pr(s).state === 'merged') })
+}
+const killed = async () => { throw new Error('the run was killed') }
+
+test('a new base image merges on one site, and on the others once it is healthy there', async () => {
+  const w = await baseWave()
+  for (const s of ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri']) { w.ok(s); w.rolls.set(s, 'pending') }
+  let polls = 0
+  const seen: string[][] = []
+  w.deps.sleep = async ms => { clock(w, ms); seen.push(w.mergedSites()); if (++polls === 4) w.rolls.set('kyronautopalvelu', 'done') }
+  const report = await run('advance', w.deps)
+  assert.deepEqual(seen.slice(0, 5), Array(5).fill(['kyronautopalvelu']))
+  assert.equal(seen[5].length, 3) // the rest together
+  assert.equal(report.merged.length, 3)
+  assert.deepEqual(report.flagged, [])
+})
+
+test('the others wait by name for the first site, also when the run ended before its check', async () => {
+  const w = await baseWave()
+  for (const s of ['kyronautopalvelu', 'leo_cal']) w.ok(s)
+  w.rolls.set('kyronautopalvelu', 'pending')
+  w.deps.sleep = killed
+  const first = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.match(first.waiting.join('\n'), /leo_cal#\d+ \(approved; waits for the same base image to roll out on kyronautopalvelu/)
+  w.later(8 * MIN)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  w.rolls.clear()
+  w.later(8 * MIN)
+  w.deps.sleep = async ms => clock(w, ms)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test('a base image that failed on one site merges on another only when Olli says so, who is asked once', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.ok('leo_cal')
+  w.rolls.set('kyronautopalvelu', 'failed')
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.match(report.flagged.join('\n'), /leo_cal#\d+: .*failed to roll out on kyronautopalvelu/)
+  assert.equal(w.named('comment').length, 1)
+  w.later(8 * HOUR)
+  const second = await run('advance', w.deps)
+  assert.deepEqual([second.flagged, w.named('comment')], [[], []])
+  assert.match(second.waiting.join('\n'), /leo_cal#\d+ \(on Olli/)
+  w.ok('leo_cal', 'ollie-admin')
+  w.later(8 * HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test('a base image that failed on a site which went back to its old one still asks Olli', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.ok('leo_cal')
+  w.deps.rollout = (site, sha) => (site.repo === 'kyronautopalvelu' && w.pr(site.repo).mergeSha?.startsWith(sha) && w.siteTags.get(site.repo) !== `sha-${sha}` ? 'pending' : 'done')
+  w.siteTags.set('kyronautopalvelu', 'sha-1234567')
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.state.holds(), [])
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.match(report.flagged.join('\n'), /leo_cal#\d+: .*failed to roll out on kyronautopalvelu/)
+})
+
+test("Olli's approval does not skip the wait for a first site that is still rolling out", async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.ok('leo_cal', 'ollie-admin')
+  w.rolls.set('kyronautopalvelu', 'pending')
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+})
+
+test('a site whose pull request is with Olli, or waits for agy, does not keep the others from going first', async () => {
+  const w = await baseWave()
+  w.approve(repoOf('kyronautopalvelu'), Number(w.name('kyronautopalvelu').split('#')[1]), 'REQUEST_CHANGES')
+  w.ok('ruskonkesateatteri') // leo_cal has no review yet
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['ruskonkesateatteri'])
+})
+
+/** Someone else moves the site's main to the new base image. */
+function byHand(w: Awaited<ReturnType<typeof baseWave>>, site: string) {
+  w.setMain(repoOf(site), w.trees.get(w.pr(site).headSha)!)
+  Object.assign(w.pr(site), { state: 'merged', mergeSha: 'd'.repeat(40), mergedAt: iso(w.now()), mergedBy: 'ollie-admin' })
+}
+
+test('a first merge by hand counts, even one the bot has not come to yet', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu') // looked at before ruskonkesateatteri
+  byHand(w, 'ruskonkesateatteri')
+  w.rolls.set('ruskonkesateatteri', 'pending')
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['ruskonkesateatteri'])
+  w.rolls.clear()
+  w.later(MIN)
+  w.deps.sleep = async ms => clock(w, ms)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'ruskonkesateatteri'])
+})
+
+test('a first merge without a clear answer counts as one', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.ok('leo_cal')
+  const { merge } = w.deps.forgejo
+  w.deps.forgejo.merge = async (repo, n, head) => { if (repo === repoOf('kyronautopalvelu')) throw new Error('fetch failed'); return merge(repo, n, head) }
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), [])
+})
+
+test('a site that runs the base image without a pull request of the bot is proof enough; one that only pins it is not', async () => {
+  const sites = ['leo_cal', 'ruskonkesateatteri']
+  const start = async () => {
+    const w = await baseWave(sites)
+    for (const s of sites) w.ok(s)
+    const other = pin('medikabalans/php-fpm')
+    w.setMain(other.repo, applyPin(other, { Dockerfile: fixture(other.repo, 'Dockerfile') }, BASE_REF))
+    w.trees.set('1234567', w.trees.get(`${other.repo}@main`)!)
+    return w
+  }
+  const w = await start()
+  w.siteTags.set('medikabalans', 'sha-1234567')
+  w.rolls.set('leo_cal', 'pending')
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), sites)
+
+  // Its image isn't out: a wait, and Olli's once a day has gone by without it.
+  const x = await start()
+  x.siteTags.set('medikabalans', 'sha-7654321')
+  x.trees.set('7654321', { Dockerfile: fixture(repoOf('medikabalans'), 'Dockerfile') })
+  assert.match((await run('advance', x.deps)).waiting.join('\n'), /leo_cal#\d+ \(approved; waits for the same base image to roll out on medikabalans/)
+  assert.deepEqual(x.mergedSites(), [])
+  x.later(DAY)
+  const asked = await run('advance', x.deps)
+  assert.deepEqual(x.mergedSites(), [])
+  assert.match(asked.flagged.join('\n'), /leo_cal#\d+: .*medikabalans/)
+  x.ok('leo_cal', 'ollie-admin')
+  x.later(HOUR)
+  await run('advance', x.deps)
+  assert.deepEqual(x.mergedSites(), ['leo_cal'])
+})
+
+test('a dry run says that one site would merge first and the others would wait for it', async () => {
+  const w = await baseWave()
+  for (const s of ['kyronautopalvelu', 'leo_cal']) w.ok(s)
+  const report = await run('dry-run', w.deps)
+  assert.equal(report.merged.length, 1)
+  assert.match(report.merged[0], /kyronautopalvelu#\d+ \(would merge/)
+  assert.match(report.waiting.join('\n'), /leo_cal#\d+ \(approved; waits for the same base image to roll out on kyronautopalvelu/)
+  assert.deepEqual(w.writes(), [])
+})
+
 // --- rollouts -----------------------------------------------------------------------------------------------------
 
 test('a chart rollout is judged only where the image ran before the merge', async () => {
@@ -1044,6 +1224,61 @@ test('a change that never reached a site is told as failed, without a hold: the 
   assert.deepEqual(x.state.holds(), [])
 })
 
+test('a rollout past its time counts as failed only when it still is not done 10 minutes later', async () => {
+  // The chart landed between two runs, and one pod happens to be unready when the next one looks.
+  const w = await merged()
+  w.roll(NGINX.image, NEW)
+  w.roll(NGINX.image, NEW, { ready: false }, ['ruoka'])
+  w.later(8 * HOUR)
+  w.deps.sleep = async ms => { clock(w, ms); w.roll(NGINX.image, NEW) }
+  const report = await run('advance', w.deps)
+  assert.deepEqual(report.rolloutFailed, [])
+  assert.deepEqual([w.state.holds(), w.state.unverified()], [[], []])
+  assert.equal(w.state.prs()[0].failures, undefined)
+
+  // Still unready 10 minutes on, though the run that saw it first died.
+  const x = await merged()
+  x.roll(NGINX.image, NEW)
+  x.roll(NGINX.image, NEW, { ready: false }, ['ruoka'])
+  x.later(8 * HOUR)
+  x.deps.sleep = async () => { throw new Error('the run was killed') }
+  assert.deepEqual((await run('advance', x.deps)).rolloutFailed, [])
+  x.later(11 * MIN)
+  assert.match((await run('advance', x.deps)).rolloutFailed.join('\n'), /charts#70 in ruoka: .*2 hours/)
+  assert.deepEqual(x.state.holds().map(h => h.namespace), ['ruoka'])
+})
+
+test('a hold ends once the image has been gone from the namespace for 10 minutes', async () => {
+  const w = world()
+  w.state.hold(['ruoka'], NGINX.image, NEW, 'charts#70 failed')
+  // A pod that is being replaced is gone for a moment too.
+  w.pods.set('ruoka', [])
+  let polls = 0
+  w.deps.sleep = async ms => { clock(w, ms); if (++polls === 1) w.pods.set('ruoka', [{ image: `${NGINX.image}:${NEW}`, crash: true }]) }
+  const first = await run('advance', w.deps)
+  assert.equal(w.state.holds().length, 1)
+  assert.match(first.waiting.join('\n'), /ruoka \(on hold/)
+
+  w.pods.set('ruoka', [])
+  w.later(8 * HOUR)
+  w.deps.sleep = async () => { throw new Error('the run was killed') }
+  await run('advance', w.deps)
+  assert.equal(w.state.holds().length, 1) // the moment before doesn't count
+  w.later(11 * MIN)
+  assert.match((await run('dry-run', w.deps)).waiting.join('\n'), /ruoka \(.*would end its hold/)
+  assert.equal(w.state.holds().length, 1)
+  await run('advance', w.deps)
+  assert.deepEqual(w.state.holds(), [])
+
+  // No pod at all is a site that's down, not one without the image.
+  const x = world()
+  x.state.hold(['ruoka'], NGINX.image, NEW, 'charts#70 failed')
+  x.pods.set('ruoka', [])
+  x.sitePods = false
+  await run('advance', x.deps)
+  assert.equal(x.state.holds().length, 1)
+})
+
 test('a merge by hand is judged where the image runs when the merge is found', async () => {
   const w = await opened()
   const p = w.at(CHARTS, 70)
@@ -1201,10 +1436,24 @@ test("a runtime's CVE that only the built image still has is a wait for its buil
 test("a CVE in the app's own packages is told as waiting for lock files, not rebuilt", async () => {
   const w = ownLayer()
   w.scans.set(`${HARBOR}/leo_cal:sha-0000000`, php([]))
-  w.scans.set(`${HARBOR}/leo_cal:sha-0000000`, { ...php(), lang: new Set(['twig/twig|CVE-1']) })
+  w.scans.set(`${HARBOR}/leo_cal:sha-0000000`, { ...php(), lang: new Set(['lodash|CVE-1']) })
   const report = await run('advance', w.deps)
   assert.deepEqual(w.named('dispatch'), [])
   assert.match(report.flagged[0], /lock-file/)
+})
+
+test("a CVE in the site's Composer packages is a note about the Composer lane, at the usual priority", async () => {
+  const w = ownLayer(), twig = new Set(['twig/twig|CVE-1'])
+  w.scans.set(`${HARBOR}/leo_cal:sha-0000000`, { ...php(), lang: twig, composer: twig })
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('dispatch'), [])
+  assert.deepEqual(report.flagged, [])
+  assert.match(report.waiting.join('\n'), /leo_cal\/php-fpm: CVE-1 .*Composer lane/)
+  assert.equal(w.named('ntfy')[0][3], 3)
+  // An npm package with the same CVE isn't that lane's.
+  const x = ownLayer()
+  x.scans.set(`${HARBOR}/leo_cal:sha-0000000`, { ...php(), lang: new Set([...twig, 'twig|CVE-1']), composer: twig })
+  assert.match((await run('advance', x.deps)).flagged.join('\n'), /lock-file/)
 })
 
 // --- waiting and telling --------------------------------------------------------------------------------------------
@@ -1362,7 +1611,7 @@ test("a scan that fails for one image leaves the others handled, and the run fai
 test('a dry run writes nothing anywhere and says what each step would be, and why', async () => {
   const w = ownLayer([...onAllSites('CVE-3'), finding('leo_cal', 'solr', 'CVE-4')])
   w.scans.set(`${NGINX.image}:${OLD}`, nginx(['busybox|CVE-3']))
-  w.state.savePr(record({ number: 9, state: 'merged', pin: 'homeops/ruoka-nginx', repo: HOMEOPS, mergedAt: iso(T0 - 3 * HOUR), mergedSha: 'a'.repeat(40), namespaces: ['ruoka'], ref: 'x' }))
+  w.state.savePr(record({ number: 9, state: 'merged', pin: 'homeops/ruoka-nginx', repo: HOMEOPS, mergedAt: iso(T0 - 3 * HOUR), mergedSha: 'a'.repeat(40), namespaces: ['ruoka'], ref: 'x', failedSince: { ruoka: iso(T0 - HOUR) } }))
   w.state.hold(['medikabalans'], NGINX.image, OLD, 'charts#1 failed')
   w.state.setPending(HOMEOPS, { branch: 'nowhere', head: '', pin: 'homeops/ruoka-nginx', ref: 'x', keys: [], from: 'y', title: 't', body: 'b' })
   const dump = () => JSON.stringify([w.state.prs(), w.state.holds(), w.state.rebuilds(), w.state.pending(HOMEOPS), w.state.waitedSince('image|leo_cal|solr|busybox|CVE-4', '')])

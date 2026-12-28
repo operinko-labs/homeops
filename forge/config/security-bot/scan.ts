@@ -7,7 +7,11 @@ import { join, resolve } from 'node:path'
  * An image's fixable High and Critical findings. Members are `package|id`, one for each id a finding goes by, so a
  * finding that site-overview knows by its GHSA id matches one that Trivy files under the CVE.
  */
-export interface Scan { os: Set<string>; lang: Set<string>; env: Record<string, string> }
+export interface Scan {
+  os: Set<string>; lang: Set<string>
+  composer: Set<string> // the part of `lang` that is in Composer packages
+  env: Record<string, string>
+}
 
 interface Spawner { spawnSync: typeof spawnSync }
 
@@ -38,7 +42,7 @@ export function parseTrivy(json: string): Scan {
   check(Array.isArray(results), 'bad results')
   check(results.some((r) => r?.Class === 'os-pkgs' && r.Packages?.length > 0), 'no OS packages found, so the image cannot be judged')
 
-  const scan: Scan = { os: new Set(), lang: new Set(), env: {} }
+  const scan: Scan = { os: new Set(), lang: new Set(), composer: new Set(), env: {} }
   for (const r of results) {
     const found = r.Vulnerabilities ?? []
     check(Array.isArray(found), `bad vulnerabilities in ${r.Target}`)
@@ -48,7 +52,11 @@ export function parseTrivy(json: string): Scan {
     for (const v of found) {
       check(isText(v?.VulnerabilityID) && isText(v.PkgName), `bad vulnerability in ${r.Target}`)
       const aliases = (v.VendorIDs ?? []).filter((id: string) => ALIAS.test(id))
-      for (const id of [v.VulnerabilityID, ...aliases]) set.add(`${v.PkgName}|${id}`)
+      for (const id of [v.VulnerabilityID, ...aliases]) {
+        set.add(`${v.PkgName}|${id}`)
+        // From a lock file, or from the installed.json of an image.
+        if (set === scan.lang && ['composer', 'composer-vendor'].includes(r.Type)) scan.composer.add(`${v.PkgName}|${id}`)
+      }
     }
   }
 

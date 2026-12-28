@@ -19,6 +19,7 @@ export interface Facts {
   fixedUpstream: boolean // some finding has a fixed version
   newerBranch: string | null
   langOnly: boolean // every remaining finding is in an app's own packages
+  composerOnly?: boolean // and all of those are Composer's
 }
 
 const DAY_MS = 24 * 3600 * 1000
@@ -59,6 +60,7 @@ export function decide(f: Facts, now: Date): Step {
 
   const ownImageDrives = f.builtElsewhere && inPin.length > 0
   // Before the rebuild, which doesn't change a lock file.
+  if (f.composerOnly && !ownImageDrives) return { do: 'wait', why: "it is in the site's own Composer packages, which the Composer lane looks after" }
   if (f.langOnly && !ownImageDrives) return { do: 'ask-olli', why: 'waiting for lock-file support' }
 
   const rebuildsFailed = f.rebuildsTried >= MAX_REBUILDS

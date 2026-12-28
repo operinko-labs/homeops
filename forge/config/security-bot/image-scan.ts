@@ -171,12 +171,13 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
     const inPin = pinnedIds.has(g.id), trivy = g.findings.some(f => f.source === 'trivy')
     // A rebuild takes in new OS packages, but not another version of the runtime in a base pinned by digest.
     const rebuildable = trivy && (isLab(pin) || (site !== undefined && !inPin))
-    let langOnly = false
+    let langOnly = false, composerOnly = false
     if (site && trivy && !inPin) {
       const s = running(g.findings[0])
       langOnly = idsIn(s.lang).has(g.id) && !idsIn(s.os).has(g.id)
+      composerOnly = langOnly && !idsIn([...s.lang].filter(m => !s.composer.has(m))).has(g.id)
     }
-    let s = step([g], { rebuildable, langOnly })
+    let s = step([g], { rebuildable, langOnly, composerOnly })
     // Another scan, so only when nothing else helps; and a failed one must not take the other CVEs' steps with it.
     if (inPin && !pin.builtBy && (s.do === 'no-fix' || s.do === 'ask-olli')) {
       try {

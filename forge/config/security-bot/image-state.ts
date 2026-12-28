@@ -9,7 +9,7 @@ export interface ImagePr {
   namespaces: string[] // where the image ran before the merge: only there can a rollout be seen
   mergedSha: string | null; mergedAt: string | null
   verifiedAt: string | null // when the rollout was judged in every namespace, well or badly
-  failedSince?: Record<string, string> // per namespace, when its pods were first seen failing
+  failedSince?: Record<string, string> // per namespace, since when its rollout has looked failed: failing pods, or its time is up
   settled?: string[] // the namespaces already judged
   failures?: Record<string, string> // what went wrong, per namespace; '' for a build that gave no image
   chart?: string // a chart pin's Chart.yaml on main when the pull request was made

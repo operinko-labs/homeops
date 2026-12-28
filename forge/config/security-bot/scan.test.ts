@@ -31,6 +31,13 @@ test('os-pkgs and lang-pkgs land in their own set, a GHSA alias beside its CVE',
   ])
 })
 
+test("findings in Composer packages are told apart, whether a lock file or an installed.json listed them", () => {
+  const vulnerable = (Type: string, PkgName: string) => ({ Class: 'lang-pkgs', Type, Vulnerabilities: [{ VulnerabilityID: 'CVE-1', PkgName }] })
+  const s = parseTrivy(edited((d) => { d.Results.push(vulnerable('composer-vendor', 'twig/twig'), vulnerable('composer', 'a/b'), vulnerable('gobinary', 'google.golang.org/grpc')) }))
+  assert.deepEqual([...s.composer], ['twig/twig|CVE-1', 'a/b|CVE-1'])
+  assert.deepEqual([...s.lang], ['twig/twig|CVE-1', 'a/b|CVE-1', 'google.golang.org/grpc|CVE-1'])
+})
+
 test('a finding filed under its GHSA id is also known by its CVE', () => {
   const s = parseTrivy(edited((d) => {
     d.Results[0].Vulnerabilities = [{ VulnerabilityID: 'GHSA-3xgq-45jj-v275', VendorIDs: ['CVE-2024-21538'], PkgName: 'cross-spawn' }]

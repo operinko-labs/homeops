@@ -232,14 +232,39 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   - A CVE that only a rebuild clears starts the `lab-images` workflow, or the site's `ci.yml`, at most once a day. After
     two rebuilds that didn't clear it, Olli is asked.
   - Only one change at a time rolls out on a site, whichever lane made it. A site gets 45 minutes, a chart or HelmRelease
-    2 hours. A failed rollout is reported at priority 5. If it left the site unhealthy, the namespace goes on hold:
-    nothing that reaches it merges until it is healthy again, on whichever image.
+    2 hours, and a rollout that looks failed gets another 10 minutes. A failed one is reported at priority 5. If it left
+    the site unhealthy, the namespace goes on hold: nothing that reaches it merges until it is healthy again, on whichever
+    image, or no pod has run the image for 10 minutes. So after Helm's own rollback a healthy old image ends the hold
+    while `main` still pins the new one, and the next chart release brings the new one back.
+  - A new base image for the sites merges on one site first, and on the others once it is healthy there. If it failed on
+    one site, the bot asks on each of the other pull requests, once, and merges those only on Olli's approval.
   - A finding with no fix, or one for Olli, is named in one summary only. One that waits is named every time, and goes to
     Olli when its fix is pinned but still doesn't show after a day. Stale or unreadable data ends the run in `/fail`.
   - A pull request that main has overtaken (another chart release took its version) the bot closes itself, and opens a new
     one. One that a person closed while it was current counts as declined: its CVEs are left alone for 30 days.
+  - A Trivy finding in a site's own Composer packages is only a note here, as the Composer lane handles it.
   - A Composer advisory that site-overview reports and the bot's own `composer audit` doesn't is named once, as a likely
     false positive in site-overview, if the site runs the same `composer.lock` as `main`; otherwise only the job log has it.
+- **Undoing what the image lane remembers:** as root on 134, between runs. `db` runs as `secbot`, so that the database's
+  files stay its own, and prints the rows it found or changed.
+
+  ```sh
+  cd /
+  db() { sudo -u secbot node --disable-warning=ExperimentalWarning -e 'const db = new (require("node:sqlite").DatabaseSync)("/var/lib/security-bot/state.db"); db.exec("PRAGMA busy_timeout = 5000"); console.table(db.prepare(process.argv[1]).all(...process.argv.slice(2)))' -- "$@"; }
+
+  # A hold: list them, then release a namespace's. The bot doesn't judge the same rollout again.
+  db 'SELECT * FROM image_holds'
+  db 'DELETE FROM image_holds WHERE namespace = ? RETURNING *' ruoka
+  db 'DELETE FROM image_waits WHERE key LIKE ? RETURNING *' 'hold|ruoka|%'
+
+  # A decline (an image pull request closed by hand): list them, then let the next run open a new one.
+  db 'SELECT repo, number, json_extract(json, ?) AS closed FROM image_prs WHERE closed IS NOT NULL' '$.closedAt'
+  db 'UPDATE image_prs SET json = json_remove(json, ?) WHERE repo = ? AND number = ? RETURNING repo, number' '$.closedAt' operinko-labs/charts 70
+
+  # Something Olli was told: list it, then have the next summary name it again if it still holds.
+  db 'SELECT * FROM image_told'
+  db 'DELETE FROM image_told WHERE key = ? RETURNING *' 'image|leo_cal|nginx|busybox|CVE-2026-38754'
+  ```
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
 - **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:

@@ -100,6 +100,14 @@ test("a CVE in an app's own packages is not rebuilt", () => {
   assert.deepEqual(step({ langOnly: true, rebuildable: true, pinned: new Set(), builtElsewhere: true }), expected)
 })
 
+test("a CVE in a site's Composer packages is the Composer lane's: a wait, not a question for Olli", () => {
+  const s = step({ langOnly: true, composerOnly: true, rebuildable: true, pinned: new Set() })
+  assert.equal(s.do, 'wait')
+  assert.match(why(s), /Composer lane/)
+  // Not when our own base image has it: that one's fix is another.
+  assert.doesNotMatch(why(step({ langOnly: true, composerOnly: true, builtElsewhere: true })), /Composer lane/)
+})
+
 test("a CVE in an app's own packages that is gone from the pin waits for the rollout", () => {
   assert.equal(step({ langOnly: true, pinned: new Set() }).do, 'wait')
   assert.equal(step({ langOnly: true, pinned: new Set(), builtElsewhere: true }).do, 'wait')

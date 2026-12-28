@@ -103,7 +103,7 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     deps.log('another run holds the lock')
     return report
   }
-  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], notMerged: new Set(), audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
+  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], notMerged: new Set(), firstSites: new Map(), audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
   try {
     await deps.hc('/start')
     if (!ctx.dry) {

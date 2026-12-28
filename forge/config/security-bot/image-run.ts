@@ -20,7 +20,8 @@ const SITE_BUDGET = { ms: 45 * MIN, text: '45 minutes' }
 // The chart is polled hourly, and a lab-images build waits for a runner and Harbor's scan.
 const LONG_BUDGET = { ms: 120 * MIN, text: '2 hours' }
 type Budget = typeof SITE_BUDGET
-// drupal-init restarts twice before it succeeds on two of the sites, which looks like a failure for a few minutes.
+// drupal-init restarts twice before it succeeds on two of the sites, which looks like a failure for a few minutes. And a
+// rollout can end between two runs: the next one may find a pod unready for a moment, long after its time was up.
 const FAILING_FOR = 10 * MIN
 const SHA = /^[0-9a-f]{40}$/
 
@@ -48,6 +49,7 @@ export interface ImageCtx {
   open: Set<string> // the keys of everything still open, and which keys that speaks for
   covers: ((key: string) => boolean)[]
   notMerged: Set<string> // in a dry run: pull requests marked as merging that were read again and aren't merged
+  firstSites: Map<string, string> // in a dry run: the site that would get a base image first, by its ref
   audits: Map<string, Advisory[]> // by site, the Composer audits of main that this run's scan made
   outcomes: { label: string; id: string; keys: string[]; sites: string[]; outcome: Outcome }[]
   deps: { sites: Site[]; forgejo: ImageForge; seen: SeenLog; images: ImageDeps; now(): Date; log(line: string): void; rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' }
@@ -268,7 +270,17 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
     ctx.waiting.push(`${name} (approved; waits for ${block.why})`)
     return block.soon
   }
+  const site = siteOf(ctx, pin), first = site && (await firstSite(ctx, rec, pin))
+  if (first && 'waits' in first) {
+    ctx.waiting.push(`${name} (approved; waits for the same base image to roll out on ${first.waits})`)
+    return true
+  }
+  if (first && by !== 'olli') {
+    await flag(ctx, rec, `${first.ask} Approve this if it should merge here all the same.`)
+    return false
+  }
   if (dry) {
+    if (site) ctx.firstSites.set(rec.ref, site.repo)
     report.merged.push(`${name} (would merge: ${by} approved it, the checks passed and only the pin changed)`)
     return false
   }
@@ -298,6 +310,36 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   state.savePr({ ...ready, state: 'merged', mergedSha: after?.mergeSha ?? null, mergedAt: after?.mergedAt ?? deps.now().toISOString() })
   report.merged.push(said)
   return true
+}
+
+/**
+ * A new base image goes to one site first, and to the others once it is healthy there: a build can pass every check and
+ * still break at runtime. Null when this site may have it now. `waits` names the first site; `ask` is a reason for Olli.
+ */
+async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin): Promise<{ waits: string } | { ask: string } | null> {
+  const { deps } = ctx
+  const others = PINS.filter(p => p !== pin && p.image === pin.image && siteOf(ctx, p))
+  const siteName = (r: ImagePr) => siteOf(ctx, pinOf(r))!.repo
+  const theirs = deps.images.state.prs().filter(r => r.ref === rec.ref && others.some(p => p.id === r.pin))
+  const failed = theirs.find(r => Object.keys(r.failures ?? {}).length)
+  if (failed) return { ask: `This base image failed to roll out on ${siteName(failed)} (${nameOf(failed)}).` }
+  if (theirs.some(r => r.state === 'merged' && r.verifiedAt)) return null
+
+  // Someone else may have moved a site there, or merged a pull request the bot hasn't come to yet: main tells.
+  let pinned: string | undefined
+  for (const p of others) {
+    if ((await readPin(ctx, p)).ref !== rec.ref) continue
+    const site = siteOf(ctx, p)!, tag = tagOf(deps.images.siteImage(site)), sha = commitOf(tag)
+    if (sha && siteState(ctx, site, tag) === 'done' && refIn(p, await deps.forgejo.file(p.repo, p.path, sha)) === rec.ref) return null
+    pinned ??= site.repo
+  }
+  const landing = theirs.find(r => r.state === 'merged' || (r.merging && !ctx.notMerged.has(nameOf(r))))
+  const known = landing ? siteName(landing) : ctx.firstSites.get(rec.ref)
+  if (known) return { waits: known }
+  if (!pinned) return null
+  // Without a pull request of the bot nothing judges that rollout, so the wait has to end some other way.
+  if (deps.now().getTime() - Date.parse(rec.pushedAt) > DAY) return { ask: `${pinned} has had this base image on main for a while, but doesn't run it healthily yet.` }
+  return { waits: pinned }
 }
 
 /** For a merge the bot didn't see through itself: who did it is Forgejo's to say. */
@@ -408,21 +450,20 @@ async function followRebuild(ctx: ImageCtx, r: Rebuild): Promise<boolean> {
     return failed(v.why!, true)
   }
   if (!dry) state.saveRebuild({ ...r, state: v.verdict === 'done' ? 'done' : 'built', failedSince: v.failedSince })
-  return v.verdict === 'pending' && waits(v.failedSince ? 'its pods fail; looking again' : 'rollout')
+  return v.verdict === 'pending' && waits(v.failedSince ? 'its rollout looks failed; looking again' : 'rollout')
 }
 
 // --- rollouts -----------------------------------------------------------------------------------------------------
 
 type State = 'done' | 'pending' | 'failed'
 
-/** A failure counts once it has lasted, a pending rollout once its time is up. */
+/** Failing pods, or a rollout whose time is up, count once that has lasted. */
 function judge(state: State, since: string, failedSince: string | undefined, budget: Budget, now: Date): { verdict: State; why?: string; failedSince?: string } {
   if (state === 'done') return { verdict: 'done' }
-  if (state === 'failed') {
-    const first = failedSince ?? now.toISOString()
-    return now.getTime() - Date.parse(first) >= FAILING_FOR ? { verdict: 'failed', why: 'has pods that keep failing on the new image' } : { verdict: 'pending', failedSince: first }
-  }
-  return now.getTime() - Date.parse(since) > budget.ms ? { verdict: 'failed', why: `is not rolled out after ${budget.text}` } : { verdict: 'pending' }
+  if (state === 'pending' && now.getTime() - Date.parse(since) <= budget.ms) return { verdict: 'pending' }
+  const first = failedSince ?? now.toISOString()
+  if (now.getTime() - Date.parse(first) < FAILING_FOR) return { verdict: 'pending', failedSince: first }
+  return { verdict: 'failed', why: state === 'failed' ? 'has pods that keep failing on the new image' : `is not rolled out after ${budget.text}` }
 }
 
 /** The short commit a site image's tag names, if it does. */
@@ -494,12 +535,31 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   return true
 }
 
-/** Ends a hold once the namespace is healthy again, on whichever image. */
+/** Ends a hold once the namespace is healthy again, on whichever image, or has been without the image for a while. */
 async function checkHold(ctx: ImageCtx, h: Hold): Promise<boolean> {
+  const { deps: { images: { state, pods }, now }, dry } = ctx
+  const live = pods(h.namespace), key = `hold|${h.namespace}|${h.image}`, why = 'the image is gone'
+  if (live.length && !runsImage(live, h.image)) {
+    // A pod that is being replaced is gone for a moment too.
+    const since = state.waitedSince(key, why)
+    if (!since || now().getTime() - Date.parse(since) < FAILING_FOR) {
+      if (!dry) state.saveWait(key, why, now())
+      ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; no pod runs that image any more, looking again)`)
+      return true
+    }
+    if (dry) ctx.waiting.push(`${h.namespace} (no longer runs the image; would end its hold)`)
+    else {
+      state.release(h.namespace, h.image)
+      state.clearWait(key)
+      ctx.deps.log(`${h.namespace} no longer runs ${h.image}; its hold ended`)
+    }
+    return false
+  }
+  if (!dry) state.clearWait(key)
   if (!healthy(ctx, h.namespace, h.image)) ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; nothing that reaches it merges until it is healthy)`)
-  else if (ctx.dry) ctx.waiting.push(`${h.namespace} (healthy again; would end its hold)`)
+  else if (dry) ctx.waiting.push(`${h.namespace} (healthy again; would end its hold)`)
   else {
-    ctx.deps.images.state.release(h.namespace, h.image)
+    state.release(h.namespace, h.image)
     ctx.deps.log(`${h.namespace} is healthy again; its hold ended`)
   }
   return false
