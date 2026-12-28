@@ -1,0 +1,82 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactName": "harbor.vaderrp.com/operinko-labs/nginx-brotli:alpine-202612070903",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "alpine",
+      "Name": "3.24.4"
+    },
+    "ImageConfig": {
+      "architecture": "amd64",
+      "os": "linux",
+      "config": {
+        "Env": [
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NGINX_VERSION=1.31.10",
+          "PKG_RELEASE=1",
+          "DYNPKG_RELEASE=1",
+          "NJS_VERSION=1.0.2",
+          "NJS_RELEASE=1",
+          "ACME_VERSION=0.4.2"
+        ]
+      }
+    }
+  },
+  "Results": [
+    {
+      "Target": "harbor.vaderrp.com/operinko-labs/nginx-brotli:alpine-202612070903 (alpine 3.24.4)",
+      "Class": "os-pkgs",
+      "Type": "alpine",
+      "Packages": [
+        {
+          "ID": "alpine-baselayout@3.7.2-r1",
+          "Name": "alpine-baselayout",
+          "Version": "3.7.2-r1"
+        },
+        {
+          "ID": "alpine-baselayout-data@3.7.2-r1",
+          "Name": "alpine-baselayout-data",
+          "Version": "3.7.2-r1"
+        }
+      ],
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-124747",
+          "PkgName": "busybox",
+          "InstalledVersion": "1.37.0-r32",
+          "FixedVersion": "1.37.0-r35",
+          "Status": "fixed",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-38754",
+          "PkgName": "busybox",
+          "InstalledVersion": "1.37.0-r32",
+          "FixedVersion": "1.37.0-r33",
+          "Status": "fixed",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-124747",
+          "PkgName": "ssl_client",
+          "InstalledVersion": "1.37.0-r32",
+          "FixedVersion": "1.37.0-r35",
+          "Status": "fixed",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-38754",
+          "PkgName": "ssl_client",
+          "InstalledVersion": "1.37.0-r32",
+          "FixedVersion": "1.37.0-r33",
+          "Status": "fixed",
+          "Severity": "HIGH"
+        }
+      ]
+    }
+  ]
+}
