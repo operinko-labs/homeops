@@ -811,7 +811,8 @@ test('imagePinsOnly needs an image pin: a chart version alone is not one', () =>
   assert.equal(imagePinsOnly(pinChange('charts/drupal/Chart.yaml', 'version: 1.4.2', 'version: 1.4.3')), false)
 })
 
-test('imagePinsOnly refuses the chart tag in an ocirepository.yaml', () => {
+test('imagePinsOnly refuses the source tag in an ocirepository.yaml or gitrepository.yaml', () => {
+  assert.equal(imagePinsOnly(pinChange('apps/site/gitrepository.yaml', '    tag: v4.2.0', '    tag: v4.3.0')), false)
   assert.equal(imagePinsOnly(pinChange('apps/site/ocirepository.yaml', '    tag: 4.2.0', '    tag: 4.3.0')), false)
 })
 

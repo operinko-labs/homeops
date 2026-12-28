@@ -211,8 +211,8 @@ const PIN_LINES: { file: RegExp; line: RegExp; chart?: true; not?: RegExp }[] = 
     line: new RegExp(`^(FROM (?:--platform=[a-z0-9/]+ )?${REPOSITORY})${PINNED}((?: AS [A-Za-z0-9._-]+)?)$`),
   },
   { file: /\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?image: (["']?)${REPOSITORY})${PINNED}(\\2${COMMENT})$`) },
-  // An OCIRepository's tag picks a chart's version, not an image's.
-  { file: /\.ya?ml$/, not: /(^|\/)ocirepository\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?tag: (["']?))${TAG}(?:${DIGEST})?(\\2${COMMENT})$`) },
+  // The tag of an OCIRepository or a GitRepository picks a chart's or a source's version, not an image's.
+  { file: /\.ya?ml$/, not: /(^|\/)(oci|git)repository\.ya?ml$/, line: new RegExp(`^([ \\t]*(?:- )?tag: (["']?))${TAG}(?:${DIGEST})?(\\2${COMMENT})$`) },
   { file: /(^|\/)Chart\.yaml$/, line: new RegExp(`^(version: (["']?))[0-9]+\\.[0-9]+\\.[0-9]+(\\2${COMMENT})$`), chart: true },
 ]
 
