@@ -1,6 +1,5 @@
 # The public relay in front of the cluster: haproxy inbound, Postfix outbound,
-# WireGuard home. The NixOS counterpart of vps/apply.sh: it reads the same files
-# from vps/config/, so Ubuntu and NixOS run the same config.
+# WireGuard home. The config files are in vps/config/.
 {
   config,
   lib,

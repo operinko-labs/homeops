@@ -6,7 +6,7 @@ collection), and `modules/lxc.nix` adds what a Proxmox container needs.
 | Host | What it is | Module |
 |---|---|---|
 | `bao2` | OpenBao Raft voter, LXC on the NUC | `modules/openbao.nix` |
-| `wg-haproxy` | the UpCloud VPS; not live yet, see the last section | `modules/vps.nix` |
+| `wg-haproxy` | the UpCloud VPS: mail relay and public entrypoint | `modules/vps.nix` |
 
 | Command | What it does |
 |---|---|
@@ -119,34 +119,35 @@ failure, so don't reboot meanie or TrueNAS then.
 **Going back to Debian** at any point after step 3: stop CT 141, run `bao operator raft remove-peer bao2` if it had
 joined, and provision bao2 again as `openbao/README.md` describes. Don't start CT 107: its Raft state is out of date.
 
-## How the VPS module relates to vps/
+## The VPS
 
-It reads `haproxy.cfg`, `postfix-main.cf`, `wg0.conf.j2` and `homeops-rtc.nft` from `vps/config/`, so Ubuntu and NixOS run
-the same config until the swap. The firewall opens every port haproxy binds. What differs from Ubuntu:
+`modules/vps.nix` reads `haproxy.cfg`, `postfix-main.cf`, `wg0.conf.j2` and `homeops-rtc.nft` from `vps/config/`. Change them
+there, then `just nixos deploy wg-haproxy`. The firewall opens every port haproxy binds.
 
-- **Updates are not automatic.** Ubuntu installs security fixes itself and reboots at 04:30. Here, run `just nixos update`,
-  commit `flake.lock` and `just nixos deploy wg-haproxy`. A new kernel needs a reboot after that.
-- **fail2ban only watches sshd.** The haproxy filter never matched a log line, and Postfix only listens in the tunnel.
-- **Forwarding is filtered.** Ubuntu forwards anything. Here only tunnel peers and the MatrixRTC port are forwarded.
-- The NAT rule that lets tunnel peers reach the internet was only in the VPS's saved iptables rules. It is in the module now.
+- **Updates are not automatic.** Run `just nixos update`, commit `flake.lock` and `just nixos deploy wg-haproxy`. A new
+  kernel needs a reboot after that.
+- **fail2ban only watches sshd.** Postfix only listens in the tunnel, and haproxy limits Forgejo's SSH port itself.
+- **Forwarding is filtered.** Only tunnel peers and the MatrixRTC port are forwarded.
+- **Root has no password**, so UpCloud's web console can't log in. If SSH breaks, attach the disk to another server.
 
 A change to the WireGuard peers alone is synced in place. After a boot, haproxy can hold a backend down for a minute
-(`inter 30s`, `rise 2`), as on Ubuntu.
+(`inter 30s`, `rise 2`).
 
-## Replace the Ubuntu VPS with NixOS
+## Rebuild the VPS
 
-The new disk is built here, tried on a temporary server and then swapped into the existing one. The Ubuntu disk stays as
-the way back. Mail, public Forgejo and MatrixRTC are down during step 3. Both disks hold the same WireGuard key, so never
-run both with it at once.
+The VPS moved from Ubuntu to NixOS on 2026-12-29 this way, with 2 min 20 s of downtime. A new disk is built here, tried
+on a temporary server and swapped into the VPS, which keeps its addresses and reverse DNS. Never run two servers with the
+WireGuard key at once. Don't delete the VPS or its network interface: its IPv4 has the release policy `release`.
 
-1. **Build and import** (WSL): `just nixos test`, then `just nixos image wg-haproxy`. Create an empty 10 GB storage in the
-   VPS's zone and import the file into it. The control panel only imports from a URL; the API takes a direct upload
-   (`POST /1.3/storage/<uuid>/import` with `"source": "direct_upload"`, then `curl -XPUT --data-binary @nixos-wg-haproxy.img.xz
-   -H 'Content-Type: application/x-xz' <direct_upload_url>`).
-2. **Try it on a temporary server** in the same zone, with that storage as its boot disk:
+1. **Build and import** (WSL): `just nixos test`, then `just nixos image wg-haproxy`. Create an empty 10 GB storage in
+   `fi-hel2` and import the file into it. The control panel only imports from a URL; the API takes a direct upload
+   (`POST /1.3/storage/<uuid>/import` with `{"storage_import": {"source": "direct_upload"}}`, then `curl -X PUT
+   --data-binary @nixos-wg-haproxy.img.xz -H 'Content-Type: application/x-xz' <direct_upload_url>`). The import's
+   `sha256sum` is that of the unpacked image.
+2. **Try it on a temporary server** in the same zone and on the same plan, with that storage as its disk:
     - `ssh -i ~/.ssh/id_ed25519_erinko -p 2222 root@<temporary IP>` works, and `systemctl --failed` lists only `postfix-setup`.
-    - Stop and start it once and check that it keeps its public IPv4. UpCloud's docs don't say. If it changes, stop here.
-    - Place the secrets, then shut it down and don't start it again. The tunnel starts at the next boot:
+    - Place the secrets, then shut it down, detach the disk and don't start it again. The tunnel starts at the next boot.
+      If the old VPS is gone, skip the host keys; clients then see new ones.
 
       ```sh
       new='ssh -i ~/.ssh/id_ed25519_erinko -p 2222 root@<temporary IP>'
@@ -155,10 +156,8 @@ run both with it at once.
       $new poweroff
       ```
 
-3. **Swap:** check that `postqueue -p` on the VPS is empty, stop the VPS, detach its Ubuntu disk, attach the new one as the boot disk
-   and start it.
+3. **Swap:** check that `postqueue -p` on the VPS is empty, stop the VPS, detach its disk, attach the new one at `virtio:0`
+   and start it. To go back, do the same with the old disk.
 4. **Check:** `wg show wg0 latest-handshakes` has all five peers, mail goes both ways, `https://forgejo.vaderrp.com` and
    `git fetch` over SSH work from outside, and `just nixos deploy wg-haproxy` finds nothing to change.
-5. **Clean up** after a week: delete the temporary server and the Ubuntu disk, and retire `just vps apply`.
-
-**Going back:** stop the VPS, attach the Ubuntu disk as the boot disk again and start it.
+5. **Clean up:** delete the temporary server and the old disk.
