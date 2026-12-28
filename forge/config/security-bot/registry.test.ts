@@ -33,19 +33,27 @@ test('versions compare as numbers', () => {
   assert.equal(newerBranch('v4.8.1', ['v4.10.0', 'v4.9.3', 'v5.0.0', 'v4.8.2']), 'v5.0.0')
 })
 
+test('a part with a leading zero or eight digits is a date or a build, not a version', () => {
+  assert.equal(candidateTag('8.5.13', ['8.5.20260101', '8.5.014']), '8.5.13')
+  assert.equal(candidateTag('8.5.13-fpm-alpine', ['8.5.014-fpm-alpine']), '8.5.13-fpm-alpine')
+  assert.equal(candidateTag('8.5.13', ['8.5.1234567']), '8.5.1234567')
+  assert.equal(newerBranch('8.5.13', ['8.06.0', '20260101.0.0', '9.00.1']), null)
+  assert.equal(newerBranch('8.5.13', ['10.0.0']), '10.0.0')
+})
+
 test('another variant, another prefix style or another precision is not allowed', () => {
   const tags = ['8.5.14-fpm-alpine3.24', '8.5.14-fpm', 'v8.5.14-fpm-alpine', '8.6-fpm-alpine', '9-fpm-alpine', '8.6.0']
   assert.equal(candidateTag('8.5.13-fpm-alpine', tags), '8.5.13-fpm-alpine')
   assert.equal(newerBranch('8.5.13-fpm-alpine', tags), null)
 })
 
-type Call = { url: string; method: string; headers: Record<string, string> }
+type Call = { url: string; method: string; headers: Record<string, string>; redirect?: string }
 const DIGEST = 'sha256:' + 'b'.repeat(64)
 
 function fake(reply: (url: URL, call: Call) => Response) {
   const calls: Call[] = []
   const fn = (async (url: string, init: RequestInit = {}) => {
-    const call = { url, method: init.method ?? 'GET', headers: (init.headers ?? {}) as Record<string, string> }
+    const call = { url, method: init.method ?? 'GET', headers: (init.headers ?? {}) as Record<string, string>, redirect: init.redirect }
     calls.push(call)
     return reply(new URL(url), call)
   }) as typeof fetch
@@ -125,29 +133,78 @@ test('a next page on another host or over plain http is not requested', async ()
   }
 })
 
+const moved = (location: string) => new Response(null, { status: 307, headers: { location } })
+
+test('follows https redirects to other hosts, without the token', async () => {
+  const f = fake((url, call) => {
+    if (url.host === 'auth.docker.io') return moved('https://tokens.example/t')
+    if (url.host === 'tokens.example') return json({ token: 'anon' })
+    if (url.host === 'registry.k8s.io') return call.headers.Authorization ? moved('https://mirror.pkg.dev/v2/p/tags/list') : challenge('https://auth.docker.io/token')
+    return json({ tags: ['a'] })
+  })
+  assert.deepEqual(await registry(f.fn).tags('registry.k8s.io/git-sync/git-sync'), ['a'])
+  assert.deepEqual([f.calls.at(-1)!.url, f.calls.at(-1)!.headers.Authorization], ['https://mirror.pkg.dev/v2/p/tags/list', undefined])
+  assert.ok(f.calls.every(c => c.redirect === 'manual'))
+})
+
 test('after a redirect, a next page stays on the host that answered, without the token', async () => {
   const f = fake((url, call) => {
     if (url.host === 'auth.docker.io') return json({ token: 'anon' })
-    if (url.host === 'registry.k8s.io' && !call.headers.Authorization) return challenge('https://auth.docker.io/token')
+    if (url.host === 'registry.k8s.io') return call.headers.Authorization ? moved('https://mirror.pkg.dev/v2/p/tags/list') : challenge('https://auth.docker.io/token')
     if (url.searchParams.has('last')) return json({ tags: ['b'] })
-    const res = json({ tags: ['a'] }, { link: '</v2/p/tags/list?last=a>; rel="next"' })
-    Object.defineProperty(res, 'url', { value: 'https://mirror.pkg.dev/v2/p/tags/list' })
-    return res
+    return json({ tags: ['a'] }, { link: '</v2/p/tags/list?last=a>; rel="next"' })
   })
   assert.deepEqual(await registry(f.fn).tags('registry.k8s.io/git-sync/git-sync'), ['a', 'b'])
   assert.deepEqual([f.calls.at(-1)!.url, f.calls.at(-1)!.headers.Authorization], ['https://mirror.pkg.dev/v2/p/tags/list?last=a', undefined])
 })
 
-test('an answer redirected to plain http is refused', async () => {
-  const f = fake(() => {
-    const res = json({ tags: ['a'] })
-    Object.defineProperty(res, 'url', { value: 'http://mirror.example/v2/p/tags/list' })
-    return res
-  })
-  await assert.rejects(registry(f.fn).tags('php'), { message: 'registry php: redirected to plain http' })
+test('a redirect to plain http is never requested, for a manifest, a token or a later hop', async () => {
+  const cases: [string, (url: URL) => Response][] = [
+    ['manifest', () => moved('http://evil.example/x')],
+    ['token', url => (url.host === 'auth.docker.io' ? moved('http://evil.example/x') : challenge('https://auth.docker.io/token'))],
+    ['chain', url => moved(url.host === 'registry-1.docker.io' ? 'https://mirror.example/x' : 'http://evil.example/x')],
+  ]
+  for (const [name, reply] of cases) {
+    const f = fake(reply)
+    await assert.rejects(registry(f.fn).digest('php', '8.5'), { message: 'registry php: redirected to plain http' }, name)
+    assert.ok(f.calls.every(c => c.url.startsWith('https://')), name)
+  }
+})
+
+test('gives up on redirects that never end', async () => {
+  const f = fake(() => moved('/again'))
+  await assert.rejects(registry(f.fn).tags('php'), { message: 'registry php: too many redirects' })
+  assert.equal(f.calls.length, 6)
+})
+
+test('an answer that is not the expected JSON does not put its text in the message', async () => {
+  const html = () => new Response('<html>secret</html>')
+  const unreadable = { message: 'registry php: unreadable answer in HTTP 200' }
+  await assert.rejects(registry(fake(html).fn).tags('php'), unreadable)
+  await assert.rejects(registry(fake(() => new Response('null')).fn).tags('php'), unreadable)
+  await assert.rejects(registry(fake(() => json({ tags: 'a' })).fn).tags('php'), unreadable)
+  const token = fake(url => (url.host === 'auth.docker.io' ? html() : challenge('https://auth.docker.io/token')))
+  await assert.rejects(registry(token.fn).tags('php'), unreadable)
+})
+
+test('a network failure or timeout is named as unreachable', async () => {
+  for (const error of [new TypeError('fetch failed'), new DOMException('timed out', 'TimeoutError')]) {
+    const f = fake(() => { throw error })
+    await assert.rejects(registry(f.fn).tags('php'), { message: 'registry php: unreachable' })
+    await assert.rejects(registry(f.fn).digest('php', '8.5'), { message: 'registry php: unreachable' })
+  }
+  // A connection that drops while the body is read.
+  const dropped = fake(() => new Response(new ReadableStream({ start: c => c.error(new TypeError('terminated')) })))
+  await assert.rejects(registry(dropped.fn).tags('php'), { message: 'registry php: unreachable' })
 })
 
 test('gives up on a list that never ends', async () => {
   const f = fake(() => json({ tags: ['a'] }, { link: '</v2/library/php/tags/list?last=a>; rel="next"' }))
   await assert.rejects(registry(f.fn).tags('php'), { message: 'registry php: more than 100 pages of tags' })
+})
+
+test('a URL the registry garbled does not end up in the message', async () => {
+  for (const reply of [() => moved('https://[secret'), () => challenge('https://[secret'), () => json({ tags: [] }, { link: '<https://[secret>; rel="next"' })]) {
+    await assert.rejects(registry(fake(reply).fn).tags('php'), { message: 'registry php: unreadable answer' })
+  }
 })
