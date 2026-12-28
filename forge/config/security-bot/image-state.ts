@@ -25,7 +25,7 @@ export class ImageState {
       CREATE TABLE IF NOT EXISTS image_pending (repo TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_rebuilds (pin TEXT PRIMARY KEY, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_holds (namespace TEXT NOT NULL, image TEXT NOT NULL, ref TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY (namespace, image));
-      CREATE TABLE IF NOT EXISTS image_told (key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS image_told (key TEXT PRIMARY KEY, what TEXT NOT NULL);
     `)
   }
 
@@ -88,12 +88,18 @@ export class ImageState {
     this.db.prepare('DELETE FROM image_holds WHERE namespace = ? AND image = ?').run(namespace, image)
   }
 
-  wasTold(key: string): boolean { return this.db.prepare('SELECT 1 FROM image_told WHERE key = ?').get(key) !== undefined }
+  /**
+   * `what` is the outcome's kind and reason. It has to read the same from run to run (no dates, no counters), or the
+   * finding is named in every summary.
+   */
+  wasTold(key: string, what: string): boolean {
+    return this.db.prepare('SELECT 1 FROM image_told WHERE key = ? AND what = ?').get(key, what) !== undefined
+  }
 
   /** For after the summary has gone out: marked before, a failed send would silence the finding for good. */
-  markTold(keys: string[]): void {
-    const put = this.db.prepare('INSERT OR IGNORE INTO image_told (key) VALUES (?)')
-    for (const key of keys) put.run(key)
+  markTold(entries: { key: string; what: string }[]): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO image_told (key, what) VALUES (?, ?)')
+    for (const { key, what } of entries) put.run(key, what)
   }
 
   /**

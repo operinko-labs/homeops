@@ -100,24 +100,37 @@ test('a hold over several namespaces is written whole or not at all', () => {
   s.close()
 })
 
+const said = (key: string, what = 'no-fix: upstream') => ({ key, what })
+
 test('a key counts as told only once it is marked, and stays so after a restart', () => {
   const path = newPath()
   const s = new ImageState(path)
-  assert.equal(s.wasTold('k'), false)
-  assert.equal(s.wasTold('k'), false) // asking records nothing
-  s.markTold(['k', 'k2'])
-  s.markTold(['k'])
+  assert.equal(s.wasTold('k', 'no-fix: upstream'), false)
+  assert.equal(s.wasTold('k', 'no-fix: upstream'), false) // asking records nothing
+  s.markTold([said('k'), said('k2')])
   s.close()
   const again = new ImageState(path)
-  assert.deepEqual(['k', 'k2', 'k3'].map((k) => again.wasTold(k)), [true, true, false])
+  assert.deepEqual(['k', 'k2', 'k3'].map((k) => again.wasTold(k, 'no-fix: upstream')), [true, true, false])
   again.close()
+})
+
+test('another outcome or reason is not told yet, and replaces what was', () => {
+  const s = new ImageState(newPath())
+  s.markTold([said('k')])
+  assert.equal(s.wasTold('k', 'ask-olli: upstream'), false)
+  assert.equal(s.wasTold('k', 'no-fix: another reason'), false)
+  assert.equal(s.wasTold('k', 'no-fix: upstream'), true)
+  s.markTold([said('k', 'ask-olli: newer branch')])
+  assert.equal(s.wasTold('k', 'ask-olli: newer branch'), true)
+  assert.equal(s.wasTold('k', 'no-fix: upstream'), false) // back again is news again
+  s.close()
 })
 
 test('a finding that went away is new again; keys the caller cannot judge are kept', () => {
   const s = new ImageState(newPath())
-  s.markTold(['a|gone', 'a|open', 'b|stale'])
+  s.markTold(['a|gone', 'a|open', 'b|stale'].map((k) => said(k)))
   s.forgetGone(['a|open'], (key) => key.startsWith('a|'))
-  assert.deepEqual(['a|gone', 'a|open', 'b|stale'].map((k) => s.wasTold(k)), [false, true, true])
+  assert.deepEqual(['a|gone', 'a|open', 'b|stale'].map((k) => s.wasTold(k, 'no-fix: upstream')), [false, true, true])
   s.close()
 })
 
