@@ -126,7 +126,8 @@ async function review(
   if (threads.length) process.stdout.write(`agy-review: ${threads.length} earlier finding(s), ${threads.filter(t => t.resolvedBy).length} resolved by a person.\n`)
   const briefFile = join(mkdtempSync(join(tmpdir(), 'agy-review-')), 'brief.md')
   const files = git(dir, ['diff', '--name-only', '-z', '--no-renames', `origin/${ev.base}...HEAD`, '--']).split('\0').filter(Boolean)
-  writeFileSync(briefFile, briefOf(ev, threads, files), { mode: 0o600 })
+  const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--ignore-submodules=none', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
+  writeFileSync(briefFile, briefOf(ev, threads, files, diff), { mode: 0o600 })
 
   // Stream agy's thinking and tool calls into the job log while the delegate runs (it only prints at the end). The
   // watcher writes straight to this process's stdout and is stopped, with its whole process group, once agy is done.
@@ -173,7 +174,6 @@ async function review(
   const checked = findingsOf(readFileSync(task.files.answer, 'utf8'))
   if ('error' in checked) return say({ exit: 1, message: checked.error }, 1)
 
-  const diff = git(dir, ['diff', '-U3', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', `origin/${ev.base}...HEAD`, '--'])
   // A closer look approves instead when removing the request would bring the bot's earlier "Changes required" back.
   const rejectionStands = await api.rejectionStands(ev).catch(error => {
     process.stderr.write(`agy-review: earlier verdicts not read (${error instanceof Error ? error.message : String(error)}); a closer look stays a comment\n`)
