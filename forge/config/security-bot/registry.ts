@@ -44,7 +44,7 @@ function siblings(current: string, tags: string[]) {
 /**
  * The newest tag a pin on `current` may move to: a later build of a dated tag, or a later patch in the same minor
  * branch. `current` itself when there is none, and for floating tags, where only the digest can move.
- * A pin whose suffix carries a build revision (`-r1`) never moves, because the whole suffix must match.
+ * A build revision in the suffix (`-r1`) is part of it, so a pin never moves to another revision.
  */
 export function candidateTag(current: string, tags: string[]): string {
   const dated = DATED.exec(current)
