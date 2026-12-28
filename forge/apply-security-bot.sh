@@ -24,6 +24,12 @@ COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
 # renovate: datasource=docker depName=ghcr.io/siderolabs/kubelet
 KUBECTL_VERSION=1.37.0
 KUBECTL_SHA256=6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+# The image scanner secbot runs. The sha256 is the Linux-64bit.tar.gz line of the release's
+# trivy_<version>_checksums.txt. Upstream releases have been tampered with before, so check the new release's signature
+# (its .sigstore.json, `cosign verify-blob`) when bumping.
+# renovate: datasource=github-releases depName=aquasecurity/trivy extractVersion=^v(?<version>\S+)$
+TRIVY_VERSION=0.77.0
+TRIVY_SHA256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 # The egress self-test sends a UDP datagram here (Forgejo's address, the discard port). A dropped send fails at once
 # with EPERM; a dropped TCP connect would only time out, which a slow network does too.
 PROBE_DEST=192.168.7.30/9
@@ -279,16 +285,35 @@ install_if_changed /opt/security-bot/security-handover /usr/local/sbin/security-
 install_if_changed /opt/security-bot/security-load /usr/local/bin/security-load 755 root:root
 
 # --- state and run directories ---------------------------------------------------------------
-# state.db and secbot's gate checkouts in /var/lib/security-bot (gate/ out of claude's reach); claude's work dirs in
-# work/. Root makes only the top directory (in root's /var/lib); secbot makes what goes inside it.
+# state.db, secbot's gate checkouts and Trivy's cache in /var/lib/security-bot (gate/ and trivy/ out of claude's reach);
+# claude's work dirs in work/. Root makes only the top directory (in root's /var/lib); secbot makes what goes inside it.
 root_only_dir /var/lib
 install -d -m 755 -o secbot -g secbot /var/lib/security-bot
-as_user secbot sh -c 'cd /var/lib/security-bot && mkdir -p work gate && chmod 755 work && chmod 700 gate'
+as_user secbot sh -c 'cd /var/lib/security-bot && mkdir -p work gate trivy && chmod 755 work && chmod 700 gate trivy'
 # The run lock (/run/security-bot/run.lock); /run is a tmpfs, so tmpfiles makes the directory again at boot.
 install_stdin /etc/tmpfiles.d/security-bot.conf 644 root:root <<'EOF'
 d /run/security-bot 0750 secbot secbot -
 EOF
 systemd-tmpfiles --create /etc/tmpfiles.d/security-bot.conf
+
+# --- Trivy (image scans, as secbot) -----------------------------------------------------------
+# Only root and secbot's group can run the binary: claude gets no scanner. The wrapper points it at secbot's cache and
+# keeps the usage report and release check off.
+root_only_dir /usr/local
+install -d -m 755 -o root -g root /usr/local/libexec
+if [[ "$(/usr/local/libexec/trivy --version 2>/dev/null | head -n1)" != "Version: $TRIVY_VERSION" ]]; then
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/trivy.tar.gz" "https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+  sha256_ok "$tmp/trivy.tar.gz" "$TRIVY_SHA256" || { echo "trivy $TRIVY_VERSION: sha256 mismatch (bump TRIVY_SHA256 with the version)" >&2; rm -rf "$tmp"; exit 1; }
+  tar -xzf "$tmp/trivy.tar.gz" -C "$tmp" --no-same-owner trivy
+  install_if_changed "$tmp/trivy" /usr/local/libexec/trivy 750 root:secbot
+  rm -rf "$tmp"
+fi
+install_stdin /usr/local/bin/trivy 755 root:root <<'EOF'
+#!/bin/sh
+export TRIVY_CACHE_DIR=/var/lib/security-bot/trivy TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true
+exec /usr/local/libexec/trivy "$@"
+EOF
 
 # security-handover chowns trees claude wrote, as root: claude must not be able to plant links to others' files there.
 install_stdin /etc/sysctl.d/60-security-bot.conf 644 root:root <<'EOF'

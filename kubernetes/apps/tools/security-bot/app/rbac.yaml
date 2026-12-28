@@ -1,7 +1,8 @@
 ---
 # Read-only access for the security-update bot, which runs off-cluster on an LXC with a kubeconfig
 # built from security-bot-token. It reads Deployments, ReplicaSets and Pods in the five Drupal site
-# namespaces to check a rollout. No secrets, no exec, no logs, no writes.
+# namespaces to check a rollout, and GETs site-overview's findings through the API server's service
+# proxy. No secrets, no exec, no logs, no writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -143,6 +144,33 @@ kind: RoleBinding
 metadata:
   name: security-bot-read
   namespace: ruskonkesateatteri
+subjects:
+  - kind: ServiceAccount
+    name: security-bot
+    namespace: tools
+roleRef:
+  kind: Role
+  name: security-bot-read
+  apiGroup: rbac.authorization.k8s.io
+---
+# The API server matches resourceNames against the URL's name segment as written, so this is the
+# scheme:name:port form the bot requests; no other spelling of the Service is allowed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-bot-read
+  namespace: tools
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames: ["http:site-overview:8080"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-bot-read
+  namespace: tools
 subjects:
   - kind: ServiceAccount
     name: security-bot

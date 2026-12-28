@@ -200,7 +200,12 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   Composer host gets one line there, then `just forge apply-security-bot`. Containers (`--network=pasta`) reach
   tinyproxy as `host.containers.internal:3128`, since `192.168.7.34` inside one is the container's own address; this
   needs Podman 5.3 or later, and is a go-live check (`sbx --ro composer show -a drupal/core` from a stage's work dir).
-  `secbot` is not confined this way (it needs Forgejo, ntfy, Healthchecks and the Kubernetes API).
+  `secbot` is not confined this way (it needs Forgejo, ntfy, Healthchecks, the Kubernetes API, and Harbor and
+  Trivy's vulnerability database for image scans).
+- **Image scans:** `secbot` runs Trivy (`/usr/local/bin/trivy`, a wrapper around the pinned binary, which only root and
+  `secbot`'s group can run). Its cache is `/var/lib/security-bot/trivy`, closed to `claude`. site-overview's findings
+  come through the Kubernetes API's service proxy, at
+  `/api/v1/namespaces/tools/services/http:site-overview:8080/proxy/…` (the Role allows that spelling only).
 - **Watching a run:**
   - The Actions run in `operinko-labs/security-bot` (the job log).
   - ntfy: one summary per run to `https://ntfy.vaderrp.com/alerts`, at priority 5 for a rollout failure, 4 for a
@@ -235,7 +240,7 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   registration token; leave it out once registered). It stages the secrets from `kv/infra/forge` and the
   ServiceAccount kubeconfig (`kubernetes/apps/tools/security-bot`), then runs `apply-security-bot.sh` on the LXC. It
   installs Node, forgejo-runner (pinned in the script; keep it equal to runners 1/2), Claude Code (pinned), Composer,
-  kubectl, Podman, tinyproxy, nftables, the three users and `/etc/sudoers.d/security-bot`. If nftables won't load, it
+  kubectl, Trivy, Podman, tinyproxy, nftables, the three users and `/etc/sudoers.d/security-bot`. If nftables won't load, it
   stops the runner and fails.
 - **Rotating the Claude token:** `claude setup-token` in your own terminal, then
   `bao kv patch -mount=kv infra/forge security_bot_claude_token=-` (paste the token on stdin), then
@@ -244,8 +249,9 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
 - **Manual state:**
   - The `security-bot` Forgejo user: `forgejo admin user create` + `generate-access-token --token-name security-bot-1
     --scopes write:repository,write:issue,read:user` on the forge LXC (as `git`), stored as
-    `security_bot_forgejo_token`. It is in the org team `security-bot` (write on code, pulls and issues; not all
-    repos: the five site repos only), and not in `reviewers` or the owners.
+    `security_bot_forgejo_token`. It is in the org team `security-bot` (write on code, pulls, issues and actions
+    (`repo.actions: write`); not all repos: the five site repos, `lab-images`, `charts` and `homeops` only), and not in
+    `reviewers` or the owners.
   - The private repo `operinko-labs/security-bot` with `run.yaml`, `main` protected with no required checks.
   - The Healthchecks check `security-bot` (URL in `kv/infra/forge` as `security_bot_hc_url`) and `security_bot_ntfy_token`.
   - LXC 134: a plain `pct create 134` from `debian-13-standard_13.6-1`: unprivileged, `features nesting=1,keyctl=1,fuse=1`,
