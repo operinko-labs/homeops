@@ -318,6 +318,8 @@ fi
 install_stdin /usr/local/bin/trivy 755 root:root <<'EOF'
 #!/bin/sh
 export TRIVY_CACHE_DIR=/var/lib/security-bot/trivy TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true
+# Root would leave files in the cache that secbot can't read or replace.
+[ "$(id -u)" != 0 ] || { echo "trivy: run it as secbot, not root" >&2; exit 1; }
 cd / || exit
 exec /usr/local/libexec/trivy "$@"
 EOF
