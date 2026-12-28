@@ -15,7 +15,6 @@ export interface ImagePr {
   chart?: string // a chart pin's Chart.yaml on main when the pull request was made
   closedAt?: string // closed by a person while it was still current: declined
   outdated?: string // why main has overtaken it, once the bot said so there
-  askedOlli?: string // why he was asked before this base image goes to another site: once for each reason
   merging?: string // when a merge was asked for whose outcome isn't known yet
 }
 /**

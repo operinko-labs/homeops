@@ -7,7 +7,7 @@ import type { Hold, ImagePr, ImageState, PendingImagePush, Rebuild } from './ima
 import type { RunReport } from './notify.ts'
 import { HARBOR, PINS, pathsOf, pinDiffProblem, refIn, type Pin } from './pins.ts'
 import { healthyOn, imageRolloutOf, runsImage, tagOf } from './rollout.ts'
-import { prActionOf, viewOf } from './rules.ts'
+import { prActionOf, viewOf, type CommentView } from './rules.ts'
 import type { Scan } from './scan.ts'
 import { AGY, BOT, OLLI, OWNER, type Site } from './sites.ts'
 import type { SeenLog } from './state.ts'
@@ -170,7 +170,7 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
       return false
     case 'merge':
       // When Olli last approved this head; before any time if he didn't.
-      return merge(ctx, rec, pull, action.by, Math.max(...reviews.filter(r => r.user === OLLI && r.state === 'APPROVED' && !r.dismissed && r.commitId === pull.headSha).map(r => Date.parse(r.submittedAt))))
+      return merge(ctx, rec, pull, action.by, Math.max(...reviews.filter(r => r.user === OLLI && r.state === 'APPROVED' && !r.dismissed && r.commitId === pull.headSha).map(r => Date.parse(r.submittedAt))), comments)
     case 'merged':
       // The bot's own merge noted where the image ran; one by hand is found later, when the image is still there.
       if (!dry) state.savePr({ ...rec, ...(!own && { namespaces: whereItRuns(ctx, pinOf(rec)) }), state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
@@ -237,6 +237,18 @@ async function flag(ctx: ImageCtx, rec: ImagePr, reason: string): Promise<void> 
   }
 }
 
+/**
+ * Asks without taking the pull request out of the bot's hands: the reason may go away by itself. The comment is the
+ * record of the question, so it comes last, and a run that dies before it asks again.
+ */
+async function askOlli(ctx: ImageCtx, rec: ImagePr, question: string): Promise<void> {
+  const { deps: { forgejo: fj }, report, dry } = ctx, line = `${nameOf(rec)}${dry ? ' (would ask)' : ''}: ${question} ${urlOf(rec)}`
+  if (!report.flagged.includes(line)) report.flagged.push(line)
+  if (dry) return
+  await fj.requestReview(rec.repo, rec.number, OLLI)
+  await fj.comment(rec.repo, rec.number, `@${OLLI} ${question}`)
+}
+
 type Pull = Awaited<ReturnType<ImageForge['pull']>>
 
 /** Why the pull request isn't exactly the change the bot scanned and pushed; null when it is. */
@@ -258,7 +270,7 @@ async function contentProblem(ctx: ImageCtx, rec: ImagePr, pull: Pull): Promise<
   return null
 }
 
-async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy', olliAt: number): Promise<boolean> {
+async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy', olliAt: number, comments: CommentView[]): Promise<boolean> {
   const { deps, dry, report } = ctx
   const pin = pinOf(rec), name = nameOf(rec), { state } = deps.images
   const why = await contentProblem(ctx, rec, pull)
@@ -272,14 +284,14 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
     ctx.waiting.push(`${name} (approved; waits for ${block.why})`)
     return block.soon
   }
-  const site = siteOf(ctx, pin), first = site && (await firstSite(ctx, rec, pin, olliAt))
+  const site = siteOf(ctx, pin), first = site && (await firstSite(ctx, rec, pin, olliAt, comments))
   if (first && 'waits' in first) {
     ctx.waiting.push(`${name} (approved; waits for the same base image to roll out on ${first.waits})`)
     return true
   }
   if (first) {
-    if (rec.askedOlli === first.ask) ctx.waiting.push(`${name} (on Olli: ${first.ask})`)
-    else await flag(ctx, { ...rec, askedOlli: first.ask }, `${first.ask} Approve this now if it should merge here all the same: an earlier approval doesn't count.`)
+    if (first.asked) ctx.waiting.push(`${name} (on Olli: ${first.ask})`)
+    else await askOlli(ctx, rec, `${first.ask} Approve this now if it should merge here all the same: an earlier approval doesn't count.`)
     return false
   }
   if (dry) {
@@ -315,8 +327,8 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   return true
 }
 
-/** How a base image does on one site: a failure has a reason, and the time from which Olli can know of it. */
-type OnSite = { site: string } & ({ is: 'healthy' | 'landing' } | { is: 'failed'; at: number; why: string })
+/** How a base image does on one site. A failure's reason has to read the same from run to run: it finds the question about it. */
+type OnSite = { site: string } & ({ is: 'healthy' | 'landing' } | { is: 'failed'; why: string })
 
 /** Null when the site neither has the pull request's new base image nor is about to get it. */
 async function onSite(ctx: ImageCtx, pin: Pin, rec: ImagePr): Promise<OnSite | null> {
@@ -331,7 +343,7 @@ async function onSite(ctx: ImageCtx, pin: Pin, rec: ImagePr): Promise<OnSite | n
   const its = state.prs().filter(r => r.pin === pin.id && r.ref === rec.ref && r.state !== 'closed').sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt))[0]
   if (its?.state === 'merged') {
     if (!its.verifiedAt) return { site, is: 'landing' }
-    return Object.keys(its.failures ?? {}).length ? { site, is: 'failed', at: Date.parse(its.verifiedAt), why: `This base image failed to roll out on ${site} (${nameOf(its)}).` } : { site, is: 'healthy' }
+    return Object.keys(its.failures ?? {}).length ? { site, is: 'failed', why: `This base image failed to roll out on ${site} (${nameOf(its)}).` } : { site, is: 'healthy' }
   }
   if (its) {
     if (its.merging && !ctx.notMerged.has(nameOf(its))) return { site, is: 'landing' }
@@ -344,7 +356,7 @@ async function onSite(ctx: ImageCtx, pin: Pin, rec: ImagePr): Promise<OnSite | n
   // Moved there by someone else. Nothing judges that rollout, so the wait for it needs an end of its own.
   const now = deps.now(), since = Date.parse(state.waitedSince(key, why) ?? now.toISOString())
   if (!dry) state.saveWait(key, why, now)
-  return now.getTime() - since > DAY ? { site, is: 'failed', at: since + DAY, why: `${site} has had this base image on main for more than a day, but isn't healthy on it.` } : { site, is: 'landing' }
+  return now.getTime() - since > DAY ? { site, is: 'failed', why: `${site} has had this base image on main for more than a day, but isn't healthy on it.` } : { site, is: 'landing' }
 }
 
 /** Is the site healthy on a build of a commit that has this base image? */
@@ -355,16 +367,17 @@ async function runsWell(ctx: ImageCtx, pin: Pin, ref: string): Promise<boolean> 
 
 /**
  * A new base image goes to one site first, and to the others once it is healthy there: a build can pass every check and
- * still break at runtime. After a failure it goes on only by approvals Olli gave since, one site at a time. Null when
- * this site may have it now.
+ * still break at runtime. After a failure it goes on only by approvals Olli gave after the bot told him of it on that
+ * pull request, one site at a time. Null when this site may have it now.
  */
-async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin, olliAt: number): Promise<{ waits: string } | { ask: string } | null> {
+async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin, olliAt: number, comments: CommentView[]): Promise<{ waits: string } | { ask: string; asked: boolean } | null> {
   const there: OnSite[] = []
   for (const p of PINS.filter(p => p !== pin && p.image === pin.image && siteOf(ctx, p))) there.push(...[await onSite(ctx, p, rec)].filter(x => x !== null))
-  const failed = there.filter(x => x.is === 'failed').sort((a, b) => b.at - a.at)[0]
-  if (failed && !(olliAt > failed.at)) return { ask: failed.why }
+  const failed = there.filter(x => x.is === 'failed')
+  const asked = failed.map(x => comments.find(c => c.user === BOT && c.body.includes(x.why))?.createdAt)
+  if (!asked.every(at => at && olliAt > Date.parse(at))) return { ask: failed.map(x => x.why).join(' '), asked: asked.every(at => at) }
   const landing = there.find(x => x.is === 'landing')
-  return landing && (failed || !there.some(x => x.is === 'healthy')) ? { waits: landing.site } : null
+  return landing && (failed.length || !there.some(x => x.is === 'healthy')) ? { waits: landing.site } : null
 }
 
 /** For a merge the bot didn't see through itself: who did it is Forgejo's to say. */

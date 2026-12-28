@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Advisory } from './audit.ts'
-import type { Gate, PrView, ReviewView } from './rules.ts'
+import type { CommentView, Gate, PrView, ReviewView } from './rules.ts'
 import type { Scan } from './scan.ts'
 import { ImageState, type ImagePr } from './image-state.ts'
 import { PINS, applyPin, refIn } from './pins.ts'
@@ -68,6 +68,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
   }
   const pulls = new Map<string, FakePull>()
   const branches = new Map<string, string>()
+  const comments = new Map<string, CommentView[]>()
   const at = (repo: string, n: number) => pulls.get(`${repo}#${n}`)!
   const w = {
     findings: opts.findings ?? [] as any[],
@@ -143,7 +144,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
         return [...Object.keys(now).filter(f => now[f] !== before[f]), ...p.extra]
       },
       async reviews(repo, n) { return at(repo, n).reviews },
-      async comments() { return [] },
+      async comments(repo, n) { return comments.get(`${repo}#${n}`) ?? [] },
       async reviewComments() { return [] },
       async gate(repo) { return opts.gate?.[repo] ?? { contexts: ['CI'], agy: true } },
       async check(_repo, s) { return [...pulls.values()].find(p => p.headSha === s)?.check ?? 'missing' },
@@ -171,7 +172,11 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
         after('merge', null)
       },
       async requestReview(repo, n, login) { calls.push(['requestReview', repo, n, login]) },
-      async comment(repo, n, body) { calls.push(['comment', repo, n, body]) },
+      async comment(repo, n, body) {
+        calls.push(['comment', repo, n, body])
+        comments.set(`${repo}#${n}`, [...(comments.get(`${repo}#${n}`) ?? []), { user: 'security-bot', body, createdAt: iso(t) }])
+        after('comment', null)
+      },
       async close(repo, n) { calls.push(['close', repo, n]); at(repo, n).state = 'closed'; after('close', null) },
       async dispatch(repo, workflow) { calls.push(['dispatch', repo, workflow]); const id = runs++; if (!w.runs.has(id)) w.runs.set(id, 'success'); return after('dispatch', id) },
       async runState(_repo, id) { return w.runs.get(id)! },
@@ -1054,8 +1059,8 @@ test('a site that runs the base image without a pull request of the bot is proof
   const asked = await run('advance', x.deps)
   assert.deepEqual(x.mergedSites(), [])
   assert.match(asked.flagged.join('\n'), /leo_cal#\d+: .*medikabalans/)
-  x.ok('leo_cal', 'ollie-admin')
   x.later(HOUR)
+  x.ok('leo_cal', 'ollie-admin')
   await run('advance', x.deps)
   assert.deepEqual(x.mergedSites(), ['leo_cal'])
 })
@@ -1093,6 +1098,76 @@ test("Olli's approval from before a failure does not count after it, and after o
   w.deps.sleep = async ms => clock(w, ms)
   assert.match((await run('advance', w.deps)).flagged.join('\n'), /ruskonkesateatteri#\d+: .*on leo_cal/)
   assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test("Olli's approval counts only once the bot has told him of the failure there", async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.rolls.set('kyronautopalvelu', 'failed')
+  let approved = false
+  w.deps.sleep = async ms => {
+    clock(w, ms)
+    // Judged, but the summary isn't out and nothing asks about leo_cal yet: the run still waits for agy elsewhere.
+    if (!approved && w.state.prs().some(r => r.failures)) { approved = true; w.ok('leo_cal', 'ollie-admin') }
+  }
+  const report = await run('advance', w.deps)
+  assert.ok(approved)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.match(report.flagged.join('\n'), /leo_cal#\d+: .*failed to roll out on kyronautopalvelu/)
+  assert.equal(w.named('comment').length, 1)
+  w.later(8 * HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual([w.named('comment'), w.mergedSites()], [[], ['kyronautopalvelu']])
+  w.ok('leo_cal', 'ollie-admin')
+  w.later(HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test('an approval from between the end of the one-day wait and the question does not count', async () => {
+  const w = await baseWave(['leo_cal'])
+  const other = pin('medikabalans/php-fpm')
+  w.setMain(other.repo, applyPin(other, { Dockerfile: fixture(other.repo, 'Dockerfile') }, BASE_REF))
+  w.ok('leo_cal')
+  await run('advance', w.deps)
+  w.later(DAY + HOUR)
+  w.ok('leo_cal', 'ollie-admin')
+  w.later(HOUR)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), [])
+  assert.match(report.flagged.join('\n'), /leo_cal#\d+: medikabalans/)
+  w.later(HOUR)
+  assert.deepEqual((await run('advance', w.deps)).flagged, [])
+  w.ok('leo_cal', 'ollie-admin')
+  w.later(HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['leo_cal'])
+})
+
+test('a run that dies around the question neither loses it nor merges', async () => {
+  for (const landed of [true, false]) for (const user of ['agy-reviewer', 'ollie-admin']) {
+    const w = await baseWave(), what = `${landed} ${user}`
+    w.ok('kyronautopalvelu')
+    w.rolls.set('kyronautopalvelu', 'failed')
+    await run('advance', w.deps)
+    w.ok('leo_cal', user)
+    w.later(HOUR)
+    const { comment } = w.deps.forgejo
+    if (landed) w.fail.set('comment', new Error('fetch failed'))
+    else w.deps.forgejo.comment = async () => { throw new Error('fetch failed') }
+    w.deps.sleep = killed
+    await run('advance', w.deps)
+    w.fail.clear()
+    w.deps.forgejo.comment = comment
+    w.later(HOUR)
+    await run('advance', w.deps)
+    assert.equal(w.named('comment').length, landed ? 0 : 1, what)
+    assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'], what)
+    w.later(HOUR)
+    w.ok('leo_cal', 'ollie-admin')
+    await run('advance', w.deps)
+    assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'], what)
+  }
 })
 
 test('a merge by hand starts the wait, however old the waiting pull request is', async () => {
