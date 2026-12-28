@@ -298,7 +298,8 @@ systemd-tmpfiles --create /etc/tmpfiles.d/security-bot.conf
 
 # --- Trivy (image scans, as secbot) -----------------------------------------------------------
 # Only root and secbot's group can run the binary: claude gets no scanner. The wrapper points it at secbot's cache and
-# keeps the usage report and release check off.
+# keeps the usage report and release check off. It leaves the caller's directory: a trivy.yaml or .trivyignore there
+# could hide findings.
 root_only_dir /usr/local
 install -d -m 755 -o root -g root /usr/local/libexec
 if [[ "$(/usr/local/libexec/trivy --version 2>/dev/null | head -n1)" != "Version: $TRIVY_VERSION" ]]; then
@@ -309,9 +310,15 @@ if [[ "$(/usr/local/libexec/trivy --version 2>/dev/null | head -n1)" != "Version
   install_if_changed "$tmp/trivy" /usr/local/libexec/trivy 750 root:secbot
   rm -rf "$tmp"
 fi
+# The mode is what keeps claude out, so check it on every apply, not only on a new version.
+if [[ "$(stat -c '%a %U:%G' /usr/local/libexec/trivy)" != "750 root:secbot" ]]; then
+  chown root:secbot /usr/local/libexec/trivy && chmod 750 /usr/local/libexec/trivy
+  CHANGED+=("/usr/local/libexec/trivy owner/mode")
+fi
 install_stdin /usr/local/bin/trivy 755 root:root <<'EOF'
 #!/bin/sh
 export TRIVY_CACHE_DIR=/var/lib/security-bot/trivy TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true
+cd / || exit
 exec /usr/local/libexec/trivy "$@"
 EOF
 
