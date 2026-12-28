@@ -5,6 +5,7 @@ resources:
   - cluster.yaml
   - drupal-cluster.yaml
   - external-secret.yaml
+  - drupal-external-secret.yaml
   - podmonitor.yaml
   - drupal-podmonitor.yaml
   - networkpolicy-metrics.yaml

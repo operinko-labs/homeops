@@ -20,7 +20,7 @@ spec:
     - --cluster_mode=emulated
   authentication:
     passwordFromSecret:
-      name: dragonfly-secret
+      name: dragonfly-drupal-secret
       key: password
   nodeSelector:
     node-role.kubernetes.io/bulk-storage: "true"
