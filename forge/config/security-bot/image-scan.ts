@@ -3,7 +3,8 @@
 import { checkComposer } from './composer-check.ts'
 import { decide, type Facts } from './decide.ts'
 import { imageKeyOf, parseFindings, type ImageFinding } from './findings.ts'
-import { DAY, HANDED_OFF_QUIET, blockedBy, declinedLine, isLab, labRepository, nameOf, openPull, reachOf, readPin, resume, siteOf, siteRepository, startRebuild, workflowOf, type ImageCtx, type Outcome } from './image-run.ts'
+import { DAY, HANDED_OFF_QUIET, blockedBy, declinedLine, isLab, labRepository, nameOf, openPull, reachOf, readPin, resume, siteOf, siteRepository, startRebuild, variantOf, workflowOf, type ImageCtx, type Outcome } from './image-run.ts'
+import type { Rebuild } from './image-state.ts'
 import { PINS, applyPin, pinFor, type Pin } from './pins.ts'
 import { candidateTag, newerBranch } from './registry.ts'
 import { imageRolloutOf, repositoryOf, runsImage } from './rollout.ts'
@@ -137,11 +138,10 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
   const pinnedIds = idsIn(pinned.members), nextIds = candidate && idsIn(candidate.members)
 
   const site = siteOf(ctx, pin)
-  // The image the finding is about: for a site and lab-images that is the one built from the pinned one. For lab-images
-  // site-overview names the variant's floating tag, which every build moves first, so this scans the newest build
-  // however old the finding is.
-  const running = (f: ImageFinding) => images.scan(site ? images.siteImage(site) : f.image)
-  const shows = (g: Group) => { const s = running(g.findings[0]); return idsIn([...s.os, ...s.lang]).has(g.id) }
+  // The image a rebuild replaces, built from the pinned one: only a site and lab-images have such an image. For lab-images
+  // it goes by the variant's floating tag, which every build moves, and not by what site-overview saw at its last poll.
+  const running = () => images.scan(site ? images.siteImage(site) : `${labRepository(pin)}:${variantOf(pin)}`)
+  const shows = (g: Group) => { const s = running(); return idsIn([...s.os, ...s.lang]).has(g.id) }
 
   // A finished rebuild is counted for what it left behind, by a scan of the image that runs now.
   const tries = new Map<string, number>(groups.flatMap(keysOf).map(k => [k, state.rebuildsTried(k)]))
@@ -175,7 +175,7 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
     const rebuildable = trivy && (isLab(pin) || (site !== undefined && !inPin))
     let langOnly = false, composerOnly = false
     if (site && trivy && !inPin) {
-      const s = running(g.findings[0])
+      const s = running()
       langOnly = idsIn(s.lang).has(g.id) && !idsIn(s.os).has(g.id)
       composerOnly = langOnly && !idsIn([...s.lang].filter(m => !s.composer.has(m))).has(g.id)
     }
@@ -204,6 +204,8 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
   if (!rebuilds.length) return
   const block = bumped ? { why: 'the pull request for the same image' } : blockedBy(ctx, reachOf(ctx, pin))
   if (block) return rebuilds.forEach(g => end(ctx, g, 'wait', `a rebuild would clear it, after ${block.why}`))
+  // The new one would take the old one's place in the state, and with it a failure whose summary never got out.
+  if (rebuild?.state === 'failed' && !state.wasTold(rebuildKey(rebuild), rebuild.why!)) return rebuilds.forEach(g => end(ctx, g, 'wait', 'a rebuild would clear it, once the summary has told that the last rebuild failed'))
   const what = `${workflowOf(pin)} in ${pin.repo.split('/')[1]}, because a rebuild takes in the fix for ${rebuilds.map(g => g.id).join(', ')}`
   if (!dry) await startRebuild(ctx, pin, rebuilds.flatMap(keysOf))
   ctx.report.rebuilt.push(`${pin.id}: ${dry ? 'would start' : 'started'} ${what}`)
@@ -311,6 +313,9 @@ function baseImage(ctx: ImageCtx, g: Group, labStale: (container: string) => boo
   end(ctx, g, 'ask-olli', `it is in ${base}, but site-overview reports nothing there and the bot has no fix under way`)
 }
 
+/** By its start too: the next rebuild may fail for the same reason, and that is news again. */
+const rebuildKey = (r: Rebuild) => `rebuild|${r.pin}|${r.at}`
+
 /** Puts what the lane found into the summary: a wait every time, everything else until it has been told once. */
 export function imageReport(ctx: ImageCtx): void {
   const { report, dry, told } = ctx, { state } = ctx.deps.images
@@ -327,8 +332,8 @@ export function imageReport(ctx: ImageCtx): void {
   }
   ctx.covers.push(key => key.startsWith('rebuild|'))
   for (const r of state.rebuilds().filter(x => x.state === 'failed')) {
-    ctx.open.add(`rebuild|${r.pin}`)
-    if (news(`rebuild|${r.pin}`, r.why!)) (r.rollout ? report.rolloutFailed : report.flagged).push(`the rebuild of ${r.pin} failed: ${r.why}`)
+    ctx.open.add(rebuildKey(r))
+    if (news(rebuildKey(r), r.why!)) (r.rollout ? report.rolloutFailed : report.flagged).push(`the rebuild of ${r.pin} failed: ${r.why}`)
   }
   const lines = new Map<string, { label: string; outcome: Outcome; ids: Set<string>; sites: Set<string>; known: boolean }>()
   for (const { label, id, keys, sites, outcome } of ctx.outcomes) {

@@ -65,6 +65,8 @@ export const isLab = (pin: Pin) => pin.workflow !== undefined
 export const siteOf = (ctx: ImageCtx, pin: Pin): Site | undefined => (pin.path === 'Dockerfile' ? ctx.deps.sites.find(s => s.repo === pin.serves[0].site) : undefined)
 export const siteRepository = (site: Site) => `${HARBOR}/${site.repo}`
 export const labRepository = (pin: Pin) => `${HARBOR}/${pin.path.split('/')[0]}`
+/** A lab-images variant's directory, which is also its floating tag and the start of its dated ones. */
+export const variantOf = (pin: Pin) => pin.path.split('/')[1]
 /** Every namespace a change of the pin rolls through: a chart release restarts all sites, whichever image moved. */
 export const reachOf = (ctx: ImageCtx, pin: Pin) => ctx.deps.sites.filter(s => pin.serves.some(v => v.site === s.repo)).map(s => s.namespace)
 
@@ -528,7 +530,7 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   const save = (r: ImagePr) => { rec = r; if (!dry) state.savePr(r) }
   if (isLab(pin)) {
     // The tags are in UTC, Forgejo's times aren't.
-    const stamp = new Date(since).toISOString().replace(/\D/g, '').slice(0, 12), prefix = `${pin.path.split('/')[1]}-`
+    const stamp = new Date(since).toISOString().replace(/\D/g, '').slice(0, 12), prefix = `${variantOf(pin)}-`
     const built = (await deps.images.tags(labRepository(pin))).some(t => t.startsWith(prefix) && /^\d{12}$/.test(t.slice(prefix.length)) && t.slice(prefix.length) >= stamp)
     if (built) save({ ...rec, verifiedAt: now.toISOString() })
     else if (now.getTime() - Date.parse(since) > LONG_BUDGET.ms) {

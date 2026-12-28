@@ -40,7 +40,7 @@ interface FakePull { state: 'open' | 'closed' | 'merged'; headSha: string; merge
 
 const finding = (site: string, container: string, id: string, over: any = {}) => {
   const p = PINS.find(q => q.serves.some(s => s.site === site && s.container === container))
-  const image = site === 'lab-images' ? `${HARBOR}/${container}:alpine` : container === 'php-fpm' ? `${HARBOR}/${site}:sha-0000000` : `${p?.image ?? 'other/image'}:${OLD_TAG}`
+  const image = site === 'lab-images' ? `${HARBOR}/${container}:${p?.path.split('/')[1]}` : container === 'php-fpm' ? `${HARBOR}/${site}:sha-0000000` : `${p?.image ?? 'other/image'}:${OLD_TAG}`
   return { site, source: 'trivy', id, component: `${container}:busybox`, image, fixed: '1.2', ...over }
 }
 const nvdFinding = (site: string, container: string, product: string, id: string) => finding(site, container, id, { source: 'nvd', component: `${container}:${product}`, fixed: null })
@@ -1588,7 +1588,7 @@ test("a base image's CVE that has to wait doesn't hold up a rebuild for the site
   const w = ownLayer([finding('leo_cal', 'php-fpm', 'CVE-2'), finding('lab-images', 'drupal-php-fpm', 'CVE-2')])
   const lab = pin('lab-images/drupal-php-fpm'), p = pin('leo_cal/php-fpm')
   w.scans.set(`${p.image}:${SITE_BASE}`, php(['curl|CVE-2']))
-  w.scans.set(`${HARBOR}/drupal-php-fpm:alpine`, php(['curl|CVE-2']))
+  w.scans.set(`${HARBOR}/drupal-php-fpm:8.5-fpm-alpine`, php(['curl|CVE-2']))
   assert.equal(lab.builtBy, undefined)
   const report = await run('advance', w.deps)
   assert.deepEqual(w.named('dispatch').map(c => c[2]).sort(), ['ci.yml', 'drupal-php-fpm.yml'])
@@ -1608,7 +1608,6 @@ test('a lab-images rebuild runs the pin\'s workflow, and a finished one is forgo
 })
 
 test('a lab-images build without the CVE is a wait for site-overview, never a failed try or another rebuild', async () => {
-  // site-overview names the floating tag, and every build moves it: its finding is old, the scanned image isn't.
   const w = world({ findings: [finding('lab-images', 'nginx-brotli', 'CVE-1')] }), image = `${HARBOR}/nginx-brotli:alpine`
   w.scans.set(image, nginx(['busybox|CVE-1']))
   await run('advance', w.deps)
@@ -1621,6 +1620,64 @@ test('a lab-images build without the CVE is a wait for site-overview, never a fa
     assert.deepEqual([report.flagged, w.named('dispatch')], [[], []])
   }
   assert.deepEqual(keys.map(k => w.state.rebuildsTried(k)), [0])
+})
+
+test("a lab-images CVE is looked for under the variant's floating tag, whatever build site-overview names", async () => {
+  // The first line of each variant's TAGS file, which every build pushes.
+  const floating = { dragonfly: 'ubuntu', 'drupal-php-fpm': '8.5-fpm-alpine', 'nginx-brotli': 'alpine', 'nginx-unprivileged': '1.31-alpine' }
+  for (const [name, tag] of Object.entries(floating)) for (const old of [`:${tag}-202612070903`, `:${tag}@${digest('d')}`]) {
+    const image = `${HARBOR}/${name}`, w = world({ findings: [finding('lab-images', name, 'CVE-1', { image: image + old })] })
+    w.scans.set(`${image}:${tag}`, scanOf(['busybox|CVE-1']))
+    await run('advance', w.deps)
+    assert.deepEqual(w.named('dispatch'), [['dispatch', LAB, `${name}.yml`]], name + old)
+    assert.deepEqual(w.named('scan').filter(c => c[1] === image + old), [])
+  }
+})
+
+// A rebuild that fails for the same reason every time.
+const failingRebuild = () => {
+  const w = world({ findings: [finding('lab-images', 'nginx-brotli', 'CVE-1')] })
+  w.scans.set(`${HARBOR}/nginx-brotli:alpine`, nginx(['busybox|CVE-1']))
+  w.runs.set(900, 'failure').set(901, 'failure')
+  return w
+}
+const FAILED = 'the rebuild of lab-images/nginx-brotli failed: nginx-brotli.yml failed in operinko-labs/lab-images'
+const failures = (r: { flagged: string[] }) => r.flagged.filter(l => l === FAILED).length
+
+test('every failed rebuild is told once, also when the last one failed for the same reason', async () => {
+  for (const gone of [true, false]) {
+    const w = failingRebuild(), { findings } = w
+    assert.equal(failures(await run('advance', w.deps)), 1)
+    w.later(MIN)
+    assert.equal(failures(await run('advance', w.deps)), 0)
+    if (gone) {
+      w.findings = []
+      w.later(30 * DAY)
+      assert.equal(failures(await run('advance', w.deps)), 0)
+      w.findings = findings
+    }
+    w.later(DAY)
+    const report = await run('advance', w.deps)
+    assert.equal(w.named('dispatch').length, 1)
+    assert.equal(failures(report), 1, `the findings ${gone ? 'came back' : 'never went away'}`)
+  }
+})
+
+test('no new rebuild takes the place of a failed one that Olli has not been told about', async () => {
+  const w = failingRebuild(), { ntfy } = w.deps
+  w.deps.ntfy = async () => { throw new Error('ntfy refused: HTTP 500') }
+  await run('advance', w.deps)
+  w.later(DAY + MIN)
+  w.deps.ntfy = ntfy
+  for (const mode of ['dry-run', 'advance'] as const) {
+    const report = await run(mode, w.deps)
+    assert.equal(failures(report), 1, mode)
+    assert.deepEqual([report.rebuilt, w.named('dispatch')], [[], []], mode)
+    assert.match(report.waiting.join('\n'), /nginx-brotli: CVE-1 .*last rebuild/)
+  }
+  w.later(MIN)
+  await run('advance', w.deps)
+  assert.equal(w.named('dispatch').length, 1)
 })
 
 test("a runtime's CVE that only the built image still has is a wait for its build, and never claims that pods run it", async () => {
@@ -1710,7 +1767,7 @@ test('a newer branch is looked at only when nothing else helps, and its error st
   const lab = pin('lab-images/drupal-php-fpm'), base = refIn(lab, fixture(LAB, lab.path))
   w.findings = [finding('lab-images', 'drupal-php-fpm', 'CVE-1')]
   w.scans.set(`${lab.image}:${base}`, php(['busybox|CVE-1']))
-  w.scans.set(`${HARBOR}/drupal-php-fpm:alpine`, php(['busybox|CVE-1']))
+  w.scans.set(`${HARBOR}/drupal-php-fpm:8.5-fpm-alpine`, php(['busybox|CVE-1']))
   w.tags.set('php', ['8.6.1-fpm-alpine'])
   w.digests.set('php:8.6.1-fpm-alpine', digest('6'))
   w.scans.set(`${lab.image}:8.6.1-fpm-alpine@${digest('6')}`, new Error('Trivy failed'))
