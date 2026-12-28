@@ -33,10 +33,10 @@ const SHA = /^[0-9a-f]{40}$/
 type Mode = 'scan' | 'advance' | 'dry-run'
 type Forge = Pick<ReturnType<typeof forgejo>, 'raw' | 'openPulls' | 'pull' | 'reviews' | 'reviewComments' | 'comments' | 'gate' | 'check' | 'failedJobLog' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close'> & ImageForge
 /**
- * Extra fields in the record's JSON: a merged record's merge time (for the rollout's 45-minute budget), the Olli
- * changes request whose fix round found no fix (not run again), and the head whose merge Forgejo refused (flagged once).
+ * Extra fields in the record's JSON: the Olli changes request whose fix round found no fix (not run again), and the head
+ * whose merge Forgejo refused (flagged once).
  */
-type Rec = PrRecord & { mergedAt?: string; olliNoFix?: string; mergeRefusedFor?: string }
+type Rec = PrRecord & { olliNoFix?: string; mergeRefusedFor?: string }
 
 export interface RunDeps {
   sites: Site[]
@@ -103,7 +103,7 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     deps.log('another run holds the lock')
     return report
   }
-  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], outcomes: [], problem: (what, e) => problem(ctx, what, e) }
+  const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
   try {
     await deps.hc('/start')
     if (!ctx.dry) {
@@ -340,7 +340,7 @@ async function fixRound(ctx: Ctx, site: Site, rec: Rec, headSha: string, action:
     deps.seen.setPendingPush(site.repo, { branch: rec.branch, head })
     r.checkout.push(rec.branch)
     // An Olli round leaves the PR with Olli (flagged), so it never drifts to agy's 24-hour flag.
-    deps.seen.savePr({ ...rec, state: olli ? 'flagged' : rec.state, pushedHead: head, pushedAt: deps.now().toISOString(), fixRounds: rec.fixRounds + (olli ? 0 : 1) })
+    deps.seen.savePr({ ...rec, state: olli ? 'flagged' : rec.state, pushedHead: head, pushedAt: deps.now().toISOString(), packages: r.moves.map(m => m.package), fixRounds: rec.fixRounds + (olli ? 0 : 1) })
     await fj.requestReview(repo, rec.number, olli ? OLLI : AGY)
     deps.seen.setPendingPush(site.repo, null)
     ctx.waiting.push(olli ? `${tag} (on Olli)` : tag)
@@ -405,6 +405,7 @@ async function scan(ctx: Ctx): Promise<void> {
   for (const site of deps.sites) {
     try {
       const advisories = await deps.audit(site, 'main')
+      ctx.audits.set(site.repo, advisories)
       advisories.forEach(a => ctx.open.add(toldKeyOf(a)))
       ctx.covers.push(key => key.startsWith(`composer|${site.repo}|`))
       if ((await resumePending(ctx, site, advisories)) !== 'none') continue
@@ -469,7 +470,7 @@ async function openFix(ctx: Ctx, site: Site, advisories: Advisory[], old: Rec | 
   deps.seen.setPendingPush(site.repo, { branch, head })
   r.checkout.push(branch)
   const n = await deps.forgejo.createPull(repoOf(site), branch, title, prBodyOf(advisories, r.moves, r.rationale))
-  const rec = await recordOpened(ctx, site, n, branch, head, advisories, old)
+  const rec = await recordOpened(ctx, site, n, branch, head, advisories, old, r.moves.map(m => m.package))
   if (r.review.length) await flag(ctx, site, rec, needsOlli(r.review))
   return 'opened'
 }
@@ -504,10 +505,10 @@ async function resumePending(ctx: Ctx, site: Site, advisories: Advisory[]): Prom
   return 'opened'
 }
 
-async function recordOpened(ctx: Ctx, site: Site, n: number, branch: string, head: string, advisories: Advisory[], old: Rec | undefined): Promise<Rec> {
+async function recordOpened(ctx: Ctx, site: Site, n: number, branch: string, head: string, advisories: Advisory[], old: Rec | undefined, packages?: string[]): Promise<Rec> {
   const { deps } = ctx
   const now = deps.now()
-  const rec: Rec = { site: site.repo, number: n, branch, state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: head, pushedAt: now.toISOString(), openedAt: now.toISOString(), mergedSha: null, rolloutChecked: false }
+  const rec: Rec = { site: site.repo, number: n, branch, state: 'pr-open', fixRounds: 0, agyRerequestedFor: null, pushedHead: head, pushedAt: now.toISOString(), openedAt: now.toISOString(), mergedSha: null, rolloutChecked: false, packages }
   deps.seen.savePr(rec)
   deps.seen.mark(advisories.map(keyOf), 'pr-open', now, { pr: n })
   deps.seen.setPendingPush(site.repo, null)

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { imageKeyOf, parseFindings } from './findings.ts'
+import { imageKeyOf, parseComposer, parseFindings } from './findings.ts'
 
 const NOW = new Date('2026-12-28T12:00:00Z')
 const IMAGE = 'harbor.vaderrp.com/operinko-labs/nginx-brotli:alpine-202612280300@sha256:' + 'a'.repeat(64)
@@ -96,4 +96,15 @@ test('an id or image outside the allowed characters throws', () => {
 test('imageKeyOf joins site, container, product and id', () => {
   const [f] = parse({ findings: [finding()] }).findings
   assert.equal(imageKeyOf(f!), 'ruoka-admin|nginx|busybox|CVE-2026-38754')
+})
+
+test("parseComposer: the sites' composer advisories, and which sites have fresh ones", () => {
+  const dep = (over: any = {}) => source('dependencies', { interval: 3600, ...over })
+  const row = (over: any = {}) => finding({ source: 'composer-advisory', component: 'drupal/core', id: 'SA-CORE-1', image: null, ...over })
+  const of = (over: any) => parseComposer(json(over), SITES, NOW)
+  assert.deepEqual(of({ sources: [dep()], findings: [row(), row({ site: 'paikky' }), finding()] }), { findings: [{ site: 'ruoka-admin', package: 'drupal/core', id: 'SA-CORE-1' }], fresh: ['ruoka-admin'] })
+  assert.deepEqual(of({ sources: [dep({ last_success: ago((2 * 3600 + 3600) * 1000 + 1) })] }).fresh, [])
+  assert.deepEqual(of({ sources: [dep({ last_success: null })] }).fresh, [])
+  assert.deepEqual(of({ sources: [] }).fresh, [])
+  assert.throws(() => of({ sources: [dep()], findings: [row({ component: null })] }), /bad/)
 })

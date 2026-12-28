@@ -6,6 +6,8 @@ export interface PrRecord {
   site: string; number: number; branch: string; state: 'pr-open' | 'flagged' | 'merged' | 'closed'
   fixRounds: number; agyRerequestedFor: string | null; pushedHead: string; pushedAt: string; openedAt: string
   mergedSha: string | null; rolloutChecked: boolean
+  mergedAt?: string
+  packages?: string[] // what the PR moves in the lock file
   merging?: string // when a merge was asked for whose outcome isn't known yet
 }
 
@@ -76,6 +78,15 @@ export class SeenLog {
 
   /** Merges that may have landed: only reading the pull request again tells. */
   merging(): PrRecord[] { return this.allPrs().filter(p => (p.state === 'pr-open' || p.state === 'flagged') && p.merging) }
+
+  /** The packages an open PR of the site moves, or one merged after `since` or not rolled out yet. */
+  packagesTouched(site: string, since: Date): Set<string> {
+    const recent = this.allPrs().filter(p => p.site === site && (p.state === 'pr-open' || p.state === 'flagged'
+      || (p.state === 'merged' && (!p.rolloutChecked || !p.mergedAt || Date.parse(p.mergedAt) > since.getTime()))))
+    const keys = this.db.prepare('SELECT key FROM findings WHERE site = ? AND pr = ?')
+    // The advisories' packages too: an adopted PR has no list of its own.
+    return new Set(recent.flatMap(p => [...(p.packages ?? []), ...(keys.all(site, p.number) as { key: string }[]).map(r => r.key.split('|')[2])]))
+  }
 
   pendingPush(site: string): { branch: string; head: string } | undefined {
     const row = this.db.prepare('SELECT json FROM pending WHERE site = ?').get(site) as { json: string } | undefined

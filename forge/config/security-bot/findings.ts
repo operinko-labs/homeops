@@ -1,5 +1,7 @@
 export interface ImageFinding { site: string; source: 'trivy' | 'nvd'; id: string; component: string; container: string; product: string; image: string; fixed: string | null }
 
+export interface ComposerFinding { site: string; package: string; id: string }
+
 // What an image lane needs polled: without either, "no findings" means nothing.
 const SOURCES = ['images', 'runtimes']
 // Ids and image references end up in branch names, pull request text and lookups.
@@ -18,6 +20,15 @@ function rows(doc: any, key: string): any[] {
   return list
 }
 
+/** Was the source polled for the site lately? */
+function isFresh(sources: any[], site: string, name: string, now: Date): boolean {
+  const s = sources.find((r) => r.site === site && r.source === name)
+  if (!s || s.last_success === null) return false
+  const last = Date.parse(s.last_success)
+  check(!Number.isNaN(last) && typeof s.interval === 'number', `source ${site}/${name}`)
+  return now.getTime() - last <= (2 * s.interval + 3600) * 1000
+}
+
 /**
  * site-overview's `/api/findings`, narrowed to the image findings on `sites`. `stale` names what can't be trusted to
  * be clean: `<site>/<source>` not polled lately, `<site>/images:<container>` not scanned.
@@ -29,14 +40,7 @@ export function parseFindings(json: string, sites: string[], now: Date): { findi
   const sources = rows(doc, 'sources')
   for (const site of sites) {
     for (const name of SOURCES) {
-      const s = sources.find((r) => r.site === site && r.source === name)
-      if (!s || s.last_success === null) {
-        stale.add(`${site}/${name}`)
-        continue
-      }
-      const last = Date.parse(s.last_success)
-      check(!Number.isNaN(last) && typeof s.interval === 'number', `source ${site}/${name}`)
-      if (now.getTime() - last > (2 * s.interval + 3600) * 1000) stale.add(`${site}/${name}`)
+      if (!isFresh(sources, site, name, now)) stale.add(`${site}/${name}`)
     }
   }
 
@@ -63,6 +67,17 @@ export function parseFindings(json: string, sites: string[], now: Date): { findi
   }
 
   return { findings, stale: [...stale] }
+}
+
+/** site-overview's Composer advisories on `sites`, and the sites whose lock file it checked lately. */
+export function parseComposer(json: string, sites: string[], now: Date): { findings: ComposerFinding[]; fresh: string[] } {
+  const doc = JSON.parse(json)
+  const sources = rows(doc, 'sources')
+  const findings = rows(doc, 'findings').filter((f) => f.source === 'composer-advisory' && sites.includes(f.site)).map((f) => {
+    check(isSafe(f.component) && isSafe(f.id), `Composer finding on ${f.site}`)
+    return { site: f.site, package: f.component, id: f.id }
+  })
+  return { findings, fresh: sites.filter((site) => isFresh(sources, site, 'dependencies', now)) }
 }
 
 export const imageKeyOf = (f: ImageFinding): string => `${f.site}|${f.container}|${f.product}|${f.id}`

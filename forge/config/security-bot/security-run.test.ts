@@ -895,3 +895,94 @@ test('the reason of a flag is in the summary even when the review request fails'
   const report = await run('advance', w.deps)
   assert.match(report.flagged.join('\n'), /leo_cal#7: The repository has no agy review workflow/)
 })
+
+// --- site-overview's Composer findings ------------------------------------------------------------------------------
+
+/** A world whose site-overview reports these advisories on leo_cal, as `package id`. */
+function overview(reported: string[], opts: Parameters<typeof world>[0] = {}) {
+  const w = world({ advisories: { leo_cal: [] }, ...opts })
+  const o = { reported, stale: false }
+  w.deps.images.findings = async () => JSON.stringify({
+    findings: o.reported.map(r => r.split(' ')).map(([component, id]) => ({ site: 'leo_cal', source: 'composer-advisory', component, id, image: null, fixed: null })),
+    sources: [...['leo_cal', 'lab-images', 'charts'].flatMap(site => ['images', 'runtimes'].map(source => ({ site, source, last_success: iso(w.now()), interval: 86400 }))),
+      { site: 'leo_cal', source: 'dependencies', last_success: iso(w.now() - (o.stale ? 86400_000 : 0)), interval: 3600 }],
+    unscanned: [],
+  })
+  return Object.assign(w, o, { o })
+}
+const nextDay = (w: { now(): number; setTime(ms: number): void }) => w.setTime(w.now() + 86400_000)
+
+test("an advisory only site-overview reports is told once, as a likely false positive there", async () => {
+  const w = overview(['a/b PKSA-9', 'a/b unparsed:PKSA-8'])
+  const report = await run('scan', w.deps)
+  assert.equal(report.flagged.length, 2)
+  assert.match(report.flagged[0], /leo_cal: site-overview reports PKSA-9 in a\/b, but composer audit doesn't: probably a false positive in site-overview/)
+  nextDay(w)
+  assert.deepEqual((await run('scan', w.deps)).flagged, [])
+  // Gone and back is news again.
+  w.o.reported = []
+  nextDay(w)
+  await run('scan', w.deps)
+  w.o.reported = ['a/b PKSA-9']
+  nextDay(w)
+  assert.equal((await run('scan', w.deps)).flagged.length, 1)
+})
+
+test('nothing is said about an advisory the audit confirms, or may know by another id', async () => {
+  const noFix: PipelineResult = { kind: 'cannot-fix', reason: 'none' }
+  // The feeds number the same advisory differently, so another one in the same package proves nothing.
+  const w = overview(['a/b PKSA-1', 'a/b unparsed:PKSA-1', 'a/b SA-CONTRIB-1'], { advisories: { leo_cal: [adv()] }, results: [noFix] })
+  assert.deepEqual((await run('scan', w.deps)).flagged, [])
+})
+
+test("without this run's audit, or with stale data, nothing is said and nothing forgotten", async () => {
+  const advisories: Record<string, Advisory[]> = { leo_cal: [] }
+  const w = overview(['a/b PKSA-9'], { advisories })
+  assert.deepEqual((await run('advance', w.deps)).flagged, [])
+  w.o.stale = true
+  assert.deepEqual((await run('scan', w.deps)).flagged, [])
+  w.o.stale = false
+  nextDay(w)
+  assert.equal((await run('scan', w.deps)).flagged.length, 1)
+  w.o.stale = true
+  w.o.reported = []
+  nextDay(w)
+  await run('scan', w.deps)
+  delete advisories.leo_cal
+  w.o.stale = false
+  nextDay(w)
+  await run('scan', w.deps)
+  advisories.leo_cal = []
+  w.o.reported = ['a/b PKSA-9']
+  nextDay(w)
+  assert.deepEqual((await run('scan', w.deps)).flagged, [])
+})
+
+test("site-overview's data may be older than the bot's own change: that package is left out", async () => {
+  const packages = ['a/b']
+  const cases: [string, Partial<PrRecord>, number][] = [
+    ['open', { packages }, 0],
+    ['merged an hour ago', { packages, state: 'merged', rolloutChecked: true, mergedAt: iso(T0 - 3600_000) }, 0],
+    ['merged two days ago', { packages, state: 'merged', rolloutChecked: true, mergedAt: iso(T0 - 2 * 86400_000) }, 1],
+    ['merged two days ago, not rolled out yet', { packages, state: 'merged', mergedAt: iso(T0 - 2 * 86400_000), mergedSha: MERGE }, 0],
+    ['another package', { packages: ['c/d'], state: 'merged', rolloutChecked: true, mergedAt: iso(T0 - 3600_000) }, 1],
+  ]
+  for (const [name, rec, told] of cases) {
+    const w = overview(['a/b PKSA-9'], { rollout: 'pending' })
+    w.openPr({ state: rec.state === 'merged' ? 'merged' : 'open' }, rec)
+    assert.equal((await run('dry-run', w.deps)).flagged.length, told, name)
+  }
+})
+
+test('a record without its packages falls back to those of the advisories it was opened for', async () => {
+  const w = overview(['a/b PKSA-9'])
+  w.openPr()
+  w.seen.mark([keyOf(adv())], 'pr-open', new Date(T0), { pr: 7 })
+  assert.deepEqual((await run('dry-run', w.deps)).flagged, [])
+})
+
+test('a pull request the bot opens records every package it moves', async () => {
+  const w = world()
+  await run('scan', w.deps)
+  assert.deepEqual(w.prs()[0].packages, ['a/b'])
+})

@@ -232,11 +232,14 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   - A CVE that only a rebuild clears starts the `lab-images` workflow, or the site's `ci.yml`, at most once a day. After
     two rebuilds that didn't clear it, Olli is asked.
   - Only one change at a time rolls out on a site, whichever lane made it. A site gets 45 minutes, a chart or HelmRelease
-    2 hours. A failed rollout is reported at priority 5 and puts the namespace on hold: nothing that reaches it merges
-    until it is healthy on that image or a newer one. Going back to the old image doesn't end the hold.
+    2 hours. A failed rollout is reported at priority 5. If it left the site unhealthy, the namespace goes on hold:
+    nothing that reaches it merges until it is healthy again, on whichever image.
   - A finding with no fix, or one for Olli, is named in one summary only. One that waits is named every time, and goes to
     Olli when its fix is pinned but still doesn't show after a day. Stale or unreadable data ends the run in `/fail`.
-  - A pull request closed by hand isn't opened again for 30 days.
+  - A pull request that main has overtaken (another chart release took its version) the bot closes itself, and opens a new
+    one. One that a person closed while it was current counts as declined: its CVEs are left alone for 30 days.
+  - A Composer advisory that site-overview reports and the bot's own `composer audit` doesn't is named once, as a likely
+    false positive in site-overview.
 - **Kill switch:** disable `run.yaml` in the security-bot repo (Actions tab, or delete the file). Disabling it stops
   every cron and manual run.
 - **Stopping a run:** cancel it in the Actions run. If its processes outlive the cancel, as root on 134:

@@ -1,5 +1,6 @@
 // The image lane's eyes: reads site-overview's findings, finds out what would clear each one, and gives every finding an
 // outcome. Acting on one is image-run.ts's business.
+import { checkComposer } from './composer-check.ts'
 import { decide, type Facts } from './decide.ts'
 import { imageKeyOf, parseFindings, type ImageFinding } from './findings.ts'
 import { DAY, HANDED_OFF_QUIET, blockedBy, declinedLine, isLab, labRepository, nameOf, openPull, reachOf, readPin, resume, siteOf, siteRepository, startRebuild, workflowOf, type ImageCtx, type Outcome } from './image-run.ts'
@@ -42,7 +43,9 @@ export async function imageScan(ctx: ImageCtx): Promise<void> {
   const sites = [...deps.sites.map(s => s.repo), ...IMAGE_REPOS]
   let read: ReturnType<typeof parseFindings>
   try {
-    read = parseFindings(await deps.images.findings(), sites, deps.now())
+    const json = await deps.images.findings()
+    try { checkComposer(ctx, json) } catch (e) { ctx.problem("site-overview's Composer findings", e) }
+    read = parseFindings(json, sites, deps.now())
   } catch (e) {
     ctx.problem("site-overview's findings", e)
     return

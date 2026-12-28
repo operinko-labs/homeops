@@ -1,6 +1,7 @@
 // The image lane's pull requests and rebuilds: open, merge, follow the rollout. Which of them are due is image-scan.ts's
 // business. Everything the lane does is saved before or right after it happens, so a run may die anywhere: the next one
 // picks up what it finds in the state, never by the look of a branch or a pull request.
+import type { Advisory } from './audit.ts'
 import type { forgejo } from './forgejo.ts'
 import type { Hold, ImagePr, ImageState, PendingImagePush, Rebuild } from './image-state.ts'
 import type { RunReport } from './notify.ts'
@@ -46,6 +47,7 @@ export interface ImageCtx {
   told: { key: string; what: string }[] // to be marked once the summary is out
   open: Set<string> // the keys of everything still open, and which keys that speaks for
   covers: ((key: string) => boolean)[]
+  audits: Map<string, Advisory[]> // by site, the Composer audits of main that this run's scan made
   outcomes: { label: string; id: string; keys: string[]; sites: string[]; outcome: Outcome }[]
   deps: { sites: Site[]; forgejo: ImageForge; seen: SeenLog; images: ImageDeps; now(): Date; log(line: string): void; rollout(site: Site, shortSha: string): 'done' | 'pending' | 'failed' }
 }
