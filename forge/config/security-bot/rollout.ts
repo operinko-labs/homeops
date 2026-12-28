@@ -9,11 +9,53 @@ function tagOf(image: string): string {
   return colon > ref.lastIndexOf('/') ? ref.slice(colon + 1) : ''
 }
 
-/** True when the image tag ends in the whole token `sha-<shortSha>` (`sha-abc1234` or `main-<epoch>-sha-abc1234`). */
+/**
+ * True when the image tag ends in the whole token `sha-<shortSha>` (`sha-abc1234` or `main-<epoch>-sha-abc1234`),
+ * or that and the digits a started rebuild adds.
+ */
 function runsSha(image: string | undefined, shortSha: string): boolean {
-  const tag = tagOf(image ?? '')
-  const token = `sha-${shortSha}`
-  return tag === token || tag.endsWith(`-${token}`)
+  return new RegExp(`(^|-)sha-${shortSha}(-\\d+)?$`).test(tagOf(image ?? ''))
+}
+
+// A pod spec may spell Docker Hub out or leave it off.
+const repositoryOf = (image: string): string => {
+  const ref = image.split('@')[0]
+  const tag = tagOf(ref)
+  return (tag ? ref.slice(0, -tag.length - 1) : ref).replace(/^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/, '')
+}
+
+// Everything after the repository: `tag`, `tag@sha256:…` or `@sha256:…`.
+const refOf = (image: string): string => {
+  const at = image.indexOf('@')
+  const tag = tagOf(image)
+  return tag + (at < 0 ? '' : image.slice(at))
+}
+
+/**
+ * Has the new `ref` (`tag@sha256:…`, or a bare tag) of the image reached the pods of one namespace? Judged on the pod
+ * specs: a container's status names the image by its id. Finished and terminating pods are leftovers. `failed` wins:
+ * a pod on the new ref with a crash-looping container or a failed `drupal-init`. `done` needs a Ready pod on the new
+ * ref and no pod left on another one.
+ */
+export function imageRolloutOf(pods: any[], image: string, ref: string): 'done' | 'pending' | 'failed' {
+  const repository = repositoryOf(image)
+  let ready = false, old = false
+  for (const p of pods) {
+    if (p.metadata?.deletionTimestamp || p.status?.phase === 'Succeeded' || p.status?.phase === 'Failed') continue
+    const refs: string[] = [...(p.spec?.initContainers ?? []), ...(p.spec?.containers ?? [])]
+      .filter((c: any) => repositoryOf(c.image) === repository).map((c: any) => refOf(c.image))
+    if (!refs.length) continue
+    if (refs.some((r) => r !== ref)) {
+      old = true
+      continue
+    }
+    const init: any[] = p.status?.initContainerStatuses ?? []
+    const exit = init.find((s) => s.name === 'drupal-init')?.state?.terminated?.exitCode
+    const looping = [...init, ...(p.status?.containerStatuses ?? [])].some((s: any) => s.state?.waiting?.reason === 'CrashLoopBackOff')
+    if (looping || (exit !== undefined && exit !== 0)) return 'failed'
+    ready ||= p.status?.conditions?.some((c: any) => c.type === 'Ready' && c.status === 'True') ?? false
+  }
+  return ready && !old ? 'done' : 'pending'
 }
 
 const phpFpmImage = (containers: any[] | undefined) => containers?.find((c) => c.name === 'php-fpm')?.image
