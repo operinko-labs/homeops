@@ -872,6 +872,22 @@ test('a second run while the lock is held exits quietly: no Forgejo calls, no nt
   assert.equal(w.named('cleanup').length, 0)
 })
 
+test('the lock is held until the summary is sent and the state is written, and a failure there still releases it', async () => {
+  for (const fails of ['nothing', 'ntfy', 'markTold', 'hc']) {
+    const w = world(), { state } = w.deps.images, order: string[] = []
+    const step = (name: string) => { order.push(name); if (name === fails) throw new Error('broken') }
+    w.deps.lock = () => () => { order.push('release') }
+    w.deps.ntfy = async () => step('ntfy')
+    w.deps.hc = async s => { if (s !== '/start') step('hc') }
+    state.markTold = () => step('markTold')
+    state.forgetGone = () => step('forgetGone')
+    await run('advance', w.deps).catch(e => assert.equal(fails, 'hc', e))
+    assert.equal(order.at(-1), 'release', fails)
+    assert.equal(order.filter(s => s === 'release').length, 1, fails)
+    if (fails === 'nothing') assert.deepEqual(order, ['ntfy', 'markTold', 'forgetGone', 'hc', 'release'])
+  }
+})
+
 test('every run sends one summary and pings Healthchecks start and success', async () => {
   const w = world({ advisories: { leo_cal: [] } })
   await run('advance', w.deps)

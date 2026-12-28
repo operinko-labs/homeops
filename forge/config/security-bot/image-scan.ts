@@ -137,7 +137,9 @@ async function handle(ctx: ImageCtx, pin: Pin, groups: Group[], claimed: Map<str
   const pinnedIds = idsIn(pinned.members), nextIds = candidate && idsIn(candidate.members)
 
   const site = siteOf(ctx, pin)
-  // The image the finding is about: for a site and lab-images that is the one built from the pinned one.
+  // The image the finding is about: for a site and lab-images that is the one built from the pinned one. For lab-images
+  // site-overview names the variant's floating tag, which every build moves first, so this scans the newest build
+  // however old the finding is.
   const running = (f: ImageFinding) => images.scan(site ? images.siteImage(site) : f.image)
   const shows = (g: Group) => { const s = running(g.findings[0]); return idsIn([...s.os, ...s.lang]).has(g.id) }
 

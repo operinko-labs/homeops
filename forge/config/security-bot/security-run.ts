@@ -103,6 +103,15 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     deps.log('another run holds the lock')
     return report
   }
+  try {
+    return await underLock(mode, deps, report)
+  } finally {
+    release()
+  }
+}
+
+/** The run itself, to its last ping: a second run before the summary is marked as told would repeat it. */
+async function underLock(mode: Mode, deps: RunDeps, report: RunReport): Promise<RunReport> {
   const ctx: Ctx = { mode, deps, report, dry: mode === 'dry-run', broken: false, waiting: [], notes: [], acted: new Set(), stuck: new Set(), told: [], open: new Set(), covers: [], notMerged: new Set(), firstSites: new Map(), audits: new Map(), outcomes: [], problem: (what, e) => problem(ctx, what, e) }
   try {
     await deps.hc('/start')
@@ -127,8 +136,6 @@ export async function run(mode: Mode, deps: RunDeps): Promise<RunReport> {
     }
   } catch (e) {
     problem(ctx, 'run', e)
-  } finally {
-    release()
   }
   try { imageReport(ctx) } catch (e) { problem(ctx, 'image report', e) }
   report.waiting = [...ctx.waiting, ...ctx.notes]

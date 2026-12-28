@@ -1607,6 +1607,22 @@ test('a lab-images rebuild runs the pin\'s workflow, and a finished one is forgo
   assert.equal(w.state.rebuild('lab-images/nginx-brotli'), undefined)
 })
 
+test('a lab-images build without the CVE is a wait for site-overview, never a failed try or another rebuild', async () => {
+  // site-overview names the floating tag, and every build moves it: its finding is old, the scanned image isn't.
+  const w = world({ findings: [finding('lab-images', 'nginx-brotli', 'CVE-1')] }), image = `${HARBOR}/nginx-brotli:alpine`
+  w.scans.set(image, nginx(['busybox|CVE-1']))
+  await run('advance', w.deps)
+  const { keys } = w.state.rebuild('lab-images/nginx-brotli')!
+  w.scans.set(image, nginx([]))
+  for (const ms of [MIN, DAY, MIN]) {
+    w.later(ms)
+    const report = await run('advance', w.deps)
+    assert.match(report.waiting.join('\n'), /lab-images\/nginx-brotli: CVE-1/)
+    assert.deepEqual([report.flagged, w.named('dispatch')], [[], []])
+  }
+  assert.deepEqual(keys.map(k => w.state.rebuildsTried(k)), [0])
+})
+
 test("a runtime's CVE that only the built image still has is a wait for its build, and never claims that pods run it", async () => {
   const w = world({ findings: [nvdFinding('lab-images', 'nginx-brotli', 'nginx', 'CVE-1')] })
   const first = await run('advance', w.deps)
