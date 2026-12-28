@@ -559,6 +559,7 @@ function realImages(state: ImageState): ImageDeps {
     },
     scan: ref => scanImage(ref),
     pods: namespace => kubectlJson(['-n', namespace, 'get', 'pods']).items ?? [],
+    deployments: namespace => kubectlJson(['-n', namespace, 'get', 'deployments']).items ?? [],
     siteImage: site => siteImageOf(kubectlJson(['-n', site.namespace, 'get', 'deployment', site.deployment])),
   }
 }

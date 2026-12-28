@@ -234,10 +234,12 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
   - Only one change at a time rolls out on a site, whichever lane made it. A site gets 45 minutes, a chart or HelmRelease
     2 hours, and a rollout that looks failed gets another 10 minutes. A failed one is reported at priority 5. If it left
     the site unhealthy, the namespace goes on hold: nothing that reaches it merges until it is healthy again, on whichever
-    image, or no pod has run the image for 10 minutes. So after Helm's own rollback a healthy old image ends the hold
+    image, or no Deployment or pod there has had the image for 10 minutes (a hold for Dragonfly, which runs in a
+    StatefulSet, needs a person then). So after Helm's own rollback a healthy old image ends the hold
     while `main` still pins the new one, and the next chart release brings the new one back.
   - A new base image for the sites merges on one site first, and on the others once it is healthy there. If it failed on
-    one site, the bot asks on each of the other pull requests, once, and merges those only on Olli's approval.
+    one site, the bot asks on each of the other pull requests, once per failure, and merges those only on an approval
+    Olli gives after that, still one site at a time.
   - A finding with no fix, or one for Olli, is named in one summary only. One that waits is named every time, and goes to
     Olli when its fix is pinned but still doesn't show after a day. Stale or unreadable data ends the run in `/fail`.
   - A pull request that main has overtaken (another chart release took its version) the bot closes itself, and opens a new

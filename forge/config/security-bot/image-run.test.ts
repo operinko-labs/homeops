@@ -82,6 +82,7 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
     rollout: 'done' as 'done' | 'pending' | 'failed',
     rollouts: new Map<string, 'done' | 'pending' | 'failed'>(), // by commit, before `rollout`
     runs: new Map<number, 'running' | 'success' | 'failure'>(),
+    templates: new Map<string, string[]>(SITES.map(s => [s.namespace, [`${NGINX.image}:${OLD}`]])), // in the site's Deployment, beside its own image; none without an entry
     sitePods: true, // each namespace also runs its site's own image
     ntfyFails: false,
     fail: new Map<string, Error>(), // a Forgejo call that throws after it took effect
@@ -120,6 +121,10 @@ function world(opts: { findings?: any[]; gate?: Record<string, Gate>; advisories
       pods: ns => {
         const site = SITES.find(s => s.namespace === ns)
         return [...(w.pods.get(ns) ?? []), ...(site && w.sitePods ? [{ image: `${HARBOR}/${site.repo}:${w.siteTags.get(site.repo)}` }] : [])].map(podOf)
+      },
+      deployments: ns => {
+        const site = SITES.find(s => s.namespace === ns)!, images = w.templates.get(ns)
+        return images ? [{ metadata: { name: site.deployment }, spec: { template: { spec: { containers: [`${HARBOR}/${site.repo}:x`, ...images].map(image => ({ image })) } } } }] : []
       },
       siteImage: site => `${HARBOR}/${site.repo}:${w.siteTags.get(site.repo)}`,
     },
@@ -965,6 +970,7 @@ test('a base image that failed on a site which went back to its old one still as
   w.ok('leo_cal')
   w.deps.rollout = (site, sha) => (site.repo === 'kyronautopalvelu' && w.pr(site.repo).mergeSha?.startsWith(sha) && w.siteTags.get(site.repo) !== `sha-${sha}` ? 'pending' : 'done')
   w.siteTags.set('kyronautopalvelu', 'sha-1234567')
+  w.trees.set('1234567', w.trees.get('0000000')!)
   const report = await run('advance', w.deps)
   assert.deepEqual(w.state.holds(), [])
   assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
@@ -1052,6 +1058,95 @@ test('a site that runs the base image without a pull request of the bot is proof
   x.later(HOUR)
   await run('advance', x.deps)
   assert.deepEqual(x.mergedSites(), ['leo_cal'])
+})
+
+/** The site runs what its main has now. */
+function deployed(w: Awaited<ReturnType<typeof baseWave>>, site: string) {
+  w.trees.set('1234567', w.trees.get(`${repoOf(site)}@main`)!)
+  w.siteTags.set(site, 'sha-1234567')
+  w.rolls.set(site, 'done')
+}
+
+test("Olli's approval from before a failure does not count after it, and after one the sites still go one at a time", async () => {
+  const w = await baseWave()
+  for (const s of ['kyronautopalvelu', 'leo_cal', 'ruskonkesateatteri']) w.ok(s, 'ollie-admin')
+  w.rolls.set('kyronautopalvelu', 'failed')
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu'])
+  assert.equal(report.flagged.length, 2)
+  assert.equal(w.named('comment').length, 2) // once each, though the polls went on
+  w.later(8 * HOUR)
+  const quiet = await run('advance', w.deps)
+  assert.deepEqual([quiet.flagged, w.named('comment')], [[], []])
+  assert.match(quiet.waiting.join('\n'), /leo_cal#\d+ \(on Olli: .*kyronautopalvelu/)
+
+  // Approved again, now that he knows.
+  for (const s of ['leo_cal', 'ruskonkesateatteri']) { w.ok(s, 'ollie-admin'); w.rolls.set(s, 'pending') }
+  w.later(HOUR)
+  w.deps.sleep = killed
+  const third = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+  assert.match(third.waiting.join('\n'), /ruskonkesateatteri#\d+ \(approved; waits for the same base image to roll out on leo_cal/)
+  // That one fails too: news, so he is asked about the last one again.
+  w.rolls.set('leo_cal', 'failed')
+  w.later(HOUR)
+  w.deps.sleep = async ms => clock(w, ms)
+  assert.match((await run('advance', w.deps)).flagged.join('\n'), /ruskonkesateatteri#\d+: .*on leo_cal/)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+})
+
+test('a merge by hand starts the wait, however old the waiting pull request is', async () => {
+  for (const user of ['ollie-admin', 'agy-reviewer']) {
+    const w = await baseWave()
+    w.later(10 * HOUR)
+    w.ok('kyronautopalvelu', user)
+    w.later(10 * HOUR)
+    byHand(w, 'ruskonkesateatteri')
+    w.rolls.set('ruskonkesateatteri', 'pending')
+    w.deps.sleep = killed
+    const report = await run('advance', w.deps)
+    assert.deepEqual(w.mergedSites(), ['ruskonkesateatteri'], user)
+    assert.doesNotMatch(report.flagged.join('\n'), /kyronautopalvelu/, user)
+    assert.match(report.waiting.join('\n'), /kyronautopalvelu#\d+ \(approved; waits for the same base image to roll out on ruskonkesateatteri/, user)
+  }
+})
+
+test('a merge without an answer that never landed, closed by a person, holds nobody back', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  const { merge } = w.deps.forgejo
+  w.deps.forgejo.merge = async () => { throw new Error('fetch failed') }
+  w.deps.sleep = killed
+  await run('advance', w.deps)
+  w.deps.forgejo.merge = merge
+  w.pr('kyronautopalvelu').state = 'closed'
+  w.ok('leo_cal')
+  w.later(HOUR)
+  await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['leo_cal'])
+  assert.equal(w.state.prs().find(r => r.repo === repoOf('kyronautopalvelu'))!.merging, undefined)
+
+  // A record from before that was cleared.
+  const x = await baseWave()
+  x.state.savePr({ ...x.state.openPr(repoOf('kyronautopalvelu'))!, state: 'closed', merging: iso(T0) })
+  x.pr('kyronautopalvelu').state = 'closed'
+  x.ok('leo_cal')
+  await run('advance', x.deps)
+  assert.deepEqual(x.mergedSites(), ['leo_cal'])
+})
+
+test('a first site that was only late, and is healthy on the base image now, lets the others go', async () => {
+  const w = await baseWave()
+  w.ok('kyronautopalvelu')
+  w.rolls.set('kyronautopalvelu', 'pending')
+  await run('advance', w.deps)
+  assert.equal(Object.keys(w.state.prs().find(r => r.repo === repoOf('kyronautopalvelu'))!.failures!).length, 1)
+  deployed(w, 'kyronautopalvelu')
+  w.ok('leo_cal')
+  w.later(8 * HOUR)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.mergedSites(), ['kyronautopalvelu', 'leo_cal'])
+  assert.deepEqual(report.flagged, [])
 })
 
 test('a dry run says that one site would merge first and the others would wait for it', async () => {
@@ -1248,18 +1343,19 @@ test('a rollout past its time counts as failed only when it still is not done 10
   assert.deepEqual(x.state.holds().map(h => h.namespace), ['ruoka'])
 })
 
-test('a hold ends once the image has been gone from the namespace for 10 minutes', async () => {
+test('a hold ends once no Deployment of the namespace has the image, and none of its pods for 10 minutes', async () => {
   const w = world()
   w.state.hold(['ruoka'], NGINX.image, NEW, 'charts#70 failed')
-  // A pod that is being replaced is gone for a moment too.
-  w.pods.set('ruoka', [])
+  w.templates.set('ruoka', [])
   let polls = 0
-  w.deps.sleep = async ms => { clock(w, ms); if (++polls === 1) w.pods.set('ruoka', [{ image: `${NGINX.image}:${NEW}`, crash: true }]) }
+  // A release being installed anew has no Deployment for a moment.
+  w.pods.set('ruoka', [])
+  w.deps.sleep = async ms => { clock(w, ms); if (++polls === 1) w.templates.set('ruoka', [`${NGINX.image}:${NEW}`]) }
   const first = await run('advance', w.deps)
   assert.equal(w.state.holds().length, 1)
   assert.match(first.waiting.join('\n'), /ruoka \(on hold/)
 
-  w.pods.set('ruoka', [])
+  w.templates.set('ruoka', [])
   w.later(8 * HOUR)
   w.deps.sleep = async () => { throw new Error('the run was killed') }
   await run('advance', w.deps)
@@ -1269,14 +1365,26 @@ test('a hold ends once the image has been gone from the namespace for 10 minutes
   assert.equal(w.state.holds().length, 1)
   await run('advance', w.deps)
   assert.deepEqual(w.state.holds(), [])
+})
 
-  // No pod at all is a site that's down, not one without the image.
-  const x = world()
-  x.state.hold(['ruoka'], NGINX.image, NEW, 'charts#70 failed')
-  x.pods.set('ruoka', [])
-  x.sitePods = false
-  await run('advance', x.deps)
-  assert.equal(x.state.holds().length, 1)
+test('a hold stays while the workload with the held image has no pods, whatever else runs there', async () => {
+  const DRAGONFLY = pin('charts/dragonfly').image
+  const cases: [string, string, (w: World) => void][] = [
+    ['the Deployment is at 0 pods', NGINX.image, w => { w.templates.set('ruoka', [`${NGINX.image}:${NEW}`]) }],
+    ["the site's own Deployment is gone", NGINX.image, w => { w.templates.delete('ruoka') }],
+    ['a StatefulSet, which the bot may not read', DRAGONFLY, () => {}],
+  ]
+  for (const [what, image, arrange] of cases) {
+    const w = world()
+    w.state.hold(['ruoka'], image, 'x', 'charts#70 failed')
+    w.pods.set('ruoka', [{ image: 'wodby/vinyl:9' }])
+    w.sitePods = false
+    arrange(w)
+    await run('advance', w.deps)
+    w.later(8 * HOUR)
+    await run('advance', w.deps)
+    assert.equal(w.state.holds().length, 1, what)
+  }
 })
 
 test('a merge by hand is judged where the image runs when the merge is found', async () => {

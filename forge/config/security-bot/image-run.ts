@@ -33,6 +33,7 @@ export interface ImageDeps {
   digest(image: string, tag: string): Promise<string>
   scan(ref: string): Scan
   pods(namespace: string): any[]
+  deployments(namespace: string): any[]
   siteImage(site: Site): string // the image a site's Deployment names now
 }
 export type ImageForge = Pick<ReturnType<typeof forgejo>, 'file' | 'branchHead' | 'openPulls' | 'pull' | 'changedFiles' | 'reviews' | 'comments' | 'gate' | 'check' | 'commitFiles' | 'createPull' | 'merge' | 'requestReview' | 'comment' | 'close' | 'dispatch' | 'runState'>
@@ -168,7 +169,8 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
       else await flag(ctx, rec, `${{ agy: 'agy asked for changes', ci: 'A required check failed', olli: 'You asked for changes' }[action.trigger]}, and the bot has no fix round for image pull requests.`)
       return false
     case 'merge':
-      return merge(ctx, rec, pull, action.by)
+      // When Olli last approved this head; before any time if he didn't.
+      return merge(ctx, rec, pull, action.by, Math.max(...reviews.filter(r => r.user === OLLI && r.state === 'APPROVED' && !r.dismissed && r.commitId === pull.headSha).map(r => Date.parse(r.submittedAt))))
     case 'merged':
       // The bot's own merge noted where the image ran; one by hand is found later, when the image is still there.
       if (!dry) state.savePr({ ...rec, ...(!own && { namespaces: whereItRuns(ctx, pinOf(rec)) }), state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
@@ -212,7 +214,7 @@ async function closed(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   const now = ctx.deps.now().toISOString()
   if (why) ctx.notes.push(`${nameOf(rec)} (closed, and not counted as declined: ${why})`)
   else if (ctx.dry) ctx.report.handedOff.push(declinedLine({ ...rec, closedAt: now }))
-  if (!ctx.dry) ctx.deps.images.state.savePr({ ...rec, state: 'closed', ...(why ? { outdated: why } : { closedAt: now }) })
+  if (!ctx.dry) ctx.deps.images.state.savePr({ ...rec, state: 'closed', merging: undefined, ...(why ? { outdated: why } : { closedAt: now }) })
   return false
 }
 
@@ -256,7 +258,7 @@ async function contentProblem(ctx: ImageCtx, rec: ImagePr, pull: Pull): Promise<
   return null
 }
 
-async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'): Promise<boolean> {
+async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy', olliAt: number): Promise<boolean> {
   const { deps, dry, report } = ctx
   const pin = pinOf(rec), name = nameOf(rec), { state } = deps.images
   const why = await contentProblem(ctx, rec, pull)
@@ -270,13 +272,14 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
     ctx.waiting.push(`${name} (approved; waits for ${block.why})`)
     return block.soon
   }
-  const site = siteOf(ctx, pin), first = site && (await firstSite(ctx, rec, pin))
+  const site = siteOf(ctx, pin), first = site && (await firstSite(ctx, rec, pin, olliAt))
   if (first && 'waits' in first) {
     ctx.waiting.push(`${name} (approved; waits for the same base image to roll out on ${first.waits})`)
     return true
   }
-  if (first && by !== 'olli') {
-    await flag(ctx, rec, `${first.ask} Approve this if it should merge here all the same.`)
+  if (first) {
+    if (rec.askedOlli === first.ask) ctx.waiting.push(`${name} (on Olli: ${first.ask})`)
+    else await flag(ctx, { ...rec, askedOlli: first.ask }, `${first.ask} Approve this now if it should merge here all the same: an earlier approval doesn't count.`)
     return false
   }
   if (dry) {
@@ -312,34 +315,56 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   return true
 }
 
+/** How a base image does on one site: a failure has a reason, and the time from which Olli can know of it. */
+type OnSite = { site: string } & ({ is: 'healthy' | 'landing' } | { is: 'failed'; at: number; why: string })
+
+/** Null when the site neither has the pull request's new base image nor is about to get it. */
+async function onSite(ctx: ImageCtx, pin: Pin, rec: ImagePr): Promise<OnSite | null> {
+  const { deps, dry } = ctx, { forgejo: fj, images: { state } } = deps
+  const { repo: site } = siteOf(ctx, pin)!, onMain = (await readPin(ctx, pin)).ref === rec.ref
+  const key = `base|${site}|${rec.ref}`, why = 'on main, not healthy yet'
+  // Before anything on record: a rollout that was only late is as good as one in time.
+  const healthy = onMain && (await runsWell(ctx, pin, rec.ref))
+  if (!dry && (healthy || !onMain)) state.clearWait(key)
+  if (healthy) return { site, is: 'healthy' }
+
+  const its = state.prs().filter(r => r.pin === pin.id && r.ref === rec.ref && r.state !== 'closed').sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt))[0]
+  if (its?.state === 'merged') {
+    if (!its.verifiedAt) return { site, is: 'landing' }
+    return Object.keys(its.failures ?? {}).length ? { site, is: 'failed', at: Date.parse(its.verifiedAt), why: `This base image failed to roll out on ${site} (${nameOf(its)}).` } : { site, is: 'healthy' }
+  }
+  if (its) {
+    if (its.merging && !ctx.notMerged.has(nameOf(its))) return { site, is: 'landing' }
+    // Merged by hand, and not come to yet? One that can't be read may be.
+    const pull = await fj.pull(its.repo, its.number).catch(() => null)
+    if (!pull || pull.state === 'merged') return { site, is: 'landing' }
+  }
+  if (ctx.firstSites.get(rec.ref) === site) return { site, is: 'landing' }
+  if (!onMain) return null
+  // Moved there by someone else. Nothing judges that rollout, so the wait for it needs an end of its own.
+  const now = deps.now(), since = Date.parse(state.waitedSince(key, why) ?? now.toISOString())
+  if (!dry) state.saveWait(key, why, now)
+  return now.getTime() - since > DAY ? { site, is: 'failed', at: since + DAY, why: `${site} has had this base image on main for more than a day, but isn't healthy on it.` } : { site, is: 'landing' }
+}
+
+/** Is the site healthy on a build of a commit that has this base image? */
+async function runsWell(ctx: ImageCtx, pin: Pin, ref: string): Promise<boolean> {
+  const site = siteOf(ctx, pin)!, tag = tagOf(ctx.deps.images.siteImage(site)), sha = commitOf(tag)
+  return sha !== undefined && siteState(ctx, site, tag) === 'done' && refIn(pin, await ctx.deps.forgejo.file(pin.repo, pin.path, sha)) === ref
+}
+
 /**
  * A new base image goes to one site first, and to the others once it is healthy there: a build can pass every check and
- * still break at runtime. Null when this site may have it now. `waits` names the first site; `ask` is a reason for Olli.
+ * still break at runtime. After a failure it goes on only by approvals Olli gave since, one site at a time. Null when
+ * this site may have it now.
  */
-async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin): Promise<{ waits: string } | { ask: string } | null> {
-  const { deps } = ctx
-  const others = PINS.filter(p => p !== pin && p.image === pin.image && siteOf(ctx, p))
-  const siteName = (r: ImagePr) => siteOf(ctx, pinOf(r))!.repo
-  const theirs = deps.images.state.prs().filter(r => r.ref === rec.ref && others.some(p => p.id === r.pin))
-  const failed = theirs.find(r => Object.keys(r.failures ?? {}).length)
-  if (failed) return { ask: `This base image failed to roll out on ${siteName(failed)} (${nameOf(failed)}).` }
-  if (theirs.some(r => r.state === 'merged' && r.verifiedAt)) return null
-
-  // Someone else may have moved a site there, or merged a pull request the bot hasn't come to yet: main tells.
-  let pinned: string | undefined
-  for (const p of others) {
-    if ((await readPin(ctx, p)).ref !== rec.ref) continue
-    const site = siteOf(ctx, p)!, tag = tagOf(deps.images.siteImage(site)), sha = commitOf(tag)
-    if (sha && siteState(ctx, site, tag) === 'done' && refIn(p, await deps.forgejo.file(p.repo, p.path, sha)) === rec.ref) return null
-    pinned ??= site.repo
-  }
-  const landing = theirs.find(r => r.state === 'merged' || (r.merging && !ctx.notMerged.has(nameOf(r))))
-  const known = landing ? siteName(landing) : ctx.firstSites.get(rec.ref)
-  if (known) return { waits: known }
-  if (!pinned) return null
-  // Without a pull request of the bot nothing judges that rollout, so the wait has to end some other way.
-  if (deps.now().getTime() - Date.parse(rec.pushedAt) > DAY) return { ask: `${pinned} has had this base image on main for a while, but doesn't run it healthily yet.` }
-  return { waits: pinned }
+async function firstSite(ctx: ImageCtx, rec: ImagePr, pin: Pin, olliAt: number): Promise<{ waits: string } | { ask: string } | null> {
+  const there: OnSite[] = []
+  for (const p of PINS.filter(p => p !== pin && p.image === pin.image && siteOf(ctx, p))) there.push(...[await onSite(ctx, p, rec)].filter(x => x !== null))
+  const failed = there.filter(x => x.is === 'failed').sort((a, b) => b.at - a.at)[0]
+  if (failed && !(olliAt > failed.at)) return { ask: failed.why }
+  const landing = there.find(x => x.is === 'landing')
+  return landing && (failed || !there.some(x => x.is === 'healthy')) ? { waits: landing.site } : null
 }
 
 /** For a merge the bot didn't see through itself: who did it is Forgejo's to say. */
@@ -537,21 +562,21 @@ async function followMerge(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
 
 /** Ends a hold once the namespace is healthy again, on whichever image, or has been without the image for a while. */
 async function checkHold(ctx: ImageCtx, h: Hold): Promise<boolean> {
-  const { deps: { images: { state, pods }, now }, dry } = ctx
-  const live = pods(h.namespace), key = `hold|${h.namespace}|${h.image}`, why = 'the image is gone'
-  if (live.length && !runsImage(live, h.image)) {
-    // A pod that is being replaced is gone for a moment too.
+  const { deps: { images: { state }, now }, dry } = ctx
+  const key = `hold|${h.namespace}|${h.image}`, why = 'the image is gone'
+  if (goneFrom(ctx, h.namespace, h.image)) {
+    // Looked at twice: a workload may be missing for a moment while it is being replaced.
     const since = state.waitedSince(key, why)
     if (!since || now().getTime() - Date.parse(since) < FAILING_FOR) {
       if (!dry) state.saveWait(key, why, now())
-      ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; no pod runs that image any more, looking again)`)
+      ctx.waiting.push(`${h.namespace} (on hold: ${h.why}; nothing there has that image any more; looking again)`)
       return true
     }
-    if (dry) ctx.waiting.push(`${h.namespace} (no longer runs the image; would end its hold)`)
+    if (dry) ctx.waiting.push(`${h.namespace} (no longer has the image; would end its hold)`)
     else {
       state.release(h.namespace, h.image)
       state.clearWait(key)
-      ctx.deps.log(`${h.namespace} no longer runs ${h.image}; its hold ended`)
+      ctx.deps.log(`${h.namespace} no longer has ${h.image}; its hold ended`)
     }
     return false
   }
@@ -563,6 +588,18 @@ async function checkHold(ctx: ImageCtx, h: Hold): Promise<boolean> {
     ctx.deps.log(`${h.namespace} is healthy again; its hold ended`)
   }
   return false
+}
+
+/**
+ * Has the image left the namespace? Pods alone don't tell: a workload at 0 pods is down, not gone. So no Deployment may
+ * name it either, and the site's own must be there, or the whole release may be missing. Dragonfly runs in a StatefulSet,
+ * which the bot may not read, so a hold for it ends only when it is healthy, or by hand.
+ */
+function goneFrom(ctx: ImageCtx, namespace: string, image: string): boolean {
+  if (image === PINS.find(p => p.id === 'charts/dragonfly')!.image) return false
+  const { pods, deployments } = ctx.deps.images, there = deployments(namespace)
+  return there.some(d => ctx.deps.sites.some(s => s.namespace === namespace && s.deployment === d.metadata?.name))
+    && !runsImage([...pods(namespace), ...there.map(d => ({ spec: d.spec?.template?.spec }))], image)
 }
 
 /** Is the namespace well on whatever it runs of this image now? */

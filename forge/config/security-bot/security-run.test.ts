@@ -109,7 +109,7 @@ function world(opts: { sites?: Site[]; results?: PipelineResult[]; advisories?: 
     images: {
       state: new ImageState(dbPath),
       findings: async () => JSON.stringify({ findings: [], sources: sources(), unscanned: [] }),
-      nvd: async () => [], tags: async () => [], digest: async () => '', pods: () => [], siteImage: () => '',
+      nvd: async () => [], tags: async () => [], digest: async () => '', pods: () => [], deployments: () => [], siteImage: () => '',
       scan: () => { throw new Error('not here') },
     },
   }
