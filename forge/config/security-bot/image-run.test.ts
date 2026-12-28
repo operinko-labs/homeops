@@ -490,6 +490,80 @@ test('a merge whose answer got lost counts as merged at once, so nothing else me
   assert.equal(w.state.unverified().length, 1)
 })
 
+/** An approved Composer pull request, leo_cal#7. */
+function composerReady(w: World) {
+  w.seen.savePr({ ...composerPr({ number: 7, state: 'pr-open', mergedSha: null }) } as any)
+  w.pulls.set(`${LEO}#7`, { state: 'open', headSha: 'c'.repeat(40), mergeSha: null, mergedAt: null, branch: 'x', base: 'main', check: 'success', extra: [], reviews: [{ id: 1, user: 'agy-reviewer', state: 'APPROVED', commitId: 'c'.repeat(40), body: '', submittedAt: iso(T0), dismissed: false }] })
+  w.trees.set('c'.repeat(40), {})
+}
+/** From now on a merge lands, but neither its answer nor a look at the pull request gets through. */
+function loseMerges(w: World) {
+  const { merge, pull } = w.deps.forgejo
+  let lost = false
+  w.deps.forgejo.merge = async (repo, n, head) => { await merge(repo, n, head); lost = true; throw new Error('fetch failed') }
+  w.deps.forgejo.pull = async (repo, n) => { if (lost) throw new Error('fetch failed'); return pull(repo, n) }
+  return () => Object.assign(w.deps.forgejo, { merge, pull })
+}
+
+test('an image merge nobody could record holds a Composer merge back until its pull request is read again', async () => {
+  const w = await opened()
+  w.approve(CHARTS, 70)
+  const found = loseMerges(w)
+  w.deps.sleep = async () => { throw new Error('the run was killed') }
+  await run('advance', w.deps)
+  assert.equal(w.at(CHARTS, 70).state, 'merged')
+  assert.equal(w.state.openPr(CHARTS)!.state, 'pr-open')
+  found()
+  composerReady(w)
+  w.later(6 * HOUR)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [])
+  assert.match(report.waiting.join('\n'), /leo_cal#7 \(approved; waits for/)
+  assert.deepEqual(report.merged, ['charts#70']) // the bot's own merge, not one by hand
+})
+
+test('a Composer merge nobody could record holds an image merge back until its pull request is read again', async () => {
+  const w = await opened()
+  composerReady(w)
+  const found = loseMerges(w)
+  w.deps.sleep = async () => { throw new Error('the run was killed') }
+  await run('advance', w.deps)
+  assert.equal(w.at(LEO, 7).state, 'merged')
+  assert.equal(w.seen.openPr('leo_cal')!.state, 'pr-open')
+  // The Composer pull request still can't be read, and the image one is ready.
+  found()
+  const { pull } = w.deps.forgejo
+  w.deps.forgejo.pull = async (repo, n) => { if (repo === LEO) throw new Error('fetch failed'); return pull(repo, n) }
+  w.approve(CHARTS, 70)
+  w.later(6 * HOUR)
+  const report = await run('advance', w.deps)
+  assert.deepEqual(w.named('merge'), [])
+  assert.match(report.waiting.join('\n'), /charts#70 \(approved; waits for/)
+})
+
+test('a merge that did not land leaves nothing blocked once the pull request was read again', async () => {
+  const w = await opened()
+  w.approve(CHARTS, 70)
+  const { merge } = w.deps.forgejo
+  w.deps.forgejo.merge = async () => { throw new Error('fetch failed') }
+  w.deps.sleep = async () => { throw new Error('the run was killed') }
+  await run('advance', w.deps)
+  w.deps.forgejo.merge = merge
+  w.later(6 * HOUR)
+  await run('advance', w.deps)
+  assert.equal(w.named('merge').length, 1)
+  assert.equal(w.state.unverified().length, 1)
+})
+
+test('the reason of a flag is in the summary even when Forgejo takes neither the review request nor the comment', async () => {
+  const w = await opened()
+  w.approve(CHARTS, 70, 'REQUEST_CHANGES')
+  w.deps.forgejo.requestReview = async () => { throw new Error('Forgejo refused the review request: HTTP 500') }
+  const report = await run('advance', w.deps)
+  assert.match(report.flagged.join('\n'), /charts#70: agy asked for changes/)
+  assert.match(report.errors.join('\n'), /HTTP 500/)
+})
+
 test('a CVE whose pull request Olli closed stays closed when another site reports it too', async () => {
   const w = await opened([finding('leo_cal', 'nginx', 'CVE-1')])
   w.at(CHARTS, 70).state = 'closed'

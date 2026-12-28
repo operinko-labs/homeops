@@ -887,3 +887,11 @@ test("parseNvd: only an answer about the very version asked for counts", () => {
     assert.throws(() => parseNvd(bad, 'php', '8.5.14'), /unreadable/)
   }
 })
+
+test('the reason of a flag is in the summary even when the review request fails', async () => {
+  const w = world({ gate: { contexts: ['CI'], agy: false } })
+  w.openPr()
+  w.deps.forgejo.requestReview = async () => { throw new Error('Forgejo refused the review request: HTTP 500') }
+  const report = await run('advance', w.deps)
+  assert.match(report.flagged.join('\n'), /leo_cal#7: The repository has no agy review workflow/)
+})

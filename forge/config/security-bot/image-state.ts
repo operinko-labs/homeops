@@ -14,6 +14,7 @@ export interface ImagePr {
   settled?: string[] // the namespaces already judged
   failures?: Record<string, string> // what went wrong, per namespace; '' for a build that gave no image
   closedAt?: string // closed by hand
+  merging?: string // when a merge was asked for whose outcome isn't known yet
 }
 /**
  * A branch whose pull request isn't recorded yet: enough to open or adopt it. Written before the commit, so that a run
@@ -77,6 +78,9 @@ export class ImageState {
   }
 
   unverified(): ImagePr[] { return this.prs().filter((p) => p.state === 'merged' && p.verifiedAt === null) }
+
+  /** Merges that may have landed: only reading the pull request again tells. */
+  merging(): ImagePr[] { return this.prs().filter((p) => (p.state === 'pr-open' || p.state === 'flagged') && p.merging) }
 
   pending(repo: string): PendingImagePush | undefined {
     const row = this.db.prepare('SELECT json FROM image_pending WHERE repo = ?').get(repo) as { json: string } | undefined

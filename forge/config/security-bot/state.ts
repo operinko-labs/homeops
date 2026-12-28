@@ -6,6 +6,7 @@ export interface PrRecord {
   site: string; number: number; branch: string; state: 'pr-open' | 'flagged' | 'merged' | 'closed'
   fixRounds: number; agyRerequestedFor: string | null; pushedHead: string; pushedAt: string; openedAt: string
   mergedSha: string | null; rolloutChecked: boolean
+  merging?: string // when a merge was asked for whose outcome isn't known yet
 }
 
 // A finding handed off to a person stays quiet for 30 days. One with no fix is tried again at the next scan after 12
@@ -72,6 +73,9 @@ export class SeenLog {
   }
 
   unverifiedMerges(): PrRecord[] { return this.allPrs().filter(p => p.state === 'merged' && !p.rolloutChecked) }
+
+  /** Merges that may have landed: only reading the pull request again tells. */
+  merging(): PrRecord[] { return this.allPrs().filter(p => (p.state === 'pr-open' || p.state === 'flagged') && p.merging) }
 
   pendingPush(site: string): { branch: string; head: string } | undefined {
     const row = this.db.prepare('SELECT json FROM pending WHERE site = ?').get(site) as { json: string } | undefined

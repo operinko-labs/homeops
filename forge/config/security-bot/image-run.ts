@@ -81,11 +81,11 @@ export function blockedBy(ctx: ImageCtx, namespaces: string[], asking: 'image' |
   const { state } = ctx.deps.images
   const [hold] = state.held(namespaces)
   if (hold) return { why: `${hold.namespace}, which is on hold`, soon: false }
-  for (const rec of asking === 'image' ? ctx.deps.seen.unverifiedMerges() : []) {
+  for (const rec of asking === 'image' ? [...ctx.deps.seen.merging(), ...ctx.deps.seen.unverifiedMerges()] : []) {
     const site = ctx.deps.sites.find(s => s.repo === rec.site)
     if (site && namespaces.includes(site.namespace)) return { why: `the rollout of ${rec.site}#${rec.number}`, soon: true }
   }
-  for (const rec of state.unverified()) {
+  for (const rec of [...state.merging(), ...state.unverified()]) {
     if (reachOf(ctx, pinOf(rec)).some(n => namespaces.includes(n))) return { why: `the rollout of ${nameOf(rec)}`, soon: true }
   }
   for (const r of state.rebuilds()) {
@@ -117,6 +117,11 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
   const fj = deps.forgejo, { state } = deps.images, { repo } = rec, name = nameOf(rec)
   const pull = await fj.pull(repo, rec.number)
   const isOpen = pull.state === 'open'
+  const own = rec.merging !== undefined
+  if (own && isOpen) { // the merge asked for earlier didn't land
+    rec = { ...rec, merging: undefined }
+    if (!dry) state.savePr(rec)
+  }
   const gate = isOpen ? await fj.gate(repo) : { contexts: [], agy: false }
   const [reviews, comments, check] = isOpen
     ? await Promise.all([fj.reviews(repo, rec.number), fj.comments(repo, rec.number), fj.check(repo, pull.headSha, gate.contexts)])
@@ -143,8 +148,8 @@ async function advance(ctx: ImageCtx, rec: ImagePr): Promise<boolean> {
     case 'merge':
       return merge(ctx, rec, pull, action.by)
     case 'merged':
-      if (!dry) state.savePr({ ...rec, state: 'merged', mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
-      report.merged.push(`${name} (merged by hand)`)
+      if (!dry) state.savePr({ ...rec, state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: pull.mergedAt ?? deps.now().toISOString() })
+      report.merged.push(own ? name : `${name} (merged by hand)`)
       return false
     case 'closed':
       if (!dry) state.savePr({ ...rec, state: 'closed', closedAt: deps.now().toISOString() })
@@ -158,10 +163,12 @@ async function flag(ctx: ImageCtx, rec: ImagePr, reason: string): Promise<void> 
   if (!dry) {
     // Saved first: a run that dies after the comment must not flag (and comment) again.
     deps.images.state.savePr({ ...rec, state: 'flagged' })
+  }
+  report.flagged.push(`${nameOf(rec)}${dry ? ' (would flag)' : ''}: ${reason} ${urlOf(rec)}`)
+  if (!dry) {
     await deps.forgejo.requestReview(rec.repo, rec.number, OLLI)
     await deps.forgejo.comment(rec.repo, rec.number, `@${OLLI} ${reason}`)
   }
-  report.flagged.push(`${nameOf(rec)}${dry ? ' (would flag)' : ''}: ${reason} ${urlOf(rec)}`)
 }
 
 type Pull = Awaited<ReturnType<ImageForge['pull']>>
@@ -205,7 +212,8 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
   }
   // Read again now: once it's merged, nothing tells any more where the old image ran.
   const ready = { ...rec, ...whereItRuns(ctx, pin) }
-  state.savePr(ready)
+  // The mark goes first: if the answer is lost, nothing else may merge until the pull request was read again.
+  state.savePr({ ...ready, merging: deps.now().toISOString() })
   try {
     await deps.forgejo.merge(rec.repo, rec.number, pull.headSha)
   } catch (e) {
@@ -215,7 +223,6 @@ async function merge(ctx: ImageCtx, rec: ImagePr, pull: Pull, by: 'olli' | 'agy'
       else await flag(ctx, { ...ready, mergeRefusedFor: pull.headSha }, `Approved and green, but Forgejo refused the merge (HTTP ${status}).`)
       return false
     }
-    // No clear answer: it may have merged, and then nothing else may merge into the same rollout.
     if ((await deps.forgejo.pull(rec.repo, rec.number).catch(() => null))?.state !== 'merged') throw e
   }
   const after = await deps.forgejo.pull(rec.repo, rec.number).catch(() => null)

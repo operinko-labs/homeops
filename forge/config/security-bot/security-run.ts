@@ -185,6 +185,11 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
   const { deps, report, dry } = ctx
   const fj = deps.forgejo, repo = repoOf(site), tag = `${site.repo}#${rec.number}`
   const pull = await fj.pull(repo, rec.number)
+  const own = rec.merging !== undefined
+  if (own && pull.state === 'open') { // the merge asked for earlier didn't land
+    rec = { ...rec, merging: undefined }
+    if (!dry) deps.seen.savePr(rec)
+  }
   if (!dry) rec = await adoptPendingPush(ctx, site, rec, pull.headSha)
   // Read on every pass: a gate that was removed stops merging too.
   const gate = pull.state === 'open' ? await fj.gate(repo) : { contexts: [], agy: false }
@@ -215,10 +220,10 @@ async function advance(ctx: Ctx, site: Site, rec: Rec): Promise<boolean> {
       // Merged by hand, or by a run that ended before recording it: the PR's findings are merged all the same.
       if (!dry) {
         const now = deps.now()
-        deps.seen.savePr({ ...rec, state: 'merged', mergedSha: pull.mergeSha, mergedAt: now.toISOString() })
+        deps.seen.savePr({ ...rec, state: 'merged', merging: undefined, mergedSha: pull.mergeSha, mergedAt: now.toISOString() })
         deps.seen.mark(deps.seen.openKeysOf(site.repo, rec.number), 'merged', now, { pr: rec.number })
       }
-      report.merged.push(`${tag} (merged by hand)`)
+      report.merged.push(own ? tag : `${tag} (merged by hand)`)
       return false
     case 'closed':
       // Closed by hand: the PR's findings are handed off for 30 days.
@@ -243,9 +248,9 @@ async function flag(ctx: Ctx, site: Site, rec: Rec, reason: string): Promise<voi
   const fj = ctx.deps.forgejo, repo = repoOf(site)
   // Saved first: a run that dies after the comment must not flag (and comment) again.
   ctx.deps.seen.savePr({ ...rec, state: 'flagged' })
+  ctx.report.flagged.push(`${tag}: ${reason} ${url}`)
   await fj.requestReview(repo, rec.number, OLLI)
   await fj.comment(repo, rec.number, `@${OLLI} ${reason}`)
-  ctx.report.flagged.push(`${tag}: ${reason} ${url}`)
 }
 
 async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli' | 'agy'): Promise<boolean> {
@@ -271,6 +276,8 @@ async function merge(ctx: Ctx, site: Site, rec: Rec, headSha: string, by: 'olli'
     report.merged.push(`${tag} (would merge)`)
     return false
   }
+  // Marked first: if the answer is lost, no image change may merge until the PR was read again.
+  deps.seen.savePr({ ...rec, merging: deps.now().toISOString() })
   try {
     await deps.forgejo.merge(repo, rec.number, headSha)
   } catch (e) {
