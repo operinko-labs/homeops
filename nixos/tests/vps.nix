@@ -132,6 +132,14 @@ in
           tls("webmail.erinko.fi", "172.16.8.11:443 client=no-proxy-header")
           tls("forgejo.vaderrp.com", "172.16.8.20:8443 client=${ip.client}")
 
+      with subtest("Meta's crawler is refused for Forgejo only"):
+          client.succeed("ip addr add 57.141.20.1/32 dev eth1")
+          vps.succeed("ip route add 57.141.20.1/32 dev eth1")
+          for sni in ["forgejo.vaderrp.com", "mail.erinko.fi"]:
+              client.execute(f"timeout 5 openssl s_client -bind 57.141.20.1 -connect {vps_ip}:443 -servername {sni} </dev/null")
+          home.wait_until_succeeds("journalctl -u backends -o cat | grep -F '172.16.8.10:443 client=57.141.20.1'", timeout=20)
+          home.fail("journalctl -u backends -o cat | grep -F '172.16.8.20:8443 client=57.141.20.1'")
+
       with subtest("Forgejo SSH and MatrixRTC"):
           reach(22, "172.16.8.20:22")
           reach(30001, "172.16.8.12:30001")
