@@ -56,7 +56,7 @@ In `forge/config/security-bot/`, each with a `.test.ts` beside it:
 - Test: `tests/test_api.py`
 
 **Interfaces:**
-- Produces: `GET /api/findings` →
+- Produces: `GET /bot/findings` →
 
 ```json
 {"findings": [{"site": "ruoka-admin", "source": "trivy", "component": "nginx:busybox", "id": "CVE-2026-38754",
@@ -65,9 +65,9 @@ In `forge/config/security-bot/`, each with a `.test.ts` beside it:
  "sources": [{"site": "ruoka-admin", "source": "images", "last_success": "2026-12-28T10:10:00+00:00", "interval": 86400}]}
 ```
 
-- Produces: `GET /api/nvd?product=php&version=8.5.14` → `{"product": "php", "version": "8.5.14", "cves": ["CVE-…"]}`
+- Produces: `GET /bot/nvd?product=php&version=8.5.14` → `{"product": "php", "version": "8.5.14", "cves": ["CVE-…"]}`
 
-- [ ] **Step 1: Write the failing tests,** with `test_web.py`'s `client` fixture as the model: an open alerting `trivy` finding carries its container's image and digest from the inventory snapshot; findings that are resolved, ignored or not alerting are left out; a source that never succeeded has `last_success: null`; a `composer-advisory` finding has null `container`, `image` and `digest`; `/api/nvd` maps the product to its `cpe` through the runtimes in `sites.yaml`, leaves out ids on the ignore list, and answers 404 for an unknown product and 502 when NVD fails.
+- [ ] **Step 1: Write the failing tests,** with `test_web.py`'s `client` fixture as the model: an open alerting `trivy` finding carries its container's image and digest from the inventory snapshot; findings that are resolved, ignored or not alerting are left out; a source that never succeeded has `last_success: null`; a `composer-advisory` finding has null `container`, `image` and `digest`; `/bot/nvd` maps the product to its `cpe` through the runtimes in `sites.yaml`, leaves out ids on the ignore list, and answers 404 for an unknown product and 502 when NVD fails.
 - [ ] **Step 2: Run them.** Expected: FAIL with 404.
 - [ ] **Step 3: Implement** both as a FastAPI router in `api.py`. `interval` comes from the same source spec `metrics.py` uses. Before startup both answer 503, as `/metrics` does.
 - [ ] **Step 4: Run the suite and lint.** Expected: PASS.
@@ -130,7 +130,7 @@ variant.
 - [ ] **Step 2: Trivy.** Install a pinned release in `apply-security-bot.sh`, checked by sha256, with the same Renovate comment style as Composer's. Its cache is `/var/lib/security-bot/trivy`, owned by `secbot`.
 - [ ] **Step 3: Forgejo.** Add `lab-images`, `charts` and `homeops` to the org team `security-bot`, and the `repo.actions: write` unit. Record it under "Manual state" in the README.
 - [ ] **Step 4: Merge, let Flux apply, run `just forge apply-security-bot`, and verify on the LXC as `secbot`:**
-  - `kubectl --kubeconfig /etc/security-bot/kubeconfig get --raw /api/v1/namespaces/tools/services/http:site-overview:8080/proxy/api/findings` returns JSON;
+  - `kubectl --kubeconfig /etc/security-bot/kubeconfig get --raw /api/v1/namespaces/tools/services/http:site-overview:8080/proxy/bot/findings` returns JSON;
   - `trivy image --severity HIGH,CRITICAL --ignore-unfixed harbor.vaderrp.com/operinko-labs/nginx-brotli:alpine` completes;
   - as `claude`, both fail.
 
@@ -304,7 +304,7 @@ export function decide(f: Facts, now: Date): Step
   - an unverified merge in either lane on a site blocks the other lane's merge there;
   - a pending push without a recorded pull request is adopted, not repeated;
   - a failed chart rollout: priority 5, a hold on that site's namespace, and no second chart merge until all its pods are healthy;
-  - an NVD finding is decided on `/api/nvd` for the candidate's version from its environment, not on Trivy;
+  - an NVD finding is decided on `/bot/nvd` for the candidate's version from its environment, not on Trivy;
   - `no-fix` and `ask-olli` appear in the first summary only. The Composer lane's repeated `no-fix` goes quiet the same way, and still retries.
 - [ ] **Step 2–4:** Run (FAIL), implement, run (PASS). A site finding whose lab image has no clean build yet is `wait`: the `lab-images` finding for the same CVE drives the rebuild or the base update. A CVE that isn't in the site's base image at all comes from the site's own layer, so the site's `ci.yml` is what gets rebuilt.
 - [ ] **Step 5: Commit.** `feat(security-bot): fix image CVEs on the Drupal sites`
