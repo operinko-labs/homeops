@@ -5,6 +5,7 @@ collection), and `modules/lxc.nix` adds what a Proxmox container needs.
 
 | Host | What it is | Module |
 |---|---|---|
+| `bao1` | OpenBao Raft voter, LXC on meanie | `modules/openbao.nix` |
 | `bao2` | OpenBao Raft voter, LXC on the NUC | `modules/openbao.nix` |
 | `wg-haproxy` | the UpCloud VPS: mail relay and public entrypoint | `modules/vps.nix` |
 
@@ -118,6 +119,23 @@ failure, so don't reboot meanie or TrueNAS then.
 
 **Going back to Debian** at any point after step 3: stop CT 141, run `bao operator raft remove-peer bao2` if it had
 joined, and provision bao2 again as `openbao/README.md` describes. Don't start CT 107: its Raft state is out of date.
+
+### The same for bao1
+
+The steps are the same, on meanie (192.168.3.91) instead of the NUC, with these values:
+
+| | bao2 | bao1 |
+|---|---|---|
+| Old and new container | CT 107, CT 141 | CT 140, CT 142 |
+| MAC | `BC:24:11:28:DA:23` | `BC:24:11:9A:8C:43` |
+| Tag | `7.41` | `7.40` |
+| Must stay up from step 3 to 5 | meanie, TrueNAS | the NUC, TrueNAS |
+
+- **Before step 3**, let bao2 lead and take a snapshot there. A step-down can also elect bao3; then step that one down too.
+- **In step 3, disconnect the old container** after its shutdown:
+  `pct set 140 --onboot 0 --net0 name=eth0,bridge=node,hwaddr=BC:24:11:9A:8C:43,type=veth,link_down=1`. `update-lxcs.sh` on meanie
+  starts every stopped container on Sundays at 06:00, and CT 140 would come back with bao1's address and old Raft data.
+- That script skips NixOS containers, so bao1's OS is updated by `just nixos update` and `just nixos deploy bao1`.
 
 ## The VPS
 

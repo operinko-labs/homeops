@@ -11,7 +11,7 @@
       host = name: nixpkgs.lib.nixosSystem { modules = [ ./hosts/${name}.nix ]; };
     in
     {
-      nixosConfigurations = nixpkgs.lib.genAttrs [ "bao2" "wg-haproxy" ] host;
+      nixosConfigurations = nixpkgs.lib.genAttrs [ "bao1" "bao2" "wg-haproxy" ] host;
 
       checks.${system} = {
         openbao = pkgs.testers.runNixOSTest ./tests/openbao.nix;
