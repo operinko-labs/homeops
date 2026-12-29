@@ -177,7 +177,10 @@ in
         serviceConfig = {
           Type = "oneshot";
           ExecStart = script "bao-snapshot";
-          Environment = "RCLONE_CONFIG=/dev/null";
+          Environment = [
+            "RCLONE_CONFIG=/dev/null"
+            "HOME=/root" # without it, bao looks for getent and sh to find its home
+          ];
           ProtectSystem = "strict";
           ProtectHome = true;
           PrivateTmp = true;

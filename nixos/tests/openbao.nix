@@ -126,6 +126,21 @@ in
         bao2.succeed("systemctl start bao-snapshot")
         bao2.succeed("journalctl -u bao-snapshot | grep 'bao2 is not active (health 429)'")
 
+    with subtest("the leader takes a snapshot"):
+        # The bucket is a directory in the job's private /tmp.
+        bao1.succeed(
+            "mkdir -p /etc/openbao/secrets; cd /etc/openbao/secrets; "
+            "printf 'RCLONE_CONFIG_SNAP_TYPE=alias\nRCLONE_CONFIG_SNAP_REMOTE=/tmp/s3\nPING_URL=file:///etc/hostname\n' > snapshot-s3.env; "
+            f"export {env}; "
+            "bao auth enable approle; "
+            "bao policy write snapshot ${../../openbao/policies/snapshot.hcl}; "
+            "bao write auth/approle/role/snapshot token_policies=snapshot; "
+            "bao read -field=role_id auth/approle/role/snapshot/role-id > snapshot-role-id; "
+            "bao write -f -field=secret_id auth/approle/role/snapshot/secret-id > snapshot-secret-id"
+        )
+        bao1.succeed("systemctl start bao-snapshot")
+        bao1.succeed("journalctl -u bao-snapshot | grep 'bao1 uploaded hourly/'")
+
     with subtest("bao2 reboots and unseals itself"):
         bao2.shutdown()
         bao2.start()
