@@ -9,7 +9,7 @@ Three OpenBao nodes outside Kubernetes form one Raft cluster. Clients use
 
 | Host | Where | VMID | IP | Role |
 |---|---|---|---|---|
-| bao1 | meanie (LXC) | 140 | 192.168.7.40 | OpenBao Raft voter |
+| bao1 | meanie (LXC, NixOS) | 142 | 192.168.7.40 | OpenBao Raft voter |
 | bao2 | NUC (LXC, NixOS) | 141 | 192.168.7.41 | OpenBao Raft voter |
 | bao3 | TrueNAS (VM) | 8 | 192.168.7.42 | OpenBao Raft voter |
 
@@ -21,7 +21,7 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   `BAO_TOKEN=…` adds the Raft, mount, policy and auth checks;
   `BAO_SNAPSHOT_CHECK=1` adds the snapshot-age check.
 - `just openbao ssh <1|2|3>`
-- `nixos/README.md`: bao2 as a NixOS host. `apply-node` works on Debian and NixOS nodes.
+- `nixos/README.md`: bao1 and bao2 as NixOS hosts. `apply-node` works on Debian and NixOS nodes.
 
 ## Secrets in OpenBao
 
@@ -93,20 +93,20 @@ SOPS days; it is harmless. Rotating the copied values is its own plan, written a
 
 ## Provisioning
 
-- **bao1 (meanie LXC 140):** `pct create 140 local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst --hostname bao1
+- **bao1 (meanie LXC 142) and bao2 (NUC LXC 141):** NixOS, not Debian. Build the template and create the container as in
+  steps 1 and 2 of `nixos/README.md`, but with `--onboot 1` and without `link_down=1`; the address comes from the flake.
+  `just nixos update` and `just nixos deploy bao1` (or `bao2`) update the OS.
+- **Either of them on Debian again**, here bao1 on meanie: `pct create <free VMID> local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst --hostname bao1
   --unprivileged 1 --features nesting=1 --net0 name=eth0,bridge=node,ip=192.168.7.40/24,gw=192.168.7.1,type=veth
   --nameserver "192.168.5.8 192.168.5.9" --searchdomain vaderrp.com --rootfs rpool-zfs:8 --cores 1 --memory 1024
   --swap 512 --onboot 1 --ssh-public-keys <root keys of LXC 133, `ssh-` lines only>`, then
   `apt-get install openssh-server` inside. nftables works in the unprivileged container.
-- **bao2 (NUC LXC 141):** NixOS, not Debian. Build the template and create the container as in steps 1 and 2 of
-  `nixos/README.md`, but with `--onboot 1` and without `link_down=1`; its address comes from the flake. `just nixos update`
-  and `just nixos deploy bao2` update its OS. To make it Debian again, use bao1's command with a free VMID, `--hostname bao2`,
-  `ip=192.168.7.41/24` and `--tags 7.41` (the NUC has the same `node` vnet and `rpool-zfs` storage; download the template
+  For bao2, use `--hostname bao2`, `ip=192.168.7.41/24` and `--tags 7.41` (the NUC has the same `node` vnet and `rpool-zfs` storage; download the template
   first with `pveam download local debian-13-standard_13.6-1_amd64.tar.zst`).
 - **bao3 (TrueNAS VM id 8):** Debian 13 generic cloud image on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3`,
   1 vCPU, 1024 MiB, UEFI, autostart, VirtIO NIC on `br7` (Node VLAN) with MAC `bc:24:11:89:99:56`.
   First-boot config comes from a NoCloud seed ISO (`/mnt/Nakkiallas/Download/ISOs/bao3-seed.iso`, volume label
-  `cidata`): `meta-data` (hostname), `user-data` (root's `authorized_keys` = bao1's, then
+  `cidata`): `meta-data` (hostname), `user-data` (root's `authorized_keys` = the key in `nixos/modules/lxc.nix`, then
   `touch /etc/cloud/cloud-init.disabled`) and a v2 `network-config` (eth0 matched by MAC, 192.168.7.42/24, gw
   192.168.7.1, DNS 192.168.5.8/.9). Build it in WSL with
   `docker run --rm -v $PWD:/s -w /s alpine:3 sh -c 'apk add xorriso && xorriso -as mkisofs -o seed.iso -V cidata -J -r user-data meta-data network-config'`,

@@ -122,7 +122,8 @@ joined, and provision bao2 again as `openbao/README.md` describes. Don't start C
 
 ### The same for bao1
 
-The steps are the same, on meanie (192.168.3.91) instead of the NUC, with these values:
+Done on 2026-12-29: 76 seconds from stopping CT 140 until the cluster had three voters again. The steps are the same, on
+meanie (192.168.3.91) instead of the NUC, with these values:
 
 | | bao2 | bao1 |
 |---|---|---|
