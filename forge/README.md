@@ -10,8 +10,9 @@ Design: `docs/superpowers/specs/2026-08-17-forgejo-authoritative-forge-design.md
 | edge | 120 | 192.168.0.5 | Traefik + lego (TLS termination, LAN proxy hosts, :22 stream to Forgejo), WG peer to VPS, dashboard at `edge.vaderrp.com/dashboard/` |
 | agy-runner | 133 | 192.168.7.33 | forgejo-runner in host mode (label `agy`, user `runner`) + agy CLI, for `agy-reviewer` PR reviews (see [agy reviewer](#agy-reviewer)) |
 | security-bot | 134 | 192.168.7.34 | forgejo-runner in host mode (label `security-bot`, user `runner`) + the security-update bot (`secbot`, `claude`), which fixes Composer advisories on the five Drupal sites (see [security-bot](#security-bot)) |
+| immich | 143 | 192.168.0.4 | Immich, its ML engine on the Arc A310, and immich-power-tools (see [immich](#immich)) |
 
-- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-security-bot|apply-edge` — idempotent config pushes
+- `just forge apply-forgejo|apply-runner 1|apply-runner 2|apply-agy-runner|apply-security-bot|apply-immich|apply-edge` — idempotent config pushes
 - `bash forge/edge-smoke.sh 192.168.0.5 --wan` (from WSL) — checks every edge route, the dashboard, the :22 stream, the certificates and that the public path only reaches Forgejo
 - `just forge setup` — Forgejo API-level state (org creation, migration of the GitHub repos allowlisted in `setup-forgejo.sh`, push mirrors, Actions secrets)
 - **Actions cache:** one cache for runners 1 and 2. `apply-runner 1` runs `forgejo-runner cache-server` as `forgejo-runner-cache.service` on runner1 (`/root/.cache/actcache`, port 4001, `config/runner-cache-server.yaml.j2`). Both runners point `cache.external_server` at it. They share `runner_cache_secret` from `kv/infra/forge`, and the server answers 403 without it. A cache server restart doesn't touch running jobs. While it is down, cache steps miss and jobs carry on.
@@ -304,6 +305,26 @@ times a day (03:00, 10:00 and 19:00 UTC), and at 22:30 UTC on Wednesdays, on the
     `dev0 /dev/net/tun` (Podman's pasta needs it), bridge `node`, `192.168.7.34/24` gw `192.168.7.1`, DNS
     `192.168.5.8`, `rpool-zfs` 32G, 2 cores, 4 GB, onboot, root `authorized_keys` copied from 133 (the key lines only:
     `pct create --ssh-public-keys` refuses the comment lines), then `just forge apply-security-bot`.
+
+## immich
+
+Immich's Docker Compose stack (`config/immich/compose.yaml`), moved off the TrueNAS app on 2026-12-30. Design:
+`docs/superpowers/specs/2026-12-30-immich-lxc-design.md`.
+
+- **Storage:** photos stay on TrueNAS. `ImmichUploads` is a ZFS dataset of its own, so it has its own NFS share (meanie
+  only), mounted on meanie as `/mnt/immich`. That fstab line needs `nosharecache`: without it the client reuses the
+  `Media` mount's view, where the folder is empty. Postgres and the model cache are on the LXC's disk. Immich dumps the
+  database to `ImmichUploads/backups` every night.
+- **ML:** the server tries OlliPC (`192.168.0.84:3003`, CUDA, `/opt/immich_ml` in WSL) first and falls back to the
+  local OpenVINO engine. The order is set in `compose.yaml`, so the admin page can't change it. On OlliPC a Windows portproxy
+  forwards the port to WSL, and the firewall rule "Immich ML from the immich LXC" admits only 192.168.0.4.
+- **Upgrades:** merge the Renovate PR, run `just forge apply-immich`, then `docker compose pull && docker compose up -d` in
+  `/opt/immich_ml` on OlliPC. Both engines must run the server's version.
+- **Secrets:** `kv/infra/immich` (`db_password`, `power_tools_*`).
+- **Provisioning:** `pct create 143` from `debian-13-standard_13.6-1`: unprivileged, `features nesting=1,keyctl=1`,
+  `vmbr0`, 192.168.0.4/24, DNS 192.168.5.7, `rpool-zfs` 48G, 4 cores, 8 GB, onboot, pool `media`,
+  `mp0 /mnt/media,mp=/mnt/Media,shared=1`, `mp1 /mnt/immich,mp=/mnt/immich,shared=1`, `dev0 /dev/dri/renderD128,gid=992`,
+  hookscript `local:snippets/require-nfs-mounts.sh`. Then Docker CE from Docker's apt repo and `just forge apply-immich`.
 
 ## Upgrades
 

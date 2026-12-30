@@ -76,12 +76,12 @@ edge_routes:
     expect: 200
   - name: photos
     host: photos.vaderrp.com
-    url: "http://192.168.0.221:30041"
+    url: "http://192.168.0.4:2283"
     public: true
     expect: 200
   - name: immich-power-tools
     host: immich-power-tools.vaderrp.com
-    url: "http://192.168.0.221:30042"
+    url: "http://192.168.0.4:3000"
     expect: 200
   - name: technitium
     host: technitium.vaderrp.com

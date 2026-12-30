@@ -143,5 +143,11 @@
       matchPackageNames: ["@anthropic-ai/claude-code"],
       automerge: false,
     },
+    {
+      description: "The Immich LXC stack is never auto-merged - it needs `just forge apply-immich`, and OlliPC's ML engine must move to the same version",
+      matchFileNames: ["forge/config/immich/**"],
+      groupName: "Immich LXC",
+      automerge: false,
+    },
   ],
 }

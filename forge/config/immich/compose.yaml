@@ -1,0 +1,80 @@
+---
+# Immich on the immich LXC (meanie CT 143). Apply with `just forge apply-immich`.
+# .env next to this file holds the secrets, from kv/infra/immich.
+name: immich
+
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
+    environment:
+      TZ: Europe/Helsinki
+      DB_USERNAME: immich
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: ${db_password}
+      # Tried in order, first that answers wins: OlliPC (RTX 5070 Ti, WSL) when it is on, else the local Arc A310.
+      # OlliPC must run the same Immich version.
+      IMMICH_CONFIG_MACHINE_LEARNING_URLS: '["http://192.168.0.84:3003","http://immich-machine-learning:3003"]'
+    volumes:
+      - /mnt/immich:/data
+      - /mnt/Media/Photos:/mnt/photos
+      - ./cache:/cache
+    ports:
+      - "2283:2283"
+    depends_on:
+      - redis
+      - database
+    restart: always
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:v4.0.1-openvino@sha256:c2134c95f5c721825a799852f27be7399bbb3fe84744425dc24ee9c998017ff4
+    environment:
+      TZ: Europe/Helsinki
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - model-cache:/cache
+    restart: always
+
+  redis:
+    image: docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    healthcheck:
+      test: redis-cli ping | grep -q PONG || exit 1
+    restart: always
+
+  database:
+    image: ghcr.io/immich-app/postgres:18-vectorchord1.5.0@sha256:144a8b17a1ad69b10086b64d5a5a76d360faf40d371f1d9818089329dfa9a122
+    environment:
+      TZ: Europe/Helsinki
+      POSTGRES_USER: immich
+      POSTGRES_DB: immich
+      POSTGRES_PASSWORD: ${db_password}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ./postgres:/var/lib/postgresql
+    shm_size: 128mb
+    restart: always
+
+  power-tools:
+    image: ghcr.io/immich-power-tools/immich-power-tools:v0.26.0@sha256:a089be108f86d157ac8e078ddf47de2a2564dcb09b3d4bdd8c91f0074f25bef8
+    environment:
+      TZ: Europe/Helsinki
+      IMMICH_URL: http://immich-server:2283
+      EXTERNAL_IMMICH_URL: https://photos.vaderrp.com
+      IMMICH_API_KEY: ${power_tools_immich_api_key}
+      DB_HOST: database
+      DB_PORT: "5432"
+      DB_USERNAME: immich
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: ${db_password}
+      SECURE_COOKIE: ${power_tools_secure_cookie}
+      AI_API_KEY: ${power_tools_ai_api_key}
+      AI_BASE_URL: ${power_tools_ai_base_url}
+      AI_MODEL: ${power_tools_ai_model}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - immich-server
+    restart: always
+
+volumes:
+  model-cache:

@@ -13,6 +13,8 @@ runner2_ip := '192.168.7.32'
 agy_runner_ip := '192.168.7.33'
 # security-bot LXC (meanie VMID 134): host-mode forgejo-runner, label security-bot, for the Drupal security-update bot
 security_bot_ip := '192.168.7.34'
+# immich LXC (meanie VMID 143): Immich's Docker Compose stack
+immich_ip := '192.168.0.4'
 
 [private]
 default:
@@ -104,6 +106,13 @@ apply-edge:
     cd {{ forge_dir }} && scp -P {{ edge_ssh_port }} -q -r config/edge/crowdsec root@{{ edge_ip }}:/root/.homeops-staging/
     bash {{ justfile_dir() }}/openbao/infra-get.sh forge edge_crowdsec_bouncer_key | ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'umask 077; cat > /root/.homeops-staging/bouncer.key'
     ssh -p {{ edge_ssh_port }} root@{{ edge_ip }} 'sh /root/.homeops-staging/apply-edge.sh; rc=$?; rm -rf /root/.homeops-staging; exit $rc'
+
+[doc('Apply the Immich stack to the immich LXC')]
+apply-immich:
+    bash {{ justfile_dir() }}/openbao/infra-get.sh immich --check
+    bash {{ justfile_dir() }}/openbao/infra-get.sh immich --env | ssh root@{{ immich_ip }} 'umask 077; cat > /opt/immich/.env.new && mv /opt/immich/.env.new /opt/immich/.env'
+    scp -q {{ forge_dir }}/config/immich/compose.yaml root@{{ immich_ip }}:/opt/immich/
+    ssh root@{{ immich_ip }} 'cd /opt/immich && docker compose up -d --wait --remove-orphans'
 
 [doc('One-time/idempotent Forgejo API-level state (org, mirrors, secrets)')]
 setup:

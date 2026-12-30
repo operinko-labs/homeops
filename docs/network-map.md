@@ -42,6 +42,7 @@ graph TB
             M_LXC_130["LXC 130<br/>forgejo · Forgejo<br/>192.168.7.30"]
             M_LXC_131["LXC 131<br/>forgejo-runner1<br/>192.168.7.31"]
             M_LXC_132["LXC 132<br/>forgejo-runner2<br/>192.168.7.32"]
+            M_LXC_143["LXC 143<br/>immich · Immich + ML<br/>192.168.0.4"]
             M_VM_108["VM 108<br/>talos1 ⚙️ CP"]
             M_VM_122["VM 122<br/>talos4 👷 Worker"]
             M_VM_123["VM 123<br/>talos5 👷 Worker"]
@@ -59,7 +60,6 @@ graph TB
             end
             subgraph truenas_apps["TrueNAS Apps"]
                 T_APP_COLLABORA["Collabora"]
-                T_APP_IMMICH["Immich"]
                 T_APP_MINIO["MinIO"]
                 T_APP_NEXTCLOUD["Nextcloud"]
                 T_APP_STORJ["Storj"]
