@@ -315,9 +315,12 @@ Immich's Docker Compose stack (`config/immich/compose.yaml`), moved off the True
   only), mounted on meanie as `/mnt/immich`. That fstab line needs `nosharecache`: without it the client reuses the
   `Media` mount's view, where the folder is empty. Postgres and the model cache are on the LXC's disk. Immich dumps the
   database to `ImmichUploads/backups` every night.
-- **ML:** the server tries OlliPC (`192.168.0.84:3003`, CUDA, `/opt/immich_ml` in WSL) first and falls back to the
-  local OpenVINO engine. The order is set in `compose.yaml`, so the admin page can't change it. On OlliPC a Windows portproxy
-  forwards the port to WSL, and the firewall rule "Immich ML from the immich LXC" admits only 192.168.0.4.
+- **ML:** `ml-balancer` (HAProxy, configured in `compose.yaml`) spreads requests over OlliPC (`192.168.0.84:3003`, CUDA,
+  `/opt/immich_ml` in WSL) and the local OpenVINO engine, and leaves OlliPC out while it is off. `maxconn` caps how many
+  requests each engine runs at once. The ML URLs are set in `compose.yaml`, so the admin page can't change them. On OlliPC a
+  Windows portproxy forwards the port to WSL, and the firewall rule "Immich ML from the immich LXC" admits only 192.168.0.4.
+- **Large OCR runs fill OlliPC's VRAM** (12 GB after 38 photos with `PP-OCRv6_medium`) until the desktop stutters. Search
+  and faces together stay under 4 GB. Run OCR when nobody uses the PC; `docker restart immich_machine_learning` in WSL frees it.
 - **Upgrades:** merge the Renovate PR, run `just forge apply-immich`, then `docker compose pull && docker compose up -d` in
   `/opt/immich_ml` on OlliPC. Both engines must run the server's version.
 - **Secrets:** `kv/infra/immich` (`db_password`, `power_tools_*`).

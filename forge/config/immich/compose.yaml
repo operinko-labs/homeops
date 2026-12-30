@@ -11,9 +11,8 @@ services:
       DB_USERNAME: immich
       DB_DATABASE_NAME: immich
       DB_PASSWORD: ${db_password}
-      # Tried in order, first that answers wins: OlliPC (RTX 5070 Ti, WSL) when it is on, else the local Arc A310.
-      # OlliPC must run the same Immich version.
-      IMMICH_CONFIG_MACHINE_LEARNING_URLS: '["http://192.168.0.84:3003","http://immich-machine-learning:3003"]'
+      # Immich never splits work between URLs, so ml-balancer does. The local engine is second in case the balancer is down.
+      IMMICH_CONFIG_MACHINE_LEARNING_URLS: '["http://ml-balancer:3003","http://immich-machine-learning:3003"]'
     volumes:
       - /mnt/immich:/data
       - /mnt/Media/Photos:/mnt/photos
@@ -33,6 +32,13 @@ services:
       - /dev/dri:/dev/dri
     volumes:
       - model-cache:/cache
+    restart: always
+
+  ml-balancer:
+    image: docker.io/library/haproxy:3.2-alpine@sha256:8599e41b8a250dbec0e12c70f3a824cd3e447354aacc0083c27cfbec8cd0bcf5
+    configs:
+      - source: ml-balancer
+        target: /usr/local/etc/haproxy/haproxy.cfg
     restart: always
 
   redis:
@@ -78,3 +84,28 @@ services:
 
 volumes:
   model-cache:
+
+configs:
+  ml-balancer:
+    # Each request goes to the engine with the fewest running, and maxconn keeps either GPU from being flooded.
+    # OlliPC (RTX 5070 Ti, WSL) must run the same Immich version. While it is off, everything goes to the Arc.
+    content: |
+      defaults
+        mode http
+        timeout connect 2s
+        timeout client 10m
+        timeout server 10m
+        timeout queue 10m
+        retries 2
+        option redispatch 1
+      resolvers docker
+        nameserver dns 127.0.0.11:53
+      frontend ml
+        bind :3003
+        default_backend engines
+      backend engines
+        balance leastconn
+        option httpchk GET /ping
+        default-server check inter 5s fall 2 rise 2 on-marked-down shutdown-sessions
+        server ollipc 192.168.0.84:3003 maxconn 5
+        server arc immich-machine-learning:3003 maxconn 4 resolvers docker init-addr last,libc,none

@@ -12,7 +12,7 @@ working ML.
 - ML on the LXC (OpenVINO on the Arc A310), and on OlliPC (CUDA, WSL, port 3003) whenever that is on.
 - `immich-power-tools` moves along.
 
-Non-goals: moving the photos off TrueNAS, Postgres 19, hardware transcoding, spreading ML load over both engines.
+Non-goals: moving the photos off TrueNAS, Postgres 19, hardware transcoding.
 
 ## Approaches
 
@@ -31,8 +31,8 @@ Non-goals: moving the photos off TrueNAS, Postgres 19, hardware transcoding, spr
   The database, model cache and `/cache` are on the LXC's SSD.
 - **Database:** dumped from a ZFS clone of the stopped app's volume, so nothing since the 02:00 dump is lost and the
   original is never opened. Postgres stays at 18.
-- **ML order:** OlliPC first, then the local engine. Immich tries the URLs in order and skips one that is down. Both must run
-  the same Immich version, so Renovate never merges Immich updates by itself.
+- **ML:** a HAProxy container spreads requests over OlliPC and the local engine, and skips one that is down. Added the same
+  evening at Olli's request, because Immich itself only tries its URLs in order. Both must run the same Immich version, so Renovate never merges Immich updates by itself.
 - **OlliPC:** WSL only publishes the port on localhost. A Windows portproxy on 192.168.0.84 plus a firewall rule for
   192.168.0.4 exposes it to the LXC alone, because the ML service has no authentication.
 - **Config:** `forge/config/immich/compose.yaml`, secrets in `kv/infra/immich`, applied by `just forge apply-immich`.
