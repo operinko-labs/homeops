@@ -148,6 +148,7 @@
       matchFileNames: ["forge/config/immich/**"],
       groupName: "Immich LXC",
       automerge: false,
+      minimumReleaseAgeBehaviour: "timestamp-optional",
     },
   ],
 }

@@ -110,7 +110,7 @@ apply-edge:
 [doc('Apply the Immich stack to the immich LXC')]
 apply-immich:
     bash {{ justfile_dir() }}/openbao/infra-get.sh immich --check
-    bash {{ justfile_dir() }}/openbao/infra-get.sh immich --env | ssh root@{{ immich_ip }} 'umask 077; cat > /opt/immich/.env.new && mv /opt/immich/.env.new /opt/immich/.env'
+    bash {{ justfile_dir() }}/openbao/infra-get.sh immich --env | ssh root@{{ immich_ip }} 'umask 077; mkdir -p /opt/immich && cat > /opt/immich/.env.new && test -s /opt/immich/.env.new && mv /opt/immich/.env.new /opt/immich/.env'
     scp -q {{ forge_dir }}/config/immich/compose.yaml root@{{ immich_ip }}:/opt/immich/
     ssh root@{{ immich_ip }} 'cd /opt/immich && docker compose up -d --wait --remove-orphans'
 
