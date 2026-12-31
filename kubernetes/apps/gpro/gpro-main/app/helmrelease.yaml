@@ -29,7 +29,7 @@ spec:
     images:
       app:
         repository: harbor.vaderrp.com/operinko-labs/gpro-backend
-        tag: main-1798714613-sha-061944e # {"$imagepolicy": "flux-system:gpro-backend-main:tag"}
+        tag: main-1798721233-sha-6a3a127 # {"$imagepolicy": "flux-system:gpro-backend-main:tag"}
       frontend:
         repository: harbor.vaderrp.com/operinko-labs/gpro-frontend
         tag: main-1798714612-sha-061944e # {"$imagepolicy": "flux-system:gpro-frontend-main:tag"}
