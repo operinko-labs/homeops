@@ -30,10 +30,10 @@ spec:
     images:
       app:
         repository: harbor.vaderrp.com/operinko-labs/gpro-backend
-        tag: production-1798721892-sha-0cbe366 # {"$imagepolicy": "flux-system:gpro-backend-production:tag"}
+        tag: production-1798750685-sha-a7d2799 # {"$imagepolicy": "flux-system:gpro-backend-production:tag"}
       frontend:
         repository: harbor.vaderrp.com/operinko-labs/gpro-frontend
-        tag: production-1798721892-sha-0cbe366 # {"$imagepolicy": "flux-system:gpro-frontend-production:tag"}
+        tag: production-1798750685-sha-a7d2799 # {"$imagepolicy": "flux-system:gpro-frontend-production:tag"}
     envSecretName: gpro-secret
     schedulerTick:
       enabled: true
