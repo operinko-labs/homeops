@@ -13,6 +13,9 @@ services:
       DB_PASSWORD: ${db_password}
       # Immich never splits work between URLs, so ml-balancer does. The local engine is second in case the balancer is down.
       IMMICH_CONFIG_MACHINE_LEARNING_URLS: '["http://ml-balancer:3003","http://immich-machine-learning:3003"]'
+    # Video conversion (VAAPI).
+    devices:
+      - /dev/dri:/dev/dri
     volumes:
       - /mnt/immich:/data
       - /mnt/Media/Photos:/mnt/photos
