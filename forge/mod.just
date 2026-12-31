@@ -39,6 +39,7 @@ apply-runner n:
     bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --strict {{ forge_dir }}/config/runner-config.yaml.j2 --format yaml - | ssh root@$ip 'umask 077; cat > /root/.homeops-staging/config.yaml'
     # runner1 also hosts the cache server both runners share
     if [ "{{ n }}" = "1" ]; then bash {{ justfile_dir() }}/openbao/infra-get.sh forge | minijinja-cli --strict {{ forge_dir }}/config/runner-cache-server.yaml.j2 --format yaml - | ssh root@$ip 'umask 077; cat > /root/.homeops-staging/cache-server.yaml'; fi
+    if [ "{{ n }}" = "1" ]; then scp -q {{ forge_dir }}/config/actcache-prune.py root@$ip:/root/.homeops-staging/; fi
     scp -q {{ forge_dir }}/apply-runner.sh root@$ip:/root/.homeops-staging/
     ssh root@$ip "FORGEJO_RUNNER_TOKEN='${FORGEJO_RUNNER_TOKEN:-}' bash /root/.homeops-staging/apply-runner.sh; rc=\$?; rm -rf /root/.homeops-staging; exit \$rc"
 

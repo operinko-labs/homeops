@@ -174,6 +174,31 @@ EOF
   else
     rm /etc/systemd/system/forgejo-runner-cache.service.new
   fi
+
+  # Daily prune of superseded copies: the server only expires entries by age, and docker-prune doesn't see them.
+  # Nothing here needs a restart, so it stays out of CHANGED and CACHE_CHANGED.
+  install -m 755 "$STAGING/actcache-prune.py" /usr/local/bin/actcache-prune
+  cat > /etc/systemd/system/actcache-prune.service <<'EOF'
+[Unit]
+Description=Delete superseded copies from the Actions cache
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/bin/actcache-prune
+EOF
+  cat > /etc/systemd/system/actcache-prune.timer <<'EOF'
+[Unit]
+Description=Daily Actions cache prune
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now actcache-prune.timer
 fi
 
 if ((${#CHANGED[@]})); then
