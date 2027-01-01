@@ -21,6 +21,9 @@ PATH = /var/lib/forgejo/data/forgejo.db
 DEFAULT_PRIVATE = private
 ENABLE_PUSH_CREATE_USER = true
 ENABLE_PUSH_CREATE_ORG = true
+# Crawlers that ignore robots.txt request a bundle of every commit; the cached
+# copies filled the disk on 2027-01-01 and broke the queues.
+DISABLE_DOWNLOAD_SOURCE_ARCHIVES = true
 
 [repository.pull-request]
 DEFAULT_MERGE_STYLE = rebase
