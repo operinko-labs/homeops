@@ -46,6 +46,11 @@ machine:
   kubelet:
     defaultRuntimeSeccompProfileEnabled: true
     disableManifestsDirectory: true
+    extraConfig:
+      # The defaults (85/80) only prune at the point where the kubelet
+      # already evicts pods for DiskPressure (15% free).
+      imageGCHighThresholdPercent: 70
+      imageGCLowThresholdPercent: 60
     extraArgs:
       node-labels: "topology.kubernetes.io/region=homelab,topology.kubernetes.io/zone=rack"
     image: ghcr.io/siderolabs/kubelet:v1.37.0
