@@ -142,8 +142,9 @@ meanie (192.168.3.91) instead of the NUC, with these values:
 
 ### The same for bao3
 
-bao3 is VM 8 on TrueNAS, so it gets a new disk instead of a new container. The VM keeps its MAC and UEFI settings. meanie
-and the NUC must stay up from step 2 to 4. The VM's own screen can't log in, because root has no password.
+Done on 2027-01-02: 69 seconds from stopping the VM until the cluster had three voters again. bao3 is VM 8 on TrueNAS, so
+it gets a new disk instead of a new container. The VM keeps its MAC and UEFI settings. meanie and the NUC must stay up from
+step 2 to 4. The VM's own screen can't log in, because root has no password.
 
 1. **Prepare** (WSL). bao1 or bao2 must lead. Write the image to a new zvol, which leaves bao3 alone:
 
@@ -154,9 +155,7 @@ and the NUC must stay up from step 2 to 4. The VM's own screen can't log in, bec
     xz -dc ~/nixos-bao3.img.xz | ssh $nas 'sudo dd of=/dev/zvol/Nakkiallas/Nodepool/bao3-nixos bs=1M iflag=fullblock conv=fsync'
     ```
 
-2. **Take the old bao3 out** (WSL, with an admin login): `just openbao snapshot`, then stop the VM with
-   `ssh $nas 'sudo midclt call -j vm.stop 8'` and run `bao operator raft remove-peer bao3`.
-   The old disk must not boot again after this.
+2. **Stop the old bao3** (WSL): `just openbao snapshot`, then `ssh $nas 'sudo midclt call -j vm.stop 8'`.
 3. **Copy the secrets** (root shell on TrueNAS). It doesn't show a zvol's partitions, so go through loop devices. The old
    root is partition 1, the new one partition 2.
 
@@ -171,7 +170,9 @@ and the NUC must stay up from step 2 to 4. The VM's own screen can't log in, bec
     umount bao-old bao-new; losetup -d $old $new; rmdir bao-old bao-new
     ```
 
-4. **Start it** on the new disk. The disk is device 56 of VM 8 (`midclt call vm.query`):
+4. **Swap:** run `bao operator raft remove-peer bao3` (WSL, with an admin login). Until then `vm.start 8` brings the old bao3
+   back; after it, the old disk must not boot again. Then start the VM on the new disk (root shell on TrueNAS). The disk is
+   device 56 of VM 8 (`midclt call vm.query`):
 
     ```sh
     midclt call vm.device.update 56 '{"attributes": {"dtype": "DISK", "type": "VIRTIO", "path": "/dev/zvol/Nakkiallas/Nodepool/bao3-nixos"}}'
@@ -179,6 +180,8 @@ and the NUC must stay up from step 2 to 4. The VM's own screen can't log in, bec
     ```
 
 5. **Check** as in step 6 for bao2. Then let bao3 lead and run `just openbao snapshot`, so a real backup from it is proven.
+   A step-down only moved the lead between bao1 and bao2, so stop `openbao` on the standby of those two, step the leader
+   down, and start the standby again.
 6. **Clean up:** delete the old zvol, because it still holds the seal key and Raft data.
 
 ## The VPS

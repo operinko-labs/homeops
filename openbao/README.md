@@ -11,7 +11,7 @@ Three OpenBao nodes outside Kubernetes form one Raft cluster. Clients use
 |---|---|---|---|---|
 | bao1 | meanie (LXC, NixOS) | 142 | 192.168.7.40 | OpenBao Raft voter |
 | bao2 | NUC (LXC, NixOS) | 141 | 192.168.7.41 | OpenBao Raft voter |
-| bao3 | TrueNAS (VM) | 8 | 192.168.7.42 | OpenBao Raft voter |
+| bao3 | TrueNAS (VM, NixOS) | 8 | 192.168.7.42 | OpenBao Raft voter |
 
 The addresses sit inside the Node VLAN's DHCP pool (.6-.191), like the forge
 LXCs, because .192 and up belong to Cilium's load-balancer pools. UniFi holds a
@@ -21,7 +21,7 @@ fixed-IP reservation for each node's MAC so DHCP never hands them out.
   `BAO_TOKEN=…` adds the Raft, mount, policy and auth checks;
   `BAO_SNAPSHOT_CHECK=1` adds the snapshot-age check.
 - `just openbao ssh <1|2|3>`
-- `nixos/README.md`: bao1 and bao2 as NixOS hosts. `apply-node` works on Debian and NixOS nodes.
+- `nixos/README.md`: the nodes as NixOS hosts. `apply-node` works on Debian and NixOS nodes.
 
 ## Secrets in OpenBao
 
@@ -103,10 +103,12 @@ SOPS days; it is harmless. Rotating the copied values is its own plan, written a
   `apt-get install openssh-server` inside. nftables works in the unprivileged container.
   For bao2, use `--hostname bao2`, `ip=192.168.7.41/24` and `--tags 7.41` (the NUC has the same `node` vnet and `rpool-zfs` storage; download the template
   first with `pveam download local debian-13-standard_13.6-1_amd64.tar.zst`).
-- **bao3 (TrueNAS VM id 8):** Debian 13 generic cloud image on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3`,
+- **bao3 (TrueNAS VM id 8):** NixOS, on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3-nixos`. `just nixos image bao3` builds
+  the disk; "The same for bao3" in `nixos/README.md` has the steps. `just nixos deploy bao3` updates the OS.
+- **bao3 on Debian again:** Debian 13 generic cloud image on the sparse 16 GiB zvol `Nakkiallas/Nodepool/bao3`,
   1 vCPU, 1024 MiB, UEFI, autostart, VirtIO NIC on `br7` (Node VLAN) with MAC `bc:24:11:89:99:56`.
   First-boot config comes from a NoCloud seed ISO (`/mnt/Nakkiallas/Download/ISOs/bao3-seed.iso`, volume label
-  `cidata`): `meta-data` (hostname), `user-data` (root's `authorized_keys` = the key in `nixos/modules/lxc.nix`, then
+  `cidata`): `meta-data` (hostname), `user-data` (root's `authorized_keys` = the key in `nixos/modules/node-vlan.nix`, then
   `touch /etc/cloud/cloud-init.disabled`) and a v2 `network-config` (eth0 matched by MAC, 192.168.7.42/24, gw
   192.168.7.1, DNS 192.168.5.8/.9). Build it in WSL with
   `docker run --rm -v $PWD:/s -w /s alpine:3 sh -c 'apk add xorriso && xorriso -as mkisofs -o seed.iso -V cidata -J -r user-data meta-data network-config'`,
