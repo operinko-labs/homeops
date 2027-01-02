@@ -152,7 +152,7 @@ step 2 to 4. The VM's own screen can't log in, because root has no password.
     just nixos image bao3
     nas=truenas_admin@192.168.0.221
     ssh $nas 'sudo midclt call pool.dataset.create "{\"name\":\"Nakkiallas/Nodepool/bao3-nixos\",\"type\":\"VOLUME\",\"volsize\":17179869184,\"sparse\":true,\"volblocksize\":\"16K\"}"'
-    xz -dc ~/nixos-bao3.img.xz | ssh $nas 'sudo dd of=/dev/zvol/Nakkiallas/Nodepool/bao3-nixos bs=1M iflag=fullblock conv=fsync'
+    xz -dc ~/nixos-bao3.img.xz | ssh $nas 'sudo dd of=/dev/zvol/Nakkiallas/Nodepool/bao3-nixos bs=1M iflag=fullblock conv=nocreat,fsync'
     ```
 
 2. **Stop the old bao3** (WSL): `just openbao snapshot`, then `ssh $nas 'sudo midclt call -j vm.stop 8'`.
