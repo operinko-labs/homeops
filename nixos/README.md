@@ -1,19 +1,21 @@
 # nixos/: hosts defined with NixOS
 
 Each host is `hosts/<name>.nix` plus the modules it imports. `modules/base.nix` is shared by all of them (SSH, garbage
-collection), and `modules/lxc.nix` adds what a Proxmox container needs.
+collection), `modules/node-vlan.nix` gives the OpenBao nodes their static address and root key, and `modules/lxc.nix` adds
+what a Proxmox container needs.
 
 | Host | What it is | Module |
 |---|---|---|
 | `bao1` | OpenBao Raft voter, LXC on meanie | `modules/openbao.nix` |
 | `bao2` | OpenBao Raft voter, LXC on the NUC | `modules/openbao.nix` |
+| `bao3` | OpenBao Raft voter, VM on TrueNAS | `modules/openbao.nix` |
 | `wg-haproxy` | the UpCloud VPS: mail relay and public entrypoint | `modules/vps.nix` |
 
 | Command | What it does |
 |---|---|
 | `just nixos build <host>` | builds the host, touches nothing |
 | `just nixos deploy <host>` | builds, copies the missing store paths over SSH, activates |
-| `just nixos image <host>` | writes a Proxmox template (`~/nixos-bao2.tar.xz`) or a whole disk (`~/nixos-wg-haproxy.img.xz`) |
+| `just nixos image <host>` | writes a Proxmox template (`~/nixos-bao2.tar.xz`) or, for a VM, a whole disk (`~/nixos-bao3.img.xz`) |
 | `just nixos test` | runs the VM tests (needs `/dev/kvm`, which WSL has) |
 | `just nixos update` | moves `flake.lock` to the newest nixpkgs of the release |
 
@@ -137,6 +139,47 @@ meanie (192.168.3.91) instead of the NUC, with these values:
   `pct set 140 --onboot 0 --net0 name=eth0,bridge=node,hwaddr=BC:24:11:9A:8C:43,type=veth,link_down=1`. `update-lxcs.sh` on meanie
   starts every stopped container on Sundays at 06:00, and CT 140 would come back with bao1's address and old Raft data.
 - That script skips NixOS containers, so bao1's OS is updated by `just nixos update` and `just nixos deploy bao1`.
+
+### The same for bao3
+
+bao3 is VM 8 on TrueNAS, so it gets a new disk instead of a new container. The VM keeps its MAC and UEFI settings. meanie
+and the NUC must stay up from step 2 to 4. The VM's own screen can't log in, because root has no password.
+
+1. **Prepare** (WSL). bao1 or bao2 must lead. Write the image to a new zvol, which leaves bao3 alone:
+
+    ```sh
+    just nixos image bao3
+    nas=truenas_admin@192.168.0.221
+    ssh $nas 'sudo midclt call pool.dataset.create "{\"name\":\"Nakkiallas/Nodepool/bao3-nixos\",\"type\":\"VOLUME\",\"volsize\":17179869184,\"sparse\":true,\"volblocksize\":\"16K\"}"'
+    xz -dc ~/nixos-bao3.img.xz | ssh $nas 'sudo dd of=/dev/zvol/Nakkiallas/Nodepool/bao3-nixos bs=1M iflag=fullblock conv=fsync'
+    ```
+
+2. **Take the old bao3 out** (WSL, with an admin login): `just openbao snapshot`, then stop the VM with
+   `ssh $nas 'sudo midclt call -j vm.stop 8'` and run `bao operator raft remove-peer bao3`.
+   The old disk must not boot again after this.
+3. **Copy the secrets** (root shell on TrueNAS). It doesn't show a zvol's partitions, so go through loop devices. The old
+   root is partition 1, the new one partition 2.
+
+    ```sh
+    cd /run && mkdir -p bao-old bao-new
+    old=$(losetup -rfP --show /dev/zvol/Nakkiallas/Nodepool/bao3)
+    new=$(losetup -fP --show /dev/zvol/Nakkiallas/Nodepool/bao3-nixos)
+    mount -o ro,noload ${old}p1 bao-old; mount ${new}p2 bao-new
+    tar -C bao-old --numeric-owner -cf - etc/openbao/{unseal,secrets,tls} \
+        --no-recursion root/.ssh root/.ssh/{bao-cert-sync,known_hosts} etc/ssh/ssh_host_{ed25519,rsa}_key{,.pub} \
+      | tar -C bao-new --numeric-owner -xpf -
+    umount bao-old bao-new; losetup -d $old $new; rmdir bao-old bao-new
+    ```
+
+4. **Start it** on the new disk. The disk is device 56 of VM 8 (`midclt call vm.query`):
+
+    ```sh
+    midclt call vm.device.update 56 '{"attributes": {"dtype": "DISK", "type": "VIRTIO", "path": "/dev/zvol/Nakkiallas/Nodepool/bao3-nixos"}}'
+    midclt call vm.start 8
+    ```
+
+5. **Check** as in step 6 for bao2. Then let bao3 lead and run `just openbao snapshot`, so a real backup from it is proven.
+6. **Clean up:** delete the old zvol, because it still holds the seal key and Raft data.
 
 ## The VPS
 

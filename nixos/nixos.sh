@@ -104,7 +104,7 @@ case "$1" in
     build) build "$2" toplevel ;;
     deploy) deploy "$2" ;;
     image)
-        if [[ "$2" == bao* ]]; then
+        if [[ "$2" == bao[12] ]]; then # the containers; the other hosts are VMs
             out="$(build "$2" tarball)"
             dest="$HOME/nixos-$2.tar.xz"
             nix_run sh -c "cat $out/tarball/*.tar.xz" >"$dest"
