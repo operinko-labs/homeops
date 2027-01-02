@@ -33,7 +33,7 @@ spec:
       repository: harbor.vaderrp.com/operinko-labs/kyronautopalvelu
       # Updated by Flux image automation (ImagePolicy flux-system/kyronautopalvelu).
       # The placeholder is replaced by the first main-* build CI pushes.
-      tag: main-1798485459-sha-d717ea4 # {"$imagepolicy": "flux-system:kyronautopalvelu:tag"}
+      tag: main-1798859547-sha-7a1806b # {"$imagepolicy": "flux-system:kyronautopalvelu:tag"}
     hostname: kyronautopalvelu.fi
     wwwHostname: www.kyronautopalvelu.fi
     # The old demo host 301s everything, robots.txt included, to the apex
